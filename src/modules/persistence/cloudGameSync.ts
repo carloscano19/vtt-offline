@@ -3,17 +3,35 @@ import { authManager } from '../auth/authManager';
 import { GameState } from '../../types/game';
 import { useGameStore } from '../../stores/useGameStore';
 import { loadAutoSaveFromDb, saveAutoSaveToDb } from './saveManager';
-import { getStoredActiveCloudGameId, setStoredActiveCloudGameId } from './cloudSavedGames';
+import { detachCloudMetadata, setStoredActiveCloudGameId } from './cloudSavedGames';
+import { normalizeGameState } from './normalizer';
+
+export function getGameSaveSignature(game: GameState): string {
+  return `${game.id}|${game.updatedAt || 0}|${game.name || ''}|${game.cloudSavedId ?? ''}|${game.entities?.length ?? 0}`;
+}
+
+export interface SaveGameCloudOptions {
+  explicit?: boolean;
+}
 
 class CloudGameSync {
   private saveDebounceTimer: any = null;
   private pendingGameToSave: GameState | null = null;
+  private lastSavedSignature = '';
+
+  public markAsSaved(game: GameState): void {
+    this.lastSavedSignature = getGameSaveSignature(game);
+  }
+
+  public hasChangedSinceLastSave(game: GameState): boolean {
+    return getGameSaveSignature(game) !== this.lastSavedSignature;
+  }
 
   /**
    * Guarda la partida actual en la tabla vtt.games (fila con id 'default') para la tele y juego en vivo,
-   * y si la partida proviene de la nube, actualiza también su fila en vtt.saved_games.
+   * y si la propia partida tiene cloudSavedId, actualiza también su fila en vtt.saved_games.
    */
-  public async saveGameToCloud(game: GameState): Promise<boolean> {
+  public async saveGameToCloud(game: GameState, options?: SaveGameCloudOptions): Promise<boolean> {
     if (!supabase || !authManager.isAuthenticated()) {
       return false;
     }
@@ -38,9 +56,42 @@ class CloudGameSync {
         console.warn('[cloudGameSync] Error al guardar partida en vtt.games:', error);
       }
 
-      // 2. Si hay una partida activa de la nube, actualizar también su fila en vtt.saved_games
-      const targetCloudId = game.cloudSavedId || getStoredActiveCloudGameId();
+      // 2. Actualizar vtt.saved_games SOLO si game.cloudSavedId viene en la propia partida (sin fallback a localStorage)
+      const targetCloudId = game.cloudSavedId;
       if (targetCloudId) {
+        const isExplicit = Boolean(options?.explicit);
+        const newEntityCount = Array.isArray(game.entities) ? game.entities.length : 0;
+
+        // Seguro anti-vaciado: un autoguardado nunca puede dejar con 0 entidades una fila que tenía > 0
+        if (!isExplicit && newEntityCount === 0) {
+          const { data: existingRow, error: checkError } = await supabase
+            .from('saved_games')
+            .select('data')
+            .eq('id', targetCloudId)
+            .maybeSingle();
+
+          if (checkError) {
+            console.warn(
+              `[cloudGameSync] Seguro anti-vaciado: no se pudo comprobar la fila ${targetCloudId} en saved_games; se cancela el autoguardado vacío.`,
+              checkError
+            );
+            this.markAsSaved(game);
+            return !error;
+          }
+
+          const existingCount = Array.isArray(existingRow?.data?.entities)
+            ? existingRow.data.entities.length
+            : 0;
+
+          if (existingCount > 0) {
+            console.warn(
+              `[cloudGameSync] Seguro anti-vaciado: bloqueado autoguardado con 0 entidades sobre "${targetCloudId}" (actualmente tiene ${existingCount} entidades).`
+            );
+            this.markAsSaved(game);
+            return !error;
+          }
+        }
+
         const { error: savedError } = await supabase
           .from('saved_games')
           .update({
@@ -59,6 +110,7 @@ class CloudGameSync {
         }
       }
 
+      this.markAsSaved(game);
       return !error;
     } catch (err) {
       console.warn('[cloudGameSync] Excepción al guardar partida en la nube:', err);
@@ -108,9 +160,10 @@ class CloudGameSync {
     // 2. Desvincular partida activa de la nube
     setStoredActiveCloudGameId(null);
 
-    // 3. Resetear juego en memoria (partida limpia en Atardecer)
+    // 3. Resetear juego en memoria (partida limpia en Atardecer, sin metadatos de nube)
     useGameStore.getState().resetGame();
-    const cleanGame = useGameStore.getState().game;
+    const cleanGame = detachCloudMetadata(useGameStore.getState().game);
+    useGameStore.getState().setGame(cleanGame);
 
     // 4. Guardar inmediatamente en Dexie y en vtt.games ('default') para la tele
     try {
@@ -163,12 +216,12 @@ class CloudGameSync {
   /**
    * Guarda inmediatamente sin debounce (útil en beforeunload, pagehide o al importar archivo).
    */
-  public async saveImmediate(game: GameState): Promise<boolean> {
+  public async saveImmediate(game: GameState, options?: SaveGameCloudOptions): Promise<boolean> {
     if (this.saveDebounceTimer) {
       clearTimeout(this.saveDebounceTimer);
       this.saveDebounceTimer = null;
     }
-    return this.saveGameToCloud(game);
+    return this.saveGameToCloud(game, options);
   }
 
   /**
@@ -205,7 +258,11 @@ class CloudGameSync {
 
   /**
    * Sincronización al arrancar o al iniciar sesión:
-   * Compara marcas de tiempo de autoguardado local vs la nube y carga la más reciente.
+   * La fila vtt.games ('default') queda solo para tele y observadores; el máster nunca restaura desde 'default'
+   * ni asigna storedCloudId.
+   * - Si el autoguardado local tiene cloudSavedId, lee esa fila de saved_games y se queda con la más reciente.
+   * - Si no tiene cloudSavedId, usa el autoguardado local tal cual.
+   * - Si no hay nada, deja el tablero vacío sin escribir nada en la nube.
    */
   public async syncOnStartupOrLogin(): Promise<void> {
     if (!supabase || !authManager.isAuthenticated()) {
@@ -218,34 +275,68 @@ class CloudGameSync {
 
     this.startupSyncPromise = (async () => {
       try {
-        const [localAuto, cloudResult] = await Promise.all([
-          loadAutoSaveFromDb(),
-          this.loadGameFromCloud()
-        ]);
+        const localAuto = await loadAutoSaveFromDb();
 
-        const localUpdatedAt = localAuto?.updatedAt || 0;
-        const cloudUpdatedAt = cloudResult?.updatedAt || 0;
-
-        if (cloudResult && cloudUpdatedAt > localUpdatedAt) {
-          console.log('[cloudGameSync] Restaurando versión más reciente desde la nube...');
-          const restoredGame = cloudResult.game;
-          const storedCloudId = getStoredActiveCloudGameId();
-          if (restoredGame.cloudSavedId) {
-            setStoredActiveCloudGameId(restoredGame.cloudSavedId);
-          } else if (storedCloudId) {
-            restoredGame.cloudSavedId = storedCloudId;
-          }
-          useGameStore.getState().setGame(restoredGame);
-          await saveAutoSaveToDb(restoredGame);
-          const { cloudSync } = await import('../sync/cloudSync');
-          await cloudSync.ensureGameAssets(restoredGame);
-        } else if (localAuto && localAuto.entities && localAuto.entities.length > 0) {
-          console.log('[cloudGameSync] Subiendo versión local a la nube...');
-          if (localAuto.cloudSavedId) {
-            setStoredActiveCloudGameId(localAuto.cloudSavedId);
-          }
-          await this.saveGameToCloud(localAuto);
+        if (!localAuto) {
+          this.markAsSaved(useGameStore.getState().game);
+          return;
         }
+
+        if (localAuto.cloudSavedId) {
+          const cloudId = localAuto.cloudSavedId;
+          const { data: row, error } = await supabase
+            .from('saved_games')
+            .select('id, name, owner, data, updated_at')
+            .eq('id', cloudId)
+            .maybeSingle();
+
+          const localUpdatedAt = localAuto.updatedAt || 0;
+
+          if (!error && row && row.data) {
+            const rowUpdatedAt = row.updated_at ? new Date(row.updated_at).getTime() : 0;
+            const dataUpdatedAt = typeof row.data.updatedAt === 'number' ? row.data.updatedAt : 0;
+            const cloudUpdatedAt = Math.max(rowUpdatedAt, dataUpdatedAt);
+
+            if (cloudUpdatedAt > localUpdatedAt) {
+              console.log('[cloudGameSync] Restaurando versión más reciente desde saved_games...');
+              const restoredGame = normalizeGameState(row.data);
+              restoredGame.cloudSavedId = row.id;
+              restoredGame.cloudSavedName = row.name;
+              restoredGame.cloudSavedOwner = row.owner;
+              restoredGame.updatedAt = cloudUpdatedAt;
+
+              setStoredActiveCloudGameId(restoredGame.cloudSavedId ?? null);
+              useGameStore.getState().setGame(restoredGame);
+              await saveAutoSaveToDb(restoredGame);
+              this.markAsSaved(restoredGame);
+
+              const { cloudSync } = await import('../sync/cloudSync');
+              await cloudSync.ensureGameAssets(restoredGame);
+              return;
+            }
+
+            // La versión local es igual o más reciente que saved_games
+            setStoredActiveCloudGameId(cloudId);
+            useGameStore.getState().setGame(localAuto);
+            if (localUpdatedAt > cloudUpdatedAt) {
+              console.log('[cloudGameSync] Subiendo versión local más reciente a saved_games...');
+              await this.saveGameToCloud(localAuto);
+            } else {
+              this.markAsSaved(localAuto);
+            }
+            return;
+          }
+
+          // No se encontró fila en saved_games o hubo error al consultar: mantener local sin machacar nube
+          setStoredActiveCloudGameId(cloudId);
+          useGameStore.getState().setGame(localAuto);
+          this.markAsSaved(localAuto);
+          return;
+        }
+
+        // Autoguardado local sin cloudSavedId: usar tal cual sin escribir en la nube
+        useGameStore.getState().setGame(localAuto);
+        this.markAsSaved(localAuto);
       } catch (err) {
         console.warn('[cloudGameSync] Error en syncOnStartupOrLogin:', err);
       } finally {

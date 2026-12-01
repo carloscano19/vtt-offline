@@ -19,6 +19,8 @@ import {
   deleteCloudSavedGame,
   getLastUsedOwner,
   setLastUsedOwner,
+  createDuplicatedGame,
+  detachCloudMetadata,
   CloudSavedGameSummary
 } from '../../../modules/persistence/cloudSavedGames';
 import { authManager } from '../../../modules/auth/authManager';
@@ -173,7 +175,7 @@ export const SaveLoadModal: React.FC = () => {
     });
 
     if (res.success) {
-      await cloudGameSync.saveImmediate(updated);
+      await cloudGameSync.saveImmediate(updated, { explicit: true });
       await refreshCloudList();
       showStatus(`¡Cambios guardados en la nube para "${trimmed}"!`);
     } else {
@@ -209,7 +211,7 @@ export const SaveLoadModal: React.FC = () => {
         updatedAt: Date.now()
       };
       setGame(updated);
-      await cloudGameSync.saveImmediate(updated);
+      await cloudGameSync.saveImmediate(updated, { explicit: true });
       setCloudPin('');
       setIsSavingAsNew(false);
       await refreshCloudList();
@@ -436,15 +438,8 @@ export const SaveLoadModal: React.FC = () => {
   const confirmDuplicate = async () => {
     const trimmed = duplicateName.trim();
     if (!trimmed) return;
-    const newId = `game_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-    const now = Date.now();
-    const newGame = {
-      ...game,
-      id: newId,
-      name: trimmed,
-      createdAt: now,
-      updatedAt: now
-    };
+    await cloudGameSync.flushAndFinalizeActiveCloudGame();
+    const newGame = createDuplicatedGame(game, trimmed);
     await saveGameToDb(newGame);
     setGame(newGame);
     setGameName(trimmed);
@@ -525,8 +520,9 @@ export const SaveLoadModal: React.FC = () => {
   const processImportFile = async (file: File) => {
     try {
       showStatus('Importando archivo .vttsave y assets...');
+      await cloudGameSync.flushAndFinalizeActiveCloudGame();
       const buffer = await file.arrayBuffer();
-      const importedGame = await importVttSave(buffer);
+      const importedGame = detachCloudMetadata(await importVttSave(buffer));
       await saveGameToDb(importedGame);
       setGame(importedGame);
       setGameName(importedGame.name);

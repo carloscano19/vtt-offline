@@ -90,43 +90,71 @@ export const MasterApp: React.FC = () => {
   const hasControlRef = useRef(hasControl);
   hasControlRef.current = hasControl;
 
+  const isStartupReadyRef = useRef(false);
+  const lastScheduledGameRef = useRef<typeof game | null>(null);
+
   // 1. Restaurar último autoguardado al arrancar si existe y sincronizar con la nube
   useEffect(() => {
-    if (!isAuthenticated) return;
-    loadAutoSaveFromDb().then(async (auto) => {
-      if (auto && auto.entities && auto.entities.length > 0) {
-        setGame(auto);
+    if (!isAuthenticated) {
+      isStartupReadyRef.current = false;
+      return;
+    }
+
+    let cancelled = false;
+    isStartupReadyRef.current = false;
+
+    (async () => {
+      try {
+        const auto = await loadAutoSaveFromDb();
+        if (cancelled) return;
+        if (auto && auto.entities && auto.entities.length > 0) {
+          setGame(auto);
+        }
+        await cloudGameSync.syncOnStartupOrLogin();
+      } finally {
+        if (!cancelled) {
+          const currentGame = useGameStore.getState().game;
+          cloudGameSync.markAsSaved(currentGame);
+          lastScheduledGameRef.current = currentGame;
+          isStartupReadyRef.current = true;
+        }
       }
-      await cloudGameSync.syncOnStartupOrLogin();
-    });
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [isAuthenticated, setGame]);
 
-  // 2. Autoguardado con debounce de 1.5s (Dexie y nube). No se encola en cada movimiento durante arrastre
+  // 2. Autoguardado con debounce de 1.5s (Dexie y nube). No se encola hasta terminar la carga inicial ni durante arrastre
   useEffect(() => {
-    if (!hasControl || !isAuthenticated) return;
+    if (!hasControl || !isAuthenticated || !isStartupReadyRef.current) return;
+    if (game === lastScheduledGameRef.current) return;
+    lastScheduledGameRef.current = game;
     if (!syncChannel.isDragging()) {
       cloudGameSync.scheduleAutoSave(game);
     }
   }, [game, hasControl, isAuthenticated]);
 
-  // Intervalo fijo de seguridad cada 60s
+  // Intervalo fijo de seguridad cada 60s (solo si terminó el arranque y la partida ha cambiado)
   useEffect(() => {
     if (!hasControl || !isAuthenticated) return;
     const timer = setInterval(() => {
-      if (hasControlRef.current) {
-        const curr = useGameStore.getState().game;
-        saveAutoSaveToDb(curr);
-        cloudGameSync.saveGameToCloud(curr);
-      }
+      if (!hasControlRef.current || !isStartupReadyRef.current) return;
+      const curr = useGameStore.getState().game;
+      if (!cloudGameSync.hasChangedSinceLastSave(curr)) return;
+      saveAutoSaveToDb(curr);
+      cloudGameSync.saveGameToCloud(curr);
     }, 60000);
     return () => clearInterval(timer);
   }, [hasControl, isAuthenticated]);
 
-  // 3. Autoguardado web en beforeunload y pagehide (solo si esta pestaña tiene el control)
+  // 3. Autoguardado web en beforeunload y pagehide (solo si esta pestaña tiene el control y terminó de cargar)
   useEffect(() => {
     const handleBeforeUnload = () => {
-      if (hasControlRef.current && authManager.isAuthenticated()) {
+      if (hasControlRef.current && isStartupReadyRef.current && authManager.isAuthenticated()) {
         const curr = useGameStore.getState().game;
+        if (!cloudGameSync.hasChangedSinceLastSave(curr)) return;
         saveAutoSaveToDb(curr);
         cloudGameSync.saveImmediate(curr);
       }

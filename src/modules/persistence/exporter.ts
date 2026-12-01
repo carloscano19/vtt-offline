@@ -2,6 +2,7 @@ import { db, saveAsset } from '../../db/dexie';
 import { GameState, AssetItem } from '../../types/game';
 import { normalizeGameState } from './normalizer';
 import { cloudSync } from '../sync/cloudSync';
+import { detachCloudMetadata } from './cloudSavedGames';
 
 export async function exportVttSave(state: GameState): Promise<Blob> {
   const JSZip = (await import('jszip')).default;
@@ -98,5 +99,5 @@ export async function importVttSave(buffer: ArrayBuffer): Promise<GameState> {
     }
   }
 
-  return normalizeGameState(state);
+  return detachCloudMetadata(normalizeGameState(state));
 }

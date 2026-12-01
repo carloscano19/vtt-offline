@@ -81,6 +81,34 @@ export function setStoredActiveCloudGameId(id: string | null): void {
 }
 
 /**
+ * Desvincula una partida de cualquier fila de vtt.saved_games y limpia el ID activo guardado.
+ */
+export function detachCloudMetadata(game: GameState): GameState {
+  setStoredActiveCloudGameId(null);
+  return {
+    ...game,
+    cloudSavedId: null,
+    cloudSavedName: null,
+    cloudSavedOwner: null
+  };
+}
+
+/**
+ * Crea una copia local de una partida totalmente desvinculada de la nube.
+ */
+export function createDuplicatedGame(game: GameState, newName: string): GameState {
+  const detached = detachCloudMetadata(game);
+  const now = Date.now();
+  return {
+    ...detached,
+    id: `game_${now}_${Math.random().toString(36).substring(2, 6)}`,
+    name: newName.trim() || detached.name,
+    createdAt: now,
+    updatedAt: now
+  };
+}
+
+/**
  * Lista las partidas guardadas en la nube.
  * IMPORTANTE: No descarga el campo `data` (contenido/mapas/tokens) para evitar exponer información de partidas con PIN.
  */
