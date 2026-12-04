@@ -206,7 +206,10 @@ export class PixiRenderer {
             this.lastCamera,
             this.app.screen.width,
             this.app.screen.height,
-            deltaSec
+            deltaSec,
+            this.lastIsPlayerPreview,
+            this.lastFogEnabled,
+            this.fogLayer?.getVisibleRegion()
           );
         }
 
