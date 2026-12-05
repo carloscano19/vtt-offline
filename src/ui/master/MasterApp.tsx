@@ -3,6 +3,7 @@ import { useGameStore } from '../../stores/useGameStore';
 import { useUIStore } from '../../stores/useUIStore';
 import { TopToolbar } from './components/TopToolbar';
 import { Sidebar } from './components/Sidebar';
+import { DtpCombatSidebar } from './components/dtp/DtpCombatSidebar';
 import { PixiCanvas } from '../../pixi/PixiCanvas';
 import { CanvasErrorBoundary } from '../common/CanvasErrorBoundary';
 import { GridModal } from './components/GridModal';
@@ -251,12 +252,23 @@ export const MasterApp: React.FC = () => {
         onOpenRulerModal={() => setIsRulerModalOpen(true)}
       />
 
-      {/* Área central: Tablero PixiJS y panel lateral derecho */}
+      {/* Área central: Panel izquierdo DTP plegable + Tablero PixiJS + Panel lateral derecho */}
       <div className="flex-1 flex overflow-hidden relative">
-        <main className="flex-1 h-full relative">
+        <DtpCombatSidebar />
+        <main className="flex-1 h-full relative min-w-0">
           <CanvasErrorBoundary fallbackTitle="Error en el tablero del Máster">
             <PixiCanvas isMaster={true} />
           </CanvasErrorBoundary>
+
+          {/* Indicador discreto de versión en esquina inferior izquierda del tablero */}
+          <button
+            type="button"
+            onClick={() => setShowCreditsModal(true)}
+            className="absolute bottom-2 left-2 z-20 pointer-events-auto text-[10px] text-slate-500 hover:text-slate-300 font-mono select-none px-1.5 py-0.5 rounded bg-slate-950/70 backdrop-blur-xs border border-slate-800/40 hover:border-slate-700 transition-colors cursor-pointer"
+            title={`Versión: ${__APP_VERSION__} (Compilación: ${__BUILD_TIME__}) · Clic para ver créditos y licencias`}
+          >
+            v{__APP_VERSION__} · Créditos
+          </button>
         </main>
         <Sidebar />
       </div>
@@ -272,16 +284,6 @@ export const MasterApp: React.FC = () => {
       <ToastContainer />
       <DiceRollOverlay />
       <TokenSpotlightModal isMaster={true} />
-
-      {/* Indicador discreto de versión en esquina inferior izquierda (abre créditos al pulsar) */}
-      <button
-        type="button"
-        onClick={() => setShowCreditsModal(true)}
-        className="fixed bottom-2 left-2 z-20 pointer-events-auto text-[10px] text-slate-500 hover:text-slate-300 font-mono select-none px-1.5 py-0.5 rounded bg-slate-950/70 backdrop-blur-xs border border-slate-800/40 hover:border-slate-700 transition-colors cursor-pointer"
-        title={`Versión: ${__APP_VERSION__} (Compilación: ${__BUILD_TIME__}) · Clic para ver créditos y licencias`}
-      >
-        v{__APP_VERSION__} · Créditos
-      </button>
 
       {/* Contador de FPS activado con tecla F */}
       {showFps && <FpsCounter />}

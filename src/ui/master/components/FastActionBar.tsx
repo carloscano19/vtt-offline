@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Eye, EyeOff, Lock, Unlock, Copy, Trash2, Sparkles, FlipHorizontal, FlipVertical, RotateCcw, Play, Pause, Volume2, VolumeX, ArrowUpToLine, ArrowDownToLine, ZoomIn, Skull } from 'lucide-react';
+import { Eye, EyeOff, Lock, Unlock, Copy, Trash2, Sparkles, FlipHorizontal, FlipVertical, RotateCcw, Play, Pause, Volume2, VolumeX, ArrowUpToLine, ArrowDownToLine, ZoomIn, Skull, Swords } from 'lucide-react';
 import { useGameStore } from '../../../stores/useGameStore';
 import { useUIStore } from '../../../stores/useUIStore';
 import { worldToScreen, localToWorld } from '../../../pixi/utils/coordinates';
@@ -36,6 +36,7 @@ export const FastActionBar: React.FC<FastActionBarProps> = ({
   const sendEntityToBack = useGameStore((s) => s.sendEntityToBack);
   const openTokenSpotlight = useGameStore((s) => s.openTokenSpotlight);
   const setEditingTokenStatusesId = useUIStore((s) => s.setEditingTokenStatusesId);
+  const startDtpAttackTargeting = useUIStore((s) => s.startDtpAttackTargeting);
   const addToast = useUIStore((s) => s.addToast);
   const [showDeathMenu, setShowDeathMenu] = useState(false);
 
@@ -416,10 +417,24 @@ export const FastActionBar: React.FC<FastActionBarProps> = ({
         </>
       )}
 
-      {/* Botón Estados (Solo tokens) */}
+      {/* Botón Estados, Atacar y Matar (Solo tokens) */}
       {isToken && (
         <>
           <div className="w-[1px] h-4 bg-slate-700/80 mx-0.5" />
+          {/* Botón Atacar (abre selección de objetivo -> Calculadora D100) */}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              startDtpAttackTargeting(entity.id);
+              addToast(`Ataque de ${entity.name}: haz clic en el objetivo (Esc para cancelar)`, 'info', 3000);
+            }}
+            className="p-1.5 rounded-md text-emerald-300 hover:text-white hover:bg-emerald-700/70 transition-colors"
+            title="Atacar con este token (clic en el objetivo para abrir Calculadora D100)"
+          >
+            <Swords className="w-4 h-4" />
+          </button>
+
           <button
             type="button"
             onClick={handleOpenStatuses}

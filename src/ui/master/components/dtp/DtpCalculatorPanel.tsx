@@ -1,0 +1,1677 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeftRight,
+  BookOpen,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Skull
+} from 'lucide-react';
+import { useGameStore } from '../../../../stores/useGameStore';
+import { useUIStore, DtpToolTab } from '../../../../stores/useUIStore';
+import {
+  ARMOR_NAMES,
+  BESTIARY_LEVEL_PRESETS,
+  CRIT_MODIFIERS,
+  CRIT_TABLES,
+  DtpArmorKey,
+  DtpAttackTableKey,
+  DtpCritLevel,
+  DtpCritTableKey,
+  DtpManeuverDifficultyId,
+  DtpMonster,
+  DtpPifiaTableKey,
+  DtpSocialFailTableKey,
+  MANEUVER_TABLE,
+  OPEN_THRESHOLD,
+  PIFIA_TABLES,
+  SOCIAL_FAIL_TABLES,
+  TABLE_META,
+  WSD1_OPTIONS,
+  WSD2_SPELL_TYPES
+} from '../../../../modules/dtp/dtpTables';
+import {
+  DEFAULT_MAGIC_MODS,
+  DtpMagicMods,
+  getMagicModTotal,
+  interpolateMonsterStats,
+  resolveAttack,
+  resolveCritical,
+  resolveFumble,
+  resolveManeuver,
+  resolveSocialFail
+} from '../../../../modules/dtp/dtpCalculator';
+import {
+  BestiaryLoadResult,
+  loadBestiary,
+  searchBestiary
+} from '../../../../modules/dtp/bestiaryService';
+import { createTokenDtpFromMonster } from '../../../../modules/dtp/tokenDtpHelpers';
+import { DeathCinematicPopover } from '../DeathCinematicPopover';
+import type { Entity } from '../../../../types/entity';
+
+const ARMOR_KEYS: DtpArmorKey[] = ['sa', 'cuero', 'cueroEnd', 'cmalla', 'coraza', 'pdur'];
+const ATTACK_KEYS: DtpAttackTableKey[] = ['wat1', 'wat2', 'wat3', 'wat4', 'wat5', 'wat6', 'wat7', 'wat8', 'wsd'];
+const CRIT_LEVELS: DtpCritLevel[] = ['T', 'A', 'B', 'C', 'D', 'E'];
+const QUICK_STATUSES = ['Sangrando', 'Aturdido', 'Derribado', 'Inconsciente', 'Quemado', 'Congelado'] as const;
+
+type BonusStatKey = 'BO' | 'BL' | 'BM';
+type PcInputMode = 'dice_plus_bo' | 'direct_total';
+
+function parseOptInt(raw: string): number | null {
+  if (raw.trim() === '') return null;
+  const n = parseInt(raw, 10);
+  return Number.isFinite(n) ? n : null;
+}
+
+export const DtpCalculatorPanel: React.FC = () => {
+  const entities = useGameStore((s) => s.game.entities);
+  const gridSize = useGameStore((s) => s.game.grid.size || 70);
+  const masterCamera = useGameStore((s) => s.game.masterCamera);
+  const adjustTokenPv = useGameStore((s) => s.adjustTokenPv);
+  const addTokenStatus = useGameStore((s) => s.addTokenStatus);
+  const addEntity = useGameStore((s) => s.addEntity);
+  const linkTokenToBestiaryMonster = useGameStore((s) => s.linkTokenToBestiaryMonster);
+
+  const dtpToolTab = useUIStore((s) => s.dtpToolTab);
+  const setDtpToolTab = useUIStore((s) => s.setDtpToolTab);
+  const dtpAttackerId = useUIStore((s) => s.dtpAttackerId);
+  const dtpDefenderId = useUIStore((s) => s.dtpDefenderId);
+  const setDtpAttackerId = useUIStore((s) => s.setDtpAttackerId);
+  const setDtpDefenderId = useUIStore((s) => s.setDtpDefenderId);
+  const dtpFocusNonce = useUIStore((s) => s.dtpFocusNonce);
+  const selectedEntityIds = useUIStore((s) => s.selectedEntityIds);
+  const selectEntity = useUIStore((s) => s.selectEntity);
+  const addToast = useUIStore((s) => s.addToast);
+
+  const tokens = useMemo(
+    () => entities.filter((e) => e.type === 'token'),
+    [entities]
+  );
+
+  const attacker = useMemo(
+    () => tokens.find((t) => t.id === dtpAttackerId) || null,
+    [tokens, dtpAttackerId]
+  );
+  const defender = useMemo(
+    () => tokens.find((t) => t.id === dtpDefenderId) || null,
+    [tokens, dtpDefenderId]
+  );
+  const selectedToken = useMemo(
+    () => tokens.find((t) => selectedEntityIds.includes(t.id)) || null,
+    [tokens, selectedEntityIds]
+  );
+
+  // ── Estado de Calculadora de Ataque ──────────────────────────────────────
+  const [tableKey, setTableKey] = useState<DtpAttackTableKey>('wat1');
+  const [armorKey, setArmorKey] = useState<DtpArmorKey>('cuero');
+  const [bonusStat, setBonusStat] = useState<BonusStatKey>('BO');
+  const [pcInputMode, setPcInputMode] = useState<PcInputMode>('dice_plus_bo');
+
+  const [roll1, setRoll1] = useState('');
+  const [roll2, setRoll2] = useState('');
+  const [roll3, setRoll3] = useState('');
+  const [directTotalStr, setDirectTotalStr] = useState('');
+  const [directIsPifia, setDirectIsPifia] = useState(false);
+
+  const [bonus1, setBonus1] = useState('0');
+  const [bonus2, setBonus2] = useState('0');
+  const [penalty1, setPenalty1] = useState('0');
+  const [penalty2, setPenalty2] = useState('0');
+  const [magicMods, setMagicMods] = useState<DtpMagicMods>({ ...DEFAULT_MAGIC_MODS });
+
+  // Crítico / Pifia inline tras el resultado del ataque
+  const [inlineCritTable, setInlineCritTable] = useState<DtpCritTableKey>('tajo');
+  const [inlineCritRoll1, setInlineCritRoll1] = useState('');
+  const [inlineCritRoll2, setInlineCritRoll2] = useState('');
+  const [inlineFumbleRoll, setInlineFumbleRoll] = useState('');
+  const [inlineFumbleMod, setInlineFumbleMod] = useState(0);
+  const [extraCritPv, setExtraCritPv] = useState('');
+  const [showDefenderKillPopover, setShowDefenderKillPopover] = useState(false);
+
+  const firstRollInputRef = useRef<HTMLInputElement | null>(null);
+  const directTotalInputRef = useRef<HTMLInputElement | null>(null);
+
+  const isPjAttacker = attacker?.side === 'jugador';
+
+  // Autocompletar atacante (B1 + tabla habitual) cuando cambia el atacante
+  useEffect(() => {
+    if (!attacker) return;
+    const dtp = attacker.dtp;
+    const defaultAtk = dtp?.defaultAttackType || 'wat1';
+    const nextStat: BonusStatKey =
+      defaultAtk === 'wsd' ? 'BM' : defaultAtk === 'wat4' ? 'BL' : 'BO';
+
+    setBonusStat(nextStat);
+    setTableKey(defaultAtk);
+    if (dtp) {
+      const val = nextStat === 'BM' ? dtp.BM : nextStat === 'BL' ? dtp.BL : dtp.BO;
+      setBonus1(String(val));
+    } else {
+      setBonus1('0');
+    }
+    if (attacker.side !== 'jugador') {
+      setPcInputMode('dice_plus_bo');
+    }
+    // Limpiar tirada previa al cambiar de combatiente
+    setRoll1('');
+    setRoll2('');
+    setRoll3('');
+    setDirectTotalStr('');
+    setDirectIsPifia(false);
+    setInlineCritRoll1('');
+    setInlineCritRoll2('');
+    setInlineFumbleRoll('');
+    setExtraCritPv('');
+  }, [attacker?.id]);
+
+  // Autocompletar defensor (P1 = BD o BDM si es magia, + armadura)
+  useEffect(() => {
+    if (!defender) return;
+    const dtp = defender.dtp;
+    if (dtp) {
+      setPenalty1(String(tableKey === 'wsd' ? dtp.BDM : dtp.BD));
+      setArmorKey(dtp.armor || 'cuero');
+    } else {
+      setPenalty1('0');
+    }
+    setShowDefenderKillPopover(false);
+  }, [defender?.id, tableKey]);
+
+  // Enfocar automáticamente la 1ª casilla de tirada física al seleccionar objetivo o atacante
+  useEffect(() => {
+    if (dtpToolTab !== 'attack' || dtpFocusNonce === 0) return;
+    const timer = setTimeout(() => {
+      if (isPjAttacker && pcInputMode === 'direct_total') {
+        directTotalInputRef.current?.focus();
+        directTotalInputRef.current?.select();
+      } else {
+        firstRollInputRef.current?.focus();
+        firstRollInputRef.current?.select();
+      }
+    }, 30);
+    return () => clearTimeout(timer);
+  }, [dtpFocusNonce, dtpToolTab, isPjAttacker, pcInputMode]);
+
+  const handleSelectBonusStat = (stat: BonusStatKey) => {
+    setBonusStat(stat);
+    if (attacker?.dtp) {
+      const val = stat === 'BM' ? attacker.dtp.BM : stat === 'BL' ? attacker.dtp.BL : attacker.dtp.BO;
+      setBonus1(String(val));
+    }
+    if (stat === 'BM') {
+      setTableKey('wsd');
+    } else if (stat === 'BL') {
+      setTableKey('wat4');
+    } else if (tableKey === 'wsd' || tableKey === 'wat4') {
+      setTableKey(attacker?.dtp?.defaultAttackType && attacker.dtp.defaultAttackType !== 'wsd' ? attacker.dtp.defaultAttackType : 'wat1');
+    }
+  };
+
+  const handleSwapCombatants = () => {
+    const prevA = dtpAttackerId;
+    const prevD = dtpDefenderId;
+    setDtpAttackerId(prevD);
+    setDtpDefenderId(prevA);
+  };
+
+  const handleClearRolls = () => {
+    setRoll1('');
+    setRoll2('');
+    setRoll3('');
+    setDirectTotalStr('');
+    setDirectIsPifia(false);
+    setBonus2('0');
+    setPenalty2('0');
+    setInlineCritRoll1('');
+    setInlineCritRoll2('');
+    setInlineFumbleRoll('');
+    setExtraCritPv('');
+    setTimeout(() => {
+      if (isPjAttacker && pcInputMode === 'direct_total') {
+        directTotalInputRef.current?.focus();
+      } else {
+        firstRollInputRef.current?.focus();
+      }
+    }, 10);
+  };
+
+  const v1 = parseOptInt(roll1);
+  const v2 = parseOptInt(roll2);
+  const v3 = parseOptInt(roll3);
+  const canRoll2 = (v1 !== null && v1 >= OPEN_THRESHOLD) || v2 !== null;
+  const canRoll3 = (v1 !== null && v1 >= OPEN_THRESHOLD && v2 !== null && v2 >= OPEN_THRESHOLD) || v3 !== null;
+
+  const useDirectMode = isPjAttacker && pcInputMode === 'direct_total';
+  const directVal = parseOptInt(directTotalStr);
+  const hasInputRoll = useDirectMode
+    ? directVal !== null || directIsPifia
+    : v1 !== null || v2 !== null || v3 !== null;
+
+  const attackResult = useMemo(() => {
+    if (!hasInputRoll) return null;
+    return resolveAttack({
+      tableKey,
+      armorKey,
+      rolls: useDirectMode ? undefined : [v1, canRoll2 ? v2 : null, canRoll3 ? v3 : null],
+      directTotal: useDirectMode ? (directVal ?? 0) : null,
+      directIsPifia: useDirectMode ? directIsPifia : false,
+      bonus1: parseOptInt(bonus1) ?? 0,
+      bonus2: parseOptInt(bonus2) ?? 0,
+      penalty1: parseOptInt(penalty1) ?? 0,
+      penalty2: parseOptInt(penalty2) ?? 0,
+      magicMods
+    });
+  }, [
+    hasInputRoll,
+    tableKey,
+    armorKey,
+    useDirectMode,
+    v1,
+    v2,
+    v3,
+    canRoll2,
+    canRoll3,
+    directVal,
+    directIsPifia,
+    bonus1,
+    bonus2,
+    penalty1,
+    penalty2,
+    magicMods
+  ]);
+
+  // Mantener la tabla de crítico inline alineada con el tipo de ataque actual
+  useEffect(() => {
+    if (attackResult?.critTables && attackResult.critTables.length > 0) {
+      if (!attackResult.critTables.includes(inlineCritTable)) {
+        setInlineCritTable(attackResult.critTables[0]);
+      }
+    }
+  }, [attackResult?.critTables?.join(',')]);
+
+  const inlineCritRes1 = useMemo(() => {
+    if (!attackResult?.crit) return null;
+    const r = parseOptInt(inlineCritRoll1);
+    if (r === null) return null;
+    const targetTable =
+      attackResult.isMagic && attackResult.critTables.length > 0
+        ? attackResult.critTables[0]
+        : inlineCritTable;
+    return resolveCritical(targetTable, r, attackResult.crit);
+  }, [attackResult, inlineCritRoll1, inlineCritTable]);
+
+  const inlineCritRes2 = useMemo(() => {
+    if (!attackResult?.crit || !attackResult.isMagic || attackResult.critTables.length < 2) {
+      return null;
+    }
+    const r = parseOptInt(inlineCritRoll2);
+    if (r === null) return null;
+    return resolveCritical(attackResult.critTables[1], r, attackResult.crit);
+  }, [attackResult, inlineCritRoll2]);
+
+  const inlineFumbleRes = useMemo(() => {
+    if (!attackResult || attackResult.type !== 'pifia') return null;
+    const r = parseOptInt(inlineFumbleRoll);
+    if (r === null) return null;
+    return resolveFumble(attackResult.pifiaTable, r, inlineFumbleMod);
+  }, [attackResult, inlineFumbleRoll, inlineFumbleMod]);
+
+  const handleApplyDamage = () => {
+    if (!defender || !attackResult) return;
+    const extra = Math.max(0, parseOptInt(extraCritPv) ?? 0);
+    const totalDmg = attackResult.pv + extra;
+    if (totalDmg <= 0) return;
+    adjustTokenPv(defender.id, -totalDmg);
+    addToast(`−${totalDmg} PV aplicados a ${defender.name} (Ctrl+Z para deshacer)`, 'info', 2500);
+    setExtraCritPv('');
+  };
+
+  const handleQuickAddStatus = (statusType: string) => {
+    if (!defender) return;
+    addTokenStatus(defender.id, {
+      type: statusType,
+      turnsRemaining: null,
+      visibleToPlayers: true
+    });
+    addToast(`Estado "${statusType}" añadido a ${defender.name}`, 'success', 2000);
+  };
+
+  // ── Estado de Subpestaña Bestiario ───────────────────────────────────────
+  const [bestiaryState, setBestiaryState] = useState<BestiaryLoadResult | null>(null);
+  const [bestiaryLoading, setBestiaryLoading] = useState(false);
+  const [bestiaryQuery, setBestiaryQuery] = useState('');
+  const [selectedMonsterId, setSelectedMonsterId] = useState<string>('trasgo');
+  const [levelRatio, setLevelRatio] = useState<number>(0.4);
+
+  const fetchBestiaryData = async (forceRefresh = false) => {
+    setBestiaryLoading(true);
+    try {
+      const res = await loadBestiary({ forceRefresh });
+      setBestiaryState(res);
+      if (res.monsters.length > 0 && !res.monsters.some((m) => m.id === selectedMonsterId)) {
+        setSelectedMonsterId(res.monsters[0].id);
+      }
+    } finally {
+      setBestiaryLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (dtpToolTab === 'bestiary' && !bestiaryState && !bestiaryLoading) {
+      fetchBestiaryData(false);
+    }
+  }, [dtpToolTab, bestiaryState, bestiaryLoading]);
+
+  const filteredMonsters = useMemo(() => {
+    const all = bestiaryState?.monsters || [];
+    return searchBestiary(all, bestiaryQuery);
+  }, [bestiaryState, bestiaryQuery]);
+
+  const activeMonster: DtpMonster | null = useMemo(() => {
+    const all = bestiaryState?.monsters || [];
+    return (
+      filteredMonsters.find((m) => m.id === selectedMonsterId) ||
+      all.find((m) => m.id === selectedMonsterId) ||
+      filteredMonsters[0] ||
+      null
+    );
+  }, [bestiaryState, filteredMonsters, selectedMonsterId]);
+
+  const activeMonsterStats = useMemo(
+    () => (activeMonster ? interpolateMonsterStats(activeMonster, levelRatio) : null),
+    [activeMonster, levelRatio]
+  );
+
+  const handleSpawnMonsterOnMap = (monster: DtpMonster) => {
+    const { dtp, movementSquares } = createTokenDtpFromMonster(monster, levelRatio);
+    const sameNameCount = entities.filter(
+      (e) => e.type === 'token' && e.dtp?.monsterId === monster.id
+    ).length;
+    const halfGrid = gridSize / 2;
+    const baseX = Math.floor(masterCamera.x / gridSize) * gridSize + halfGrid;
+    const baseY = Math.floor(masterCamera.y / gridSize) * gridSize + halfGrid;
+    // Pequeño desplazamiento por copia para no apilarlos en la misma casilla
+    const offsetX = (sameNameCount % 4) * gridSize;
+    const offsetY = Math.floor(sameNameCount / 4) * gridSize;
+
+    const newEnemy: Entity = {
+      id: `enemy_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      type: 'token',
+      name: sameNameCount > 0 ? `${monster.name} ${sameNameCount + 1}` : monster.name,
+      x: baseX + offsetX,
+      y: baseY + offsetY,
+      rotation: 0,
+      scaleX: 1,
+      scaleY: 1,
+      zIndex: 10,
+      visibleToPlayers: true,
+      locked: false,
+      side: 'enemigo',
+      showRing: true,
+      snapToGrid: true,
+      statuses: [],
+      movementBudget: movementSquares !== null ? movementSquares : 7,
+      dtp
+    };
+
+    addEntity(newEnemy);
+    selectEntity(newEnemy.id);
+    addToast(`${newEnemy.name} añadido al mapa con ficha DTP`, 'success', 2200);
+  };
+
+  // ── Estado de Subpestaña Críticos directa ────────────────────────────────
+  const [directCritTable, setDirectCritTable] = useState<DtpCritTableKey>('tajo');
+  const [directCritLevel, setDirectCritLevel] = useState<DtpCritLevel>('C');
+  const [directCritRoll, setDirectCritRoll] = useState('');
+  const [showFullCritTable, setShowFullCritTable] = useState(false);
+
+  const directCritResult = useMemo(() => {
+    const r = parseOptInt(directCritRoll);
+    if (r === null) return null;
+    return resolveCritical(directCritTable, r, directCritLevel);
+  }, [directCritTable, directCritRoll, directCritLevel]);
+
+  // ── Estado de Subpestaña Maniobras (WM-1) ────────────────────────────────
+  const [maneuverDiff, setManeuverDiff] = useState<DtpManeuverDifficultyId>('media');
+  const [maneuverMm, setManeuverMm] = useState('0');
+  const [maneuverExtra, setManeuverExtra] = useState('0');
+  const [maneuverRoll, setManeuverRoll] = useState('');
+
+  useEffect(() => {
+    if (selectedToken?.dtp) {
+      setManeuverMm(String(selectedToken.dtp.MM));
+    }
+  }, [selectedToken?.id, selectedToken?.dtp?.MM]);
+
+  const maneuverResult = useMemo(() => {
+    const r = parseOptInt(maneuverRoll);
+    if (r === null) return null;
+    return resolveManeuver(
+      maneuverDiff,
+      r,
+      parseOptInt(maneuverMm) ?? 0,
+      parseOptInt(maneuverExtra) ?? 0
+    );
+  }, [maneuverDiff, maneuverRoll, maneuverMm, maneuverExtra]);
+
+  // ── Estado de Subpestaña Pifias / Social ─────────────────────────────────
+  const [fumbleMode, setFumbleMode] = useState<'pifia' | 'social'>('pifia');
+  const [fumbleTableKey, setFumbleTableKey] = useState<DtpPifiaTableKey>('empunada');
+  const [fumbleMod, setFumbleMod] = useState(0);
+  const [fumbleRollStr, setFumbleRollStr] = useState('');
+  const [socialTableKey, setSocialTableKey] = useState<DtpSocialFailTableKey>('elocuencia');
+  const [socialRollStr, setSocialRollStr] = useState('');
+
+  const directFumbleResult = useMemo(() => {
+    const r = parseOptInt(fumbleRollStr);
+    if (r === null) return null;
+    return resolveFumble(fumbleTableKey, r, fumbleMod);
+  }, [fumbleTableKey, fumbleRollStr, fumbleMod]);
+
+  const directSocialResult = useMemo(() => {
+    const r = parseOptInt(socialRollStr);
+    if (r === null) return null;
+    return resolveSocialFail(socialTableKey, r);
+  }, [socialTableKey, socialRollStr]);
+
+  const TABS: Array<{ id: DtpToolTab; label: string }> = [
+    { id: 'attack', label: '⚔️ Ataque' },
+    { id: 'bestiary', label: '🐉 Bestiario' },
+    { id: 'crits', label: '📜 Críticos' },
+    { id: 'maneuvers', label: '🏃 MM' },
+    { id: 'fumbles', label: '💥 Pifias' }
+  ];
+
+  const defenderPv = defender?.dtp?.pvCurrent ?? null;
+
+  return (
+    <div className="space-y-2.5 text-xs">
+      {/* Cabecera de subpestañas */}
+      <div className="grid grid-cols-5 gap-1 bg-slate-950/80 p-1 rounded-lg border border-slate-800">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setDtpToolTab(t.id)}
+            className={`px-1 py-1.5 rounded text-[10px] font-semibold transition-colors truncate cursor-pointer ${
+              dtpToolTab === t.id
+                ? 'bg-sky-600 text-white shadow'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/80'
+            }`}
+            title={t.label}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {/* ════════════════════════════════════════════════════════════════════
+          SUBPESTAÑA 1: CALCULADORA DE ATAQUE D100 (DADOS FÍSICOS)
+         ════════════════════════════════════════════════════════════════════ */}
+      {dtpToolTab === 'attack' && (
+        <div className="space-y-2.5">
+          {/* Selector Atacante / Defensor */}
+          <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-2 space-y-1.5">
+            <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-1.5">
+              <div className="min-w-0">
+                <label className="block text-[10px] font-semibold text-emerald-400 mb-0.5">
+                  Atacante
+                </label>
+                <select
+                  aria-label="Atacante"
+                  value={dtpAttackerId || ''}
+                  onChange={(e) => setDtpAttackerId(e.target.value || null)}
+                  className="w-full bg-slate-900 border border-emerald-700/50 rounded px-1.5 py-1 text-[11px] text-white focus:outline-none focus:border-emerald-400"
+                >
+                  <option value="">— Manual —</option>
+                  {tokens.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.side === 'jugador' ? '🛡️ ' : t.side === 'enemigo' ? '👹 ' : '• '}
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSwapCombatants}
+                className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 transition-colors cursor-pointer"
+                title="Intercambiar atacante y defensor"
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5" />
+              </button>
+
+              <div className="min-w-0">
+                <label className="block text-[10px] font-semibold text-rose-400 mb-0.5">
+                  Objetivo
+                </label>
+                <select
+                  aria-label="Objetivo"
+                  value={dtpDefenderId || ''}
+                  onChange={(e) => setDtpDefenderId(e.target.value || null)}
+                  className="w-full bg-slate-900 border border-rose-700/50 rounded px-1.5 py-1 text-[11px] text-white focus:outline-none focus:border-rose-400"
+                >
+                  <option value="">— Manual —</option>
+                  {tokens.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.side === 'jugador' ? '🛡️ ' : t.side === 'enemigo' ? '👹 ' : '• '}
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Acciones especiales del atacante si es monstruo */}
+            {attacker?.dtp?.actions && attacker.dtp.actions.length > 0 && (
+              <div className="bg-amber-950/30 border border-amber-700/40 rounded p-1.5 text-[10px] text-amber-100/90 space-y-0.5">
+                <div className="font-semibold text-amber-300 flex items-center gap-1">
+                  <BookOpen className="w-3 h-3" />
+                  <span>Acciones de {attacker.name}</span>
+                </div>
+                {attacker.dtp.actions.map((act, idx) => (
+                  <p key={idx} className="leading-snug text-slate-200">
+                    • {act}
+                  </p>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Tipo de ataque y armadura del defensor */}
+          <div className="grid grid-cols-2 gap-1.5">
+            <div>
+              <label className="block text-[10px] text-slate-400 mb-0.5">Tabla de ataque</label>
+              <select
+                aria-label="Tabla de ataque"
+                value={tableKey}
+                onChange={(e) => setTableKey(e.target.value as DtpAttackTableKey)}
+                className="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-[11px] text-white focus:outline-none focus:border-sky-500"
+              >
+                {ATTACK_KEYS.map((k) => (
+                  <option key={k} value={k}>
+                    {TABLE_META[k].critEmoji} {TABLE_META[k].shortName}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[10px] text-slate-400 mb-0.5">Armadura objetivo</label>
+              <select
+                aria-label="Armadura objetivo"
+                value={armorKey}
+                onChange={(e) => setArmorKey(e.target.value as DtpArmorKey)}
+                className="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-[11px] text-white focus:outline-none focus:border-sky-500"
+              >
+                {ARMOR_KEYS.map((k) => (
+                  <option key={k} value={k}>
+                    {ARMOR_NAMES[k]}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Modo PJ: Dado + BO guardada vs Total ya sumado */}
+          {isPjAttacker && (
+            <div className="grid grid-cols-2 gap-1 bg-slate-950/70 p-1 rounded border border-slate-800">
+              <button
+                type="button"
+                onClick={() => setPcInputMode('dice_plus_bo')}
+                className={`py-1 rounded text-[10px] font-semibold transition-colors cursor-pointer ${
+                  pcInputMode === 'dice_plus_bo'
+                    ? 'bg-emerald-600/80 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Dado + BO guardada
+              </button>
+              <button
+                type="button"
+                onClick={() => setPcInputMode('direct_total')}
+                className={`py-1 rounded text-[10px] font-semibold transition-colors cursor-pointer ${
+                  pcInputMode === 'direct_total'
+                    ? 'bg-sky-600/80 text-white'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Total ya sumado
+              </button>
+            </div>
+          )}
+
+          {/* Entrada de DADOS FÍSICOS (sin botón de tirar) */}
+          <div className="bg-slate-950/80 border border-amber-500/40 rounded-lg p-2 space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-bold text-amber-300 uppercase tracking-wide">
+                {useDirectMode ? 'Total cantado por el PJ (dado + BO)' : 'Dado físico d100 (95+ abre casilla)'}
+              </span>
+              <button
+                type="button"
+                onClick={handleClearRolls}
+                className="text-[10px] text-slate-400 hover:text-white flex items-center gap-0.5 cursor-pointer"
+                title="Limpiar tirada"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Limpiar</span>
+              </button>
+            </div>
+
+            {useDirectMode ? (
+              <div className="space-y-1.5">
+                <input
+                  ref={directTotalInputRef}
+                  type="number"
+                  aria-label="Total ya sumado"
+                  placeholder="Ej: 112"
+                  value={directTotalStr}
+                  onChange={(e) => setDirectTotalStr(e.target.value)}
+                  className="w-full bg-slate-900 border border-sky-500/60 rounded px-2.5 py-1.5 text-base font-bold font-mono text-center text-white focus:outline-none focus:border-sky-400"
+                />
+                <label className="flex items-center gap-2 text-[11px] text-rose-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={directIsPifia}
+                    onChange={(e) => setDirectIsPifia(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-rose-500 cursor-pointer"
+                  />
+                  <span>Pifia (dado ≤19)</span>
+                </label>
+              </div>
+            ) : (
+              <div className="grid grid-cols-3 gap-1.5">
+                <div>
+                  <input
+                    ref={firstRollInputRef}
+                    type="number"
+                    min={1}
+                    max={100}
+                    aria-label="1ª tirada"
+                    placeholder="1ª"
+                    value={roll1}
+                    onChange={(e) => setRoll1(e.target.value)}
+                    className="w-full bg-slate-900 border border-amber-500/60 rounded px-1.5 py-1.5 text-sm font-bold font-mono text-center text-white focus:outline-none focus:border-amber-400"
+                  />
+                  <span className="block text-[9px] text-center text-slate-400 mt-0.5">1ª Tirada</span>
+                </div>
+                <div>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    aria-label="2ª tirada"
+                    placeholder="2ª"
+                    disabled={!canRoll2}
+                    value={roll2}
+                    onChange={(e) => setRoll2(e.target.value)}
+                    className={`w-full rounded px-1.5 py-1.5 text-sm font-bold font-mono text-center focus:outline-none ${
+                      canRoll2
+                        ? 'bg-slate-900 border border-orange-500/70 text-orange-200 focus:border-orange-400'
+                        : 'bg-slate-900/40 border border-slate-800 text-slate-600 cursor-not-allowed'
+                    }`}
+                  />
+                  <span className="block text-[9px] text-center text-slate-500 mt-0.5">2ª (95+)</span>
+                </div>
+                <div>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    aria-label="3ª tirada"
+                    placeholder="3ª"
+                    disabled={!canRoll3}
+                    value={roll3}
+                    onChange={(e) => setRoll3(e.target.value)}
+                    className={`w-full rounded px-1.5 py-1.5 text-sm font-bold font-mono text-center focus:outline-none ${
+                      canRoll3
+                        ? 'bg-slate-900 border border-orange-500/70 text-orange-200 focus:border-orange-400'
+                        : 'bg-slate-900/40 border border-slate-800 text-slate-600 cursor-not-allowed'
+                    }`}
+                  />
+                  <span className="block text-[9px] text-center text-slate-500 mt-0.5">3ª (95+)</span>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Bonificadores (verde) y Penalizadores (rojo) */}
+          <div className="grid grid-cols-2 gap-1.5">
+            <div className="bg-emerald-950/30 border border-emerald-700/50 rounded-lg p-2 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold text-emerald-400">+ Bonus</span>
+                {!useDirectMode && (
+                  <div className="flex gap-0.5">
+                    {(['BO', 'BL', 'BM'] as BonusStatKey[]).map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => handleSelectBonusStat(st)}
+                        className={`px-1 py-0.5 rounded text-[9px] font-bold cursor-pointer ${
+                          bonusStat === st
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-slate-900 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {st}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-1">
+                <div>
+                  <label className="block text-[9px] text-emerald-300/80 mb-0.5">
+                    {useDirectMode ? 'BO incl.' : `B1 (${bonusStat})`}
+                  </label>
+                  <input
+                    type="number"
+                    aria-label="B1"
+                    disabled={useDirectMode}
+                    value={useDirectMode ? '0' : bonus1}
+                    onChange={(e) => setBonus1(e.target.value)}
+                    className={`w-full rounded px-1 py-1 text-xs font-mono text-center focus:outline-none ${
+                      useDirectMode
+                        ? 'bg-slate-900/40 border border-slate-800 text-slate-500 cursor-not-allowed'
+                        : 'bg-slate-900 border border-emerald-700/60 text-emerald-200 focus:border-emerald-400'
+                    }`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-[9px] text-emerald-300/80 mb-0.5">B2 punt.</label>
+                  <input
+                    type="number"
+                    aria-label="B2"
+                    value={bonus2}
+                    onChange={(e) => setBonus2(e.target.value)}
+                    className="w-full bg-slate-900 border border-emerald-700/60 rounded px-1 py-1 text-xs font-mono text-center text-emerald-200 focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-rose-950/30 border border-rose-700/50 rounded-lg p-2 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold text-rose-400">− Defensa</span>
+                <span className="text-[9px] text-rose-300/80 font-mono">
+                  {tableKey === 'wsd' ? 'BDM' : 'BD'}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1">
+                <div>
+                  <label className="block text-[9px] text-rose-300/80 mb-0.5">
+                    P1 ({tableKey === 'wsd' ? 'BDM' : 'BD'})
+                  </label>
+                  <input
+                    type="number"
+                    aria-label="P1"
+                    value={penalty1}
+                    onChange={(e) => setPenalty1(e.target.value)}
+                    className="w-full bg-slate-900 border border-rose-700/60 rounded px-1 py-1 text-xs font-mono text-center text-rose-200 focus:outline-none focus:border-rose-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[9px] text-rose-300/80 mb-0.5">P2 punt.</label>
+                  <input
+                    type="number"
+                    aria-label="P2"
+                    value={penalty2}
+                    onChange={(e) => setPenalty2(e.target.value)}
+                    className="w-full bg-slate-900 border border-rose-700/60 rounded px-1 py-1 text-xs font-mono text-center text-rose-200 focus:outline-none focus:border-rose-400"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Panel WSD-1 / WSD-2 cuando el ataque es Sortilegio */}
+          {tableKey === 'wsd' && (
+            <div className="bg-purple-950/30 border border-purple-600/40 rounded-lg p-2 space-y-1.5">
+              <div className="flex items-center justify-between text-[10px] font-bold text-purple-300">
+                <span>✨ Sortilegios (WSD-1 / WSD-2)</span>
+                <span className="font-mono">
+                  Mod: {getMagicModTotal(magicMods) >= 0 ? '+' : ''}
+                  {getMagicModTotal(magicMods)}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <div>
+                  <label className="block text-[9px] text-purple-200/80 mb-0.5">Tensión</label>
+                  <select
+                    value={magicMods.tension}
+                    onChange={(e) => setMagicMods((m) => ({ ...m, tension: Number(e.target.value) }))}
+                    className="w-full bg-slate-900 border border-purple-700/50 rounded px-1 py-1 text-[10px] text-white"
+                  >
+                    {WSD1_OPTIONS.tension.map((o) => (
+                      <option key={o.label} value={o.val}>
+                        {o.label} ({o.val >= 0 ? `+${o.val}` : o.val})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[9px] text-purple-200/80 mb-0.5">Distancia</label>
+                  <select
+                    value={magicMods.distancia}
+                    onChange={(e) => setMagicMods((m) => ({ ...m, distancia: Number(e.target.value) }))}
+                    className="w-full bg-slate-900 border border-purple-700/50 rounded px-1 py-1 text-[10px] text-white"
+                  >
+                    {WSD1_OPTIONS.distancia.map((o) => (
+                      <option key={o.label} value={o.val}>
+                        {o.label} ({o.val >= 0 ? `+${o.val}` : o.val})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[9px] text-purple-200/80 mb-0.5">Tamaño</label>
+                  <select
+                    value={magicMods.tamano}
+                    onChange={(e) => setMagicMods((m) => ({ ...m, tamano: Number(e.target.value) }))}
+                    className="w-full bg-slate-900 border border-purple-700/50 rounded px-1 py-1 text-[10px] text-white"
+                  >
+                    {WSD1_OPTIONS.tamano.map((o) => (
+                      <option key={o.label} value={o.val}>
+                        {o.label} ({o.val >= 0 ? `+${o.val}` : o.val})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[9px] text-purple-200/80 mb-0.5">Preparación</label>
+                  <select
+                    value={magicMods.prep}
+                    onChange={(e) => setMagicMods((m) => ({ ...m, prep: Number(e.target.value) }))}
+                    className="w-full bg-slate-900 border border-purple-700/50 rounded px-1 py-1 text-[10px] text-white"
+                  >
+                    {WSD1_OPTIONS.prep.map((o) => (
+                      <option key={o.label} value={o.val}>
+                        {o.label} ({o.val >= 0 ? `+${o.val}` : o.val})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-[9px] text-purple-200/80 mb-0.5">Elemento (WSD-2)</label>
+                <div className="flex flex-wrap gap-1">
+                  {WSD2_SPELL_TYPES.map((st) => (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => setMagicMods((m) => ({ ...m, spellTypeId: st.id }))}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-medium cursor-pointer ${
+                        (magicMods.spellTypeId || 'agua') === st.id
+                          ? 'bg-purple-600 text-white'
+                          : 'bg-slate-900 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* RESULTADO EN TIEMPO REAL */}
+          <div
+            className={`rounded-lg p-2.5 border space-y-2 ${
+              !attackResult
+                ? 'bg-slate-950/60 border-slate-800'
+                : attackResult.type === 'pifia'
+                ? 'bg-rose-950/60 border-rose-500/70'
+                : attackResult.crit
+                ? 'bg-amber-950/40 border-amber-500/70'
+                : attackResult.pv > 0
+                ? 'bg-emerald-950/30 border-emerald-600/60'
+                : 'bg-slate-900/90 border-slate-700'
+            }`}
+          >
+            {!attackResult ? (
+              <p className="text-center text-[11px] text-slate-400 py-1">
+                Teclea la tirada física para ver el resultado al instante
+              </p>
+            ) : (
+              <>
+                <div className="flex items-center justify-between text-[10px] font-mono text-slate-300 pb-1 border-b border-slate-800/80">
+                  <span>
+                    {attackResult.diceTotal} {attackResult.displayBonus >= 0 ? '+' : '−'}{' '}
+                    {Math.abs(attackResult.displayBonus)} − {attackResult.penaltyTotal} ={' '}
+                    <strong className="text-white text-xs">{attackResult.finalRoll}</strong>
+                  </span>
+                  <span className="text-slate-400">{attackResult.armorName}</span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {attackResult.type === 'pifia' ? (
+                    <span className="px-2 py-0.5 rounded bg-rose-600 text-white font-bold text-xs">
+                      💀 ¡PIFIA! ({PIFIA_TABLES[attackResult.pifiaTable].name.split('·')[0].trim()})
+                    </span>
+                  ) : attackResult.type === 'fail' || (attackResult.pv === 0 && !attackResult.crit) ? (
+                    <span className="px-2 py-0.5 rounded bg-slate-700 text-slate-200 font-semibold text-xs">
+                      🛡️ Fallo / Sin daño
+                    </span>
+                  ) : (
+                    <>
+                      {attackResult.pv > 0 && (
+                        <span className="px-2 py-0.5 rounded bg-rose-600/90 text-white font-bold text-xs">
+                          🩸 {attackResult.pv} PV
+                        </span>
+                      )}
+                      {attackResult.crit && (
+                        <span className="px-2 py-0.5 rounded bg-amber-500 text-slate-950 font-bold text-xs">
+                          ⚡ Crítico {attackResult.crit} (
+                          {attackResult.critMod !== null && attackResult.critMod >= 0
+                            ? `+${attackResult.critMod}`
+                            : attackResult.critMod}
+                          ) · {attackResult.critTypeLabel}
+                        </span>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                {/* CRÍTICO INLINE (incluye doble crítico mágico) */}
+                {attackResult.crit && (
+                  <div className="bg-slate-950/80 border border-amber-500/40 rounded p-2 space-y-2">
+                    {attackResult.isMagic && attackResult.critTables.length >= 2 ? (
+                      <div className="space-y-2">
+                        <div className="text-[10px] font-bold text-amber-300">
+                          ✨ Doble Crítico Mágico ({attackResult.crit}) — d100 físico:
+                        </div>
+                        {/* 1er crítico mágico */}
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[10px] font-semibold text-slate-300 w-24 shrink-0">
+                              1. {CRIT_TABLES[attackResult.critTables[0]].name.split('·')[1]?.trim()}
+                            </span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={100}
+                              aria-label="d100 crítico 1"
+                              placeholder="d100"
+                              value={inlineCritRoll1}
+                              onChange={(e) => setInlineCritRoll1(e.target.value)}
+                              className="w-20 bg-slate-900 border border-amber-500/60 rounded px-1.5 py-0.5 text-xs font-mono text-center text-white"
+                            />
+                            {inlineCritRes1 && (
+                              <span className="text-[10px] font-mono text-amber-300">
+                                = {inlineCritRes1.finalRoll}
+                              </span>
+                            )}
+                          </div>
+                          {inlineCritRes1 && (
+                            <p className="text-[11px] text-amber-100 bg-amber-950/40 rounded p-1.5 leading-snug">
+                              {inlineCritRes1.text}
+                            </p>
+                          )}
+                        </div>
+                        {/* 2º crítico mágico */}
+                        <div className="space-y-1 pt-1 border-t border-slate-800">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[10px] font-semibold text-slate-300 w-24 shrink-0">
+                              2. {CRIT_TABLES[attackResult.critTables[1]].name.split('·')[1]?.trim()}
+                            </span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={100}
+                              aria-label="d100 crítico 2"
+                              placeholder="d100"
+                              value={inlineCritRoll2}
+                              onChange={(e) => setInlineCritRoll2(e.target.value)}
+                              className="w-20 bg-slate-900 border border-purple-500/60 rounded px-1.5 py-0.5 text-xs font-mono text-center text-white"
+                            />
+                            {inlineCritRes2 && (
+                              <span className="text-[10px] font-mono text-purple-300">
+                                = {inlineCritRes2.finalRoll}
+                              </span>
+                            )}
+                          </div>
+                          {inlineCritRes2 && (
+                            <p className="text-[11px] text-purple-100 bg-purple-950/40 rounded p-1.5 leading-snug">
+                              {inlineCritRes2.text}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                          <span className="text-[10px] font-bold text-amber-300">
+                            Crítico {attackResult.crit}:
+                          </span>
+                          {attackResult.critTables.length > 1 && (
+                            <div className="flex gap-1">
+                              {attackResult.critTables.map((ct) => (
+                                <button
+                                  key={ct}
+                                  type="button"
+                                  onClick={() => setInlineCritTable(ct)}
+                                  className={`px-1.5 py-0.5 rounded text-[10px] capitalize cursor-pointer ${
+                                    inlineCritTable === ct
+                                      ? 'bg-amber-500 text-slate-950 font-bold'
+                                      : 'bg-slate-800 text-slate-300'
+                                  }`}
+                                >
+                                  {ct}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="number"
+                              min={1}
+                              max={100}
+                              aria-label="d100 crítico"
+                              placeholder="d100"
+                              value={inlineCritRoll1}
+                              onChange={(e) => setInlineCritRoll1(e.target.value)}
+                              className="w-20 bg-slate-900 border border-amber-500/60 rounded px-1.5 py-0.5 text-xs font-mono text-center text-white"
+                            />
+                            {inlineCritRes1 && (
+                              <span className="text-[10px] font-mono text-amber-300">
+                                = {inlineCritRes1.finalRoll}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        {inlineCritRes1 && (
+                          <p className="text-[11px] text-amber-100 bg-amber-950/40 rounded p-1.5 leading-snug">
+                            <strong className="text-amber-300">[{inlineCritRes1.range}]</strong>{' '}
+                            {inlineCritRes1.text}
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* PIFIA INLINE */}
+                {attackResult.type === 'pifia' && (
+                  <div className="bg-slate-950/80 border border-rose-500/40 rounded p-2 space-y-1.5">
+                    <div className="text-[10px] font-bold text-rose-300">
+                      {PIFIA_TABLES[attackResult.pifiaTable].name}
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {PIFIA_TABLES[attackResult.pifiaTable].modifiers.map((m) => (
+                        <button
+                          key={m.name}
+                          type="button"
+                          onClick={() => setInlineFumbleMod(m.mod)}
+                          className={`px-1.5 py-0.5 rounded text-[9px] cursor-pointer ${
+                            inlineFumbleMod === m.mod
+                              ? 'bg-rose-600 text-white font-bold'
+                              : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                          }`}
+                        >
+                          {m.name} ({m.mod >= 0 ? `+${m.mod}` : m.mod})
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={1}
+                        max={100}
+                        aria-label="d100 pifia"
+                        placeholder="d100 pifia"
+                        value={inlineFumbleRoll}
+                        onChange={(e) => setInlineFumbleRoll(e.target.value)}
+                        className="w-24 bg-slate-900 border border-rose-500/60 rounded px-1.5 py-0.5 text-xs font-mono text-center text-white"
+                      />
+                      {inlineFumbleRes && (
+                        <span className="text-[10px] font-mono text-rose-300">
+                          = {inlineFumbleRes.finalRoll}
+                        </span>
+                      )}
+                    </div>
+                    {inlineFumbleRes && (
+                      <p className="text-[11px] text-rose-100 bg-rose-950/50 rounded p-1.5 leading-snug">
+                        <strong className="text-rose-300">[{inlineFumbleRes.range}]</strong>{' '}
+                        {inlineFumbleRes.text}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* BOTONES DE ACCIÓN DIRECTA SOBRE EL DEFENSOR */}
+                {defender && attackResult.type !== 'pifia' && (
+                  <div className="pt-1.5 border-t border-slate-800/80 space-y-1.5">
+                    {(attackResult.pv > 0 || attackResult.crit) && (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleApplyDamage}
+                          disabled={attackResult.pv + (parseOptInt(extraCritPv) ?? 0) <= 0}
+                          className="flex-1 py-1.5 px-2 rounded bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white font-bold text-[11px] transition-colors cursor-pointer"
+                        >
+                          Aplicar −{attackResult.pv + Math.max(0, parseOptInt(extraCritPv) ?? 0)} PV a{' '}
+                          {defender.name}
+                        </button>
+                        {attackResult.crit && (
+                          <input
+                            type="number"
+                            min={0}
+                            placeholder="+PV"
+                            title="PV extra del crítico"
+                            value={extraCritPv}
+                            onChange={(e) => setExtraCritPv(e.target.value)}
+                            className="w-14 bg-slate-900 border border-amber-600/60 rounded px-1 py-1 text-[11px] font-mono text-center text-amber-200"
+                          />
+                        )}
+                      </div>
+                    )}
+
+                    {/* Estados rápidos al defensor */}
+                    <div className="flex flex-wrap gap-1">
+                      {QUICK_STATUSES.map((st) => (
+                        <button
+                          key={st}
+                          type="button"
+                          onClick={() => handleQuickAddStatus(st)}
+                          className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-amber-900/60 border border-slate-700 hover:border-amber-500/50 text-[10px] text-slate-300 hover:text-amber-200 transition-colors cursor-pointer"
+                          title={`Añadir estado "${st}" a ${defender.name}`}
+                        >
+                          + {st}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Botón 💀 Matar si el objetivo llega a 0 PV */}
+                    {defenderPv !== null && defenderPv <= 0 && (
+                      <div className="relative">
+                        <button
+                          type="button"
+                          onClick={() => setShowDefenderKillPopover((v) => !v)}
+                          className="w-full py-1.5 px-2 rounded bg-rose-700 hover:bg-rose-600 border border-rose-400 text-white font-bold text-xs flex items-center justify-center gap-1.5 animate-pulse cursor-pointer"
+                        >
+                          <Skull className="w-4 h-4" />
+                          <span>💀 {defender.name} a 0 PV — Matar con cinemática</span>
+                        </button>
+                        {showDefenderKillPopover && (
+                          <DeathCinematicPopover
+                            entityId={defender.id}
+                            entityName={defender.name}
+                            radius={gridSize * 0.55}
+                            onClose={() => setShowDefenderKillPopover(false)}
+                            placement="inline"
+                          />
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ════════════════════════════════════════════════════════════════════
+          SUBPESTAÑA 2: BESTIARIO (SOLO LECTURA public.bestiary + FALLBACK RLS)
+         ════════════════════════════════════════════════════════════════════ */}
+      {dtpToolTab === 'bestiary' && (
+        <div className="space-y-2">
+          {/* Aviso RLS / Respaldo INITIAL_BESTIARY */}
+          {bestiaryState && (bestiaryState.rlsBlocked || bestiaryState.source === 'fallback') && (
+            <div className="bg-amber-950/50 border border-amber-500/60 rounded-lg p-2 text-[10px] text-amber-200 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <div className="flex-1 leading-snug">
+                <strong className="block text-amber-300">Bestiario integrado (INITIAL_BESTIARY)</strong>
+                <span>{bestiaryState.warning}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => fetchBestiaryData(true)}
+                className="p-1 rounded bg-amber-900/60 hover:bg-amber-800 text-amber-200 cursor-pointer"
+                title="Reintentar lectura de public.bestiary"
+              >
+                <RefreshCw className={`w-3 h-3 ${bestiaryLoading ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+          )}
+
+          {/* Buscador + refrescar */}
+          <div className="flex items-center gap-1.5">
+            <div className="relative flex-1">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                placeholder="Buscar criatura..."
+                value={bestiaryQuery}
+                onChange={(e) => setBestiaryQuery(e.target.value)}
+                className="w-full bg-slate-900 border border-slate-700 rounded pl-7 pr-2 py-1 text-[11px] text-white focus:outline-none focus:border-sky-500"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => fetchBestiaryData(true)}
+              className="p-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer"
+              title="Actualizar bestiario (solo lectura)"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${bestiaryLoading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+
+          {/* Selector criatura */}
+          <select
+            aria-label="Seleccionar criatura del bestiario"
+            value={activeMonster?.id || ''}
+            onChange={(e) => setSelectedMonsterId(e.target.value)}
+            className="w-full bg-slate-900 border border-amber-600/50 rounded px-2 py-1.5 text-xs font-semibold text-amber-200 focus:outline-none focus:border-amber-400"
+          >
+            {filteredMonsters.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+              </option>
+            ))}
+          </select>
+
+          {/* Deslizador de nivel */}
+          <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-2 space-y-1">
+            <div className="flex items-center justify-between text-[10px]">
+              <span className="text-slate-400 font-semibold">Nivel / Poder</span>
+              <span className="font-mono text-amber-300 font-bold">
+                {BESTIARY_LEVEL_PRESETS.reduce((prev, curr) =>
+                  Math.abs(curr.factor - levelRatio) < Math.abs(prev.factor - levelRatio) ? curr : prev
+                ).shortLabel}{' '}
+                ({Math.round(levelRatio * 100)}%)
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={levelRatio}
+              onChange={(e) => setLevelRatio(parseFloat(e.target.value))}
+              className="w-full accent-amber-500 cursor-pointer"
+            />
+            <div className="flex justify-between gap-0.5">
+              {BESTIARY_LEVEL_PRESETS.map((p) => (
+                <button
+                  key={p.factor}
+                  type="button"
+                  onClick={() => setLevelRatio(p.factor)}
+                  className={`px-1 py-0.5 rounded text-[9px] cursor-pointer ${
+                    Math.abs(levelRatio - p.factor) < 0.03
+                      ? 'bg-amber-600 text-white font-bold'
+                      : 'bg-slate-900 text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {Math.round(p.factor * 100)}%
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Ficha interpolada y botones de acción */}
+          {activeMonster && activeMonsterStats && (
+            <div className="bg-slate-950/80 border border-slate-800 rounded-lg p-2 space-y-2">
+              <div className="grid grid-cols-3 gap-1 text-center font-mono text-[10px]">
+                {[
+                  { k: 'BO', v: activeMonsterStats.BO, c: 'text-emerald-300' },
+                  { k: 'BD', v: activeMonsterStats.BD, c: 'text-rose-300' },
+                  { k: 'BL', v: activeMonsterStats.BL, c: 'text-emerald-300' },
+                  { k: 'BM', v: activeMonsterStats.BM, c: 'text-purple-300' },
+                  { k: 'BDM', v: activeMonsterStats.BDM, c: 'text-rose-300' },
+                  { k: 'MM', v: activeMonsterStats.MM, c: 'text-amber-300' }
+                ].map((stat) => (
+                  <div key={stat.k} className="bg-slate-900 rounded py-1 border border-slate-800">
+                    <span className="text-[9px] text-slate-500 block">{stat.k}</span>
+                    <span className={`font-bold ${stat.c}`}>
+                      {stat.v !== null ? (stat.v > 0 ? `+${stat.v}` : stat.v) : '—'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="text-[10px] text-slate-300 space-y-0.5">
+                <div>
+                  <strong className="text-slate-400">Resistencia:</strong> {activeMonsterStats.resistanceLabel}
+                </div>
+                {activeMonster.movement && (
+                  <div>
+                    <strong className="text-slate-400">Movimiento:</strong> {activeMonster.movement}
+                  </div>
+                )}
+              </div>
+
+              {activeMonsterStats.actions.length > 0 && (
+                <div className="text-[10px] text-slate-200 bg-slate-900/80 rounded p-1.5 space-y-0.5 max-h-28 overflow-y-auto border border-slate-800">
+                  <div className="font-bold text-amber-300">Acciones:</div>
+                  {activeMonsterStats.actions.map((act, i) => (
+                    <p key={i} className="leading-snug">
+                      • {act}
+                    </p>
+                  ))}
+                </div>
+              )}
+
+              <div className="space-y-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => handleSpawnMonsterOnMap(activeMonster)}
+                  className="w-full py-1.5 px-2 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Soltar en el mapa con esta ficha</span>
+                </button>
+                {selectedToken && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      linkTokenToBestiaryMonster(selectedToken.id, activeMonster, levelRatio);
+                      addToast(
+                        `Ficha de ${activeMonster.name} aplicada a ${selectedToken.name}`,
+                        'success',
+                        2200
+                      );
+                    }}
+                    className="w-full py-1 px-2 rounded bg-sky-700/70 hover:bg-sky-600 text-sky-100 font-semibold text-[10px] cursor-pointer"
+                  >
+                    Vincular ficha a token seleccionado ({selectedToken.name})
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ════════════════════════════════════════════════════════════════════
+          SUBPESTAÑA 3: CONSULTA DIRECTA DE CRÍTICOS (WCT-1..12)
+         ════════════════════════════════════════════════════════════════════ */}
+      {dtpToolTab === 'crits' && (
+        <div className="space-y-2">
+          <select
+            aria-label="Tabla de críticos"
+            value={directCritTable}
+            onChange={(e) => setDirectCritTable(e.target.value as DtpCritTableKey)}
+            className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-xs text-white"
+          >
+            {(Object.keys(CRIT_TABLES) as DtpCritTableKey[]).map((k) => (
+              <option key={k} value={k}>
+                {CRIT_TABLES[k].name}
+              </option>
+            ))}
+          </select>
+
+          <div className="flex items-center justify-between gap-1">
+            <div className="flex gap-1">
+              {CRIT_LEVELS.map((lvl) => (
+                <button
+                  key={lvl}
+                  type="button"
+                  onClick={() => setDirectCritLevel(lvl)}
+                  className={`px-2 py-1 rounded text-[10px] font-bold cursor-pointer ${
+                    directCritLevel === lvl
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                  }`}
+                  title={`Modificador ${CRIT_MODIFIERS[lvl] >= 0 ? `+${CRIT_MODIFIERS[lvl]}` : CRIT_MODIFIERS[lvl]}`}
+                >
+                  {lvl}
+                </button>
+              ))}
+            </div>
+            <input
+              type="number"
+              min={1}
+              max={100}
+              placeholder="d100"
+              value={directCritRoll}
+              onChange={(e) => setDirectCritRoll(e.target.value)}
+              className="w-20 bg-slate-900 border border-amber-500/60 rounded px-2 py-1 text-xs font-mono text-center text-white"
+            />
+          </div>
+
+          {directCritResult && (
+            <div className="bg-amber-950/40 border border-amber-500/60 rounded-lg p-2 space-y-1">
+              <div className="flex justify-between text-[10px] font-mono text-amber-300">
+                <span>
+                  {directCritResult.rawRoll} ({directCritResult.modifier >= 0 ? `+${directCritResult.modifier}` : directCritResult.modifier}) ={' '}
+                  <strong>{directCritResult.finalRoll}</strong>
+                </span>
+                <span>[{directCritResult.range}]</span>
+              </div>
+              <p className="text-[11px] text-amber-100 leading-snug">{directCritResult.text}</p>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShowFullCritTable((v) => !v)}
+            className="w-full py-1 rounded bg-slate-800/80 hover:bg-slate-800 text-[10px] text-slate-300 cursor-pointer"
+          >
+            {showFullCritTable ? 'Ocultar tabla completa' : 'Ver tabla completa'}
+          </button>
+
+          {showFullCritTable && (
+            <div className="max-h-56 overflow-y-auto rounded border border-slate-800 bg-slate-950/80 divide-y divide-slate-800/80 text-[10px]">
+              {CRIT_TABLES[directCritTable].rows.map((row, idx) => (
+                <div key={idx} className="p-1.5 flex gap-2">
+                  <span className="font-mono text-amber-300 font-bold shrink-0 w-12">
+                    {row[0] <= 0 ? `≤${row[1]}` : row[0] === row[1] ? `${row[0]}` : row[1] >= 999 ? `${row[0]}+` : `${row[0]}–${row[1]}`}
+                  </span>
+                  <span className="text-slate-200 leading-snug">{row[2]}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ════════════════════════════════════════════════════════════════════
+          SUBPESTAÑA 4: MANIOBRAS (WM-1)
+         ════════════════════════════════════════════════════════════════════ */}
+      {dtpToolTab === 'maneuvers' && (
+        <div className="space-y-2">
+          <select
+            aria-label="Dificultad de maniobra"
+            value={maneuverDiff}
+            onChange={(e) => setManeuverDiff(e.target.value as DtpManeuverDifficultyId)}
+            className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1.5 text-xs text-white"
+          >
+            {MANEUVER_TABLE.map((row) => (
+              <option key={row.id} value={row.id}>
+                {row.label} (Éxito {row.successMin}+ · Incr. {row.incredibleMin}+)
+              </option>
+            ))}
+          </select>
+
+          <div className="grid grid-cols-3 gap-1.5">
+            <div>
+              <label className="block text-[9px] text-amber-300 mb-0.5">d100 físico</label>
+              <input
+                type="number"
+                min={1}
+                max={300}
+                placeholder="Dado"
+                value={maneuverRoll}
+                onChange={(e) => setManeuverRoll(e.target.value)}
+                className="w-full bg-slate-900 border border-amber-500/60 rounded px-1.5 py-1 text-xs font-mono text-center text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[9px] text-emerald-300 mb-0.5">
+                MM {selectedToken ? `(${selectedToken.name.slice(0, 6)})` : ''}
+              </label>
+              <input
+                type="number"
+                value={maneuverMm}
+                onChange={(e) => setManeuverMm(e.target.value)}
+                className="w-full bg-slate-900 border border-emerald-700/60 rounded px-1.5 py-1 text-xs font-mono text-center text-emerald-200"
+              />
+            </div>
+            <div>
+              <label className="block text-[9px] text-slate-400 mb-0.5">Mod. extra</label>
+              <input
+                type="number"
+                value={maneuverExtra}
+                onChange={(e) => setManeuverExtra(e.target.value)}
+                className="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-xs font-mono text-center text-slate-200"
+              />
+            </div>
+          </div>
+
+          {maneuverResult && (
+            <div
+              className={`rounded-lg p-2 border text-center space-y-0.5 ${
+                maneuverResult.outcome === 'incredible'
+                  ? 'bg-emerald-950/60 border-emerald-400 text-emerald-200'
+                  : maneuverResult.outcome === 'success'
+                  ? 'bg-sky-950/50 border-sky-500 text-sky-200'
+                  : maneuverResult.outcome === 'pifia'
+                  ? 'bg-rose-950/60 border-rose-500 text-rose-200'
+                  : 'bg-slate-900 border-slate-700 text-slate-300'
+              }`}
+            >
+              <div className="text-xs font-bold">
+                {maneuverResult.outcome === 'incredible' && '🌟 ¡ÉXITO INCREÍBLE!'}
+                {maneuverResult.outcome === 'success' && '✅ ÉXITO'}
+                {maneuverResult.outcome === 'fail' && '❌ FALLO'}
+                {maneuverResult.outcome === 'pifia' && '💀 ¡PIFIA! (Consulta WFP-4)'}
+              </div>
+              <div className="text-[10px] font-mono">
+                Total: <strong>{maneuverResult.finalRoll}</strong> (Éxito {maneuverResult.difficulty.successMin}+ · Pifia &lt;{maneuverResult.difficulty.pifiaBelow})
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ════════════════════════════════════════════════════════════════════
+          SUBPESTAÑA 5: PIFIAS (WFP-1..4) Y SOCIAL (WBE2 / WBI2)
+         ════════════════════════════════════════════════════════════════════ */}
+      {dtpToolTab === 'fumbles' && (
+        <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-1 bg-slate-950/80 p-1 rounded border border-slate-800">
+            <button
+              type="button"
+              onClick={() => setFumbleMode('pifia')}
+              className={`py-1 rounded text-[10px] font-semibold cursor-pointer ${
+                fumbleMode === 'pifia' ? 'bg-rose-600 text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              💥 Pifias (WFP-1..4)
+            </button>
+            <button
+              type="button"
+              onClick={() => setFumbleMode('social')}
+              className={`py-1 rounded text-[10px] font-semibold cursor-pointer ${
+                fumbleMode === 'social' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              🗣️ Social (WBE2/WBI2)
+            </button>
+          </div>
+
+          {fumbleMode === 'pifia' ? (
+            <div className="space-y-2">
+              <select
+                value={fumbleTableKey}
+                onChange={(e) => {
+                  setFumbleTableKey(e.target.value as DtpPifiaTableKey);
+                  setFumbleMod(0);
+                }}
+                className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-white"
+              >
+                {(Object.keys(PIFIA_TABLES) as DtpPifiaTableKey[]).map((k) => (
+                  <option key={k} value={k}>
+                    {PIFIA_TABLES[k].name}
+                  </option>
+                ))}
+              </select>
+
+              <div className="flex flex-wrap gap-1">
+                {PIFIA_TABLES[fumbleTableKey].modifiers.map((m) => (
+                  <button
+                    key={m.name}
+                    type="button"
+                    onClick={() => setFumbleMod(m.mod)}
+                    className={`px-1.5 py-0.5 rounded text-[9px] cursor-pointer ${
+                      fumbleMod === m.mod
+                        ? 'bg-rose-600 text-white font-bold'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    }`}
+                  >
+                    {m.name} ({m.mod >= 0 ? `+${m.mod}` : m.mod})
+                  </button>
+                ))}
+              </div>
+
+              <input
+                type="number"
+                min={1}
+                max={100}
+                placeholder="d100 físico de pifia"
+                value={fumbleRollStr}
+                onChange={(e) => setFumbleRollStr(e.target.value)}
+                className="w-full bg-slate-900 border border-rose-500/60 rounded px-2 py-1 text-xs font-mono text-center text-white"
+              />
+
+              {directFumbleResult && (
+                <div className="bg-rose-950/50 border border-rose-500/60 rounded-lg p-2 space-y-1">
+                  <div className="flex justify-between text-[10px] font-mono text-rose-300">
+                    <span>
+                      {directFumbleResult.rawRoll} ({directFumbleResult.modifier >= 0 ? `+${directFumbleResult.modifier}` : directFumbleResult.modifier}) ={' '}
+                      <strong>{directFumbleResult.finalRoll}</strong>
+                    </span>
+                    <span>[{directFumbleResult.range}]</span>
+                  </div>
+                  <p className="text-[11px] text-rose-100 leading-snug">{directFumbleResult.text}</p>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-1">
+                {(Object.keys(SOCIAL_FAIL_TABLES) as DtpSocialFailTableKey[]).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setSocialTableKey(k)}
+                    className={`py-1 rounded text-[10px] font-semibold capitalize cursor-pointer ${
+                      socialTableKey === k
+                        ? 'bg-sky-600 text-white'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    }`}
+                  >
+                    {k === 'elocuencia' ? 'Elocuencia (WBE2)' : 'Intimidación (WBI2)'}
+                  </button>
+                ))}
+              </div>
+
+              <input
+                type="number"
+                min={1}
+                max={100}
+                placeholder="d100 físico (fallo social)"
+                value={socialRollStr}
+                onChange={(e) => setSocialRollStr(e.target.value)}
+                className="w-full bg-slate-900 border border-sky-500/60 rounded px-2 py-1 text-xs font-mono text-center text-white"
+              />
+
+              {directSocialResult && (
+                <div className="bg-sky-950/50 border border-sky-500/60 rounded-lg p-2 space-y-1">
+                  <div className="text-[10px] font-mono text-sky-300">
+                    {directSocialResult.tableTitle} · [{directSocialResult.range}]
+                  </div>
+                  <p className="text-[11px] text-sky-100 leading-snug">{directSocialResult.text}</p>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

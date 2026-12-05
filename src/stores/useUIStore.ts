@@ -5,6 +5,18 @@ import { DiagonalRule, RulerMode, RulerState } from '../types/game';
 export type ActiveTool = 'select' | 'pan' | 'ruler' | 'wall' | 'door' | 'fogReveal' | 'fogHide' | 'light';
 export type WallDrawMode = 'line' | 'rectangle';
 export type SidebarTab = 'properties' | 'layers' | 'library' | 'effects' | 'music';
+export type DtpToolTab = 'attack' | 'bestiary' | 'crits' | 'maneuvers' | 'fumbles';
+
+const DTP_PANEL_STORAGE_KEY = 'vtt_dtp_panel_open_v1';
+
+function readInitialDtpPanelOpen(): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
+  try {
+    return window.localStorage.getItem(DTP_PANEL_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 export interface ToastNotification {
   id: string;
@@ -39,6 +51,15 @@ interface UIStoreState {
   editingTokenStatusesId: string | null;
   toasts: ToastNotification[];
 
+  // Panel lateral izquierdo DTP (solo máster)
+  dtpPanelOpen: boolean;
+  dtpCalculatorOpen: boolean;
+  dtpToolTab: DtpToolTab;
+  dtpAttackerId: string | null;
+  dtpDefenderId: string | null;
+  dtpTargetingAttackerId: string | null;
+  dtpFocusNonce: number;
+
   // Acciones
   setActiveTool: (tool: ActiveTool) => void;
   setSelectedEntityIds: (ids: string[]) => void;
@@ -71,6 +92,16 @@ interface UIStoreState {
     action?: { label: string; onClick: () => void }
   ) => void;
   removeToast: (id: string) => void;
+
+  // Acciones DTP (solo máster)
+  setDtpPanelOpen: (open: boolean) => void;
+  setDtpCalculatorOpen: (open: boolean) => void;
+  setDtpToolTab: (tab: DtpToolTab) => void;
+  setDtpAttackerId: (id: string | null) => void;
+  setDtpDefenderId: (id: string | null) => void;
+  startDtpAttackTargeting: (attackerId: string) => void;
+  cancelDtpAttackTargeting: () => void;
+  selectDtpCombatPair: (attackerId: string, defenderId: string) => void;
 }
 
 export const useUIStore = create<UIStoreState>((set) => ({
@@ -86,6 +117,14 @@ export const useUIStore = create<UIStoreState>((set) => ({
   showCreditsModal: false,
   editingTokenStatusesId: null,
   toasts: [],
+
+  dtpPanelOpen: readInitialDtpPanelOpen(),
+  dtpCalculatorOpen: true,
+  dtpToolTab: 'attack',
+  dtpAttackerId: null,
+  dtpDefenderId: null,
+  dtpTargetingAttackerId: null,
+  dtpFocusNonce: 0,
 
   ruler: {
     active: false,
@@ -216,5 +255,60 @@ export const useUIStore = create<UIStoreState>((set) => ({
   removeToast: (id) =>
     set((state) => ({
       toasts: state.toasts.filter((t) => t.id !== id)
-    }))
+    })),
+
+  setDtpPanelOpen: (open) => {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      try {
+        window.localStorage.setItem(DTP_PANEL_STORAGE_KEY, open ? '1' : '0');
+      } catch {
+        // ignore
+      }
+    }
+    set({ dtpPanelOpen: open });
+  },
+
+  setDtpCalculatorOpen: (open) => set({ dtpCalculatorOpen: open }),
+  setDtpToolTab: (tab) => set({ dtpToolTab: tab, dtpCalculatorOpen: true }),
+  setDtpAttackerId: (id) =>
+    set((state) => ({
+      dtpAttackerId: id,
+      dtpPanelOpen: true,
+      dtpCalculatorOpen: true,
+      dtpToolTab: 'attack',
+      dtpFocusNonce: state.dtpFocusNonce + 1
+    })),
+  setDtpDefenderId: (id) =>
+    set((state) => ({
+      dtpDefenderId: id,
+      dtpPanelOpen: true,
+      dtpCalculatorOpen: true,
+      dtpToolTab: 'attack',
+      dtpFocusNonce: state.dtpFocusNonce + 1
+    })),
+  startDtpAttackTargeting: (attackerId) =>
+    set({
+      activeTool: 'select',
+      dtpTargetingAttackerId: attackerId,
+      dtpAttackerId: attackerId
+    }),
+  cancelDtpAttackTargeting: () => set({ dtpTargetingAttackerId: null }),
+  selectDtpCombatPair: (attackerId, defenderId) => {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      try {
+        window.localStorage.setItem(DTP_PANEL_STORAGE_KEY, '1');
+      } catch {
+        // ignore
+      }
+    }
+    set((state) => ({
+      dtpTargetingAttackerId: null,
+      dtpAttackerId: attackerId,
+      dtpDefenderId: defenderId,
+      dtpPanelOpen: true,
+      dtpCalculatorOpen: true,
+      dtpToolTab: 'attack',
+      dtpFocusNonce: state.dtpFocusNonce + 1
+    }));
+  }
 }));

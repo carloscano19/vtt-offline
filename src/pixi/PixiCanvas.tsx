@@ -23,7 +23,7 @@ import {
   computeGroupArrowStep,
   GroupEntityInitial
 } from '../modules/selection/groupSelection';
-import { Eye, EyeOff, Lock, Unlock, Trash2, X } from 'lucide-react';
+import { Eye, EyeOff, Lock, Unlock, Trash2, X, Swords } from 'lucide-react';
 
 const ROTATE_CURSOR = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8' fill='none' stroke='%23000' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpolyline points='21 3 21 8 16 8' fill='none' stroke='%23000' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpolyline points='21 3 21 8 16 8' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") 12 12, crosshair`;
 
@@ -80,6 +80,9 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
   const showDebugVttOverlay = useUIStore((s) => s.showDebugVttOverlay);
   const isPlayerPreviewMode = useUIStore((s) => s.isPlayerPreviewMode);
   const showPlayerFrame = useUIStore((s) => s.showPlayerFrame);
+  const dtpTargetingAttackerId = useUIStore((s) => s.dtpTargetingAttackerId);
+  const selectDtpCombatPair = useUIStore((s) => s.selectDtpCombatPair);
+  const cancelDtpAttackTargeting = useUIStore((s) => s.cancelDtpAttackTargeting);
 
   // Estado para la herramienta de Paredes invisibles, Niebla y Selección por caja
   const [draftWallPoints, setDraftWallPoints] = useState<Point2D[]>([]);
@@ -952,6 +955,16 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
           return null;
         }
       );
+
+      // 5b. Modo selección de objetivo para ataque DTP (clic en atacante -> ⚔️ Atacar -> clic en objetivo)
+      if (dtpTargetingAttackerId && !isPlayerPreviewMode) {
+        if (hitEntity && hitEntity.type === 'token') {
+          selectDtpCombatPair(dtpTargetingAttackerId, hitEntity.id);
+        } else {
+          cancelDtpAttackTargeting();
+        }
+        return;
+      }
 
       if (hitEntity && !(e.shiftKey && hitEntity.type === 'map')) {
         const isAlreadyInMultiSelect =
@@ -2105,6 +2118,7 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
     activeCursor = '';
     cursorStyle = { cursor: ROTATE_CURSOR };
   } else if (
+    (isMaster && !isPlayerPreviewMode && dtpTargetingAttackerId) ||
     activeTool === 'wall' ||
     activeTool === 'door' ||
     activeTool === 'light' ||
@@ -2152,6 +2166,27 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
             className="pointer-events-none absolute z-30 border-2 border-sky-400 bg-sky-500/20 rounded-xs"
             style={{ left, top, width: w, height: h }}
           />
+        );
+      })()}
+      {isMaster && !isPlayerPreviewMode && dtpTargetingAttackerId && (() => {
+        const attackerEnt = game.entities.find((ent) => ent.id === dtpTargetingAttackerId);
+        return (
+          <div
+            className="absolute top-3 left-1/2 -translate-x-1/2 z-40 bg-emerald-950/95 border border-emerald-400/70 text-emerald-100 px-4 py-2 rounded-full shadow-2xl backdrop-blur-md flex items-center gap-2.5 text-xs select-none"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <Swords className="w-4 h-4 text-emerald-400 animate-pulse" />
+            <span>
+              Ataque de <strong className="text-white">{attackerEnt?.name || 'Token'}</strong>: haz clic en el token objetivo
+            </span>
+            <button
+              type="button"
+              onClick={() => cancelDtpAttackTargeting()}
+              className="px-2 py-0.5 rounded-full bg-slate-900/80 hover:bg-slate-800 text-slate-300 hover:text-white text-[11px] font-semibold cursor-pointer"
+            >
+              Cancelar (Esc)
+            </button>
+          </div>
         );
       })()}
       {isMaster && !isPlayerPreviewMode && activeTool === 'select' && selectedEntityIds.length > 1 && (() => {

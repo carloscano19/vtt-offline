@@ -38,8 +38,13 @@ export function useKeyboardShortcuts() {
         return;
       }
 
-      // 2. Escape: cerrar vista ampliada si está abierta; si no, limpiar selección
+      // 2. Escape: cancelar objetivo de ataque DTP, cerrar vista ampliada si está abierta, o limpiar selección
       if (e.key === 'Escape' && !isInput) {
+        const uiState = useUIStore.getState();
+        if (uiState.dtpTargetingAttackerId) {
+          uiState.cancelDtpAttackTargeting();
+          return;
+        }
         if (game.spotlight) {
           useGameStore.getState().closeSpotlight();
           return;
