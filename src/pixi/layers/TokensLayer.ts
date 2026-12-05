@@ -46,28 +46,40 @@ const STATUS_ABBREVIATIONS: Record<string, string> = {
   Acelerado: 'Acel'
 };
 
-const STATUS_COLORS: Record<string, number> = {
+export const STATUS_DEFAULT_CUSTOM_COLOR = 0x475569;
+
+export const STATUS_COLORS: Record<string, number> = {
   Sangrando: 0xdc2626,
   Quemado: 0xea580c,
-  Inconsciente: 0x991b1b,
+  Inconsciente: 0x881337,
   Envenenado: 0x9333ea,
-  Aturdido: 0xd97706,
+  Aturdido: 0xeab308,
   Cegado: 0xb45309,
-  Ensordecido: 0xb45309,
-  Asustado: 0xd97706,
+  Ensordecido: 0xa16207,
+  Asustado: 0xa21caf,
   Derribado: 0xc2410c,
   Paralizado: 0xbe123c,
-  Petrificado: 0x475569,
-  Incapacitado: 0xbe123c,
-  Restringido: 0xbe123c,
-  Agarrado: 0xbe123c,
+  Petrificado: 0x57534e,
+  Incapacitado: 0x9f1239,
+  Restringido: 0x92400e,
+  Agarrado: 0x9a3412,
   Agotamiento: 0x7f1d1d,
   Congelado: 0x0284c7,
   Hechizado: 0x7c3aed,
-  Invisible: 0x6366f1,
-  Bendecido: 0x059669,
+  Invisible: 0x4f46e5,
+  Bendecido: 0xca8a04,
   Acelerado: 0x059669
 };
+
+export function getStatusFillColor(statusType: string): number {
+  return STATUS_COLORS[statusType] ?? STATUS_DEFAULT_CUSTOM_COLOR;
+}
+
+function getStatusTextColor(statusType: string): string {
+  // Amarillo vivo (Aturdido) necesita texto oscuro para alto contraste
+  if (statusType === 'Aturdido') return '#0f172a';
+  return '#ffffff';
+}
 
 export class TokensLayer extends Container {
   private isMaster: boolean;
@@ -486,89 +498,128 @@ export class TokensLayer extends Container {
           : Math.max(10 / cameraZoom, 0.16 * gridSize);
         const fontSize = Math.round(targetTextHeight);
         const pillPadX = Math.round(fontSize * (isCentered ? 0.45 : 0.4));
-        const pillPadY = Math.round(fontSize * (isCentered ? 0.28 : 0.2));
-        const badgeAlpha =
-          this.isMaster && !isPlayerPreview && visibleStatuses.every((s) => !s.visibleToPlayers)
-            ? 0.55
-            : 1.0;
+        const pillPadY = Math.round(fontSize * (isCentered ? 0.26 : 0.2));
+        const strokeW = Math.max(isCentered ? 1.5 : 1, Math.round(((isCentered ? 2 : 1.2) / cameraZoom) * 10) / 10);
+        const cornerRadius = Math.max(4, Math.round(fontSize * 0.35));
 
-        const parts = visibleStatuses.map((s) => {
+        type CachedStatusPill = {
+          badgeItem: Container;
+          bg: Graphics;
+          text: Text;
+          lastKey: string;
+          width: number;
+          height: number;
+        };
+
+        let pillPool = (statusesContainer as any)._pillPool as CachedStatusPill[] | undefined;
+        if (!pillPool) {
+          pillPool = [];
+          (statusesContainer as any)._pillPool = pillPool;
+        }
+
+        const activePills: CachedStatusPill[] = [];
+        for (let i = 0; i < visibleStatuses.length; i++) {
+          const s = visibleStatuses[i];
           const abbrev = STATUS_ABBREVIATIONS[s.type] || (s.type.length > 4 ? s.type.slice(0, 4) : s.type);
           const turnsText = s.turnsRemaining !== null ? s.turnsRemaining : '∞';
-          return `${abbrev} ${turnsText}`;
-        });
+          const label = `${abbrev} ${turnsText}`;
+          const fillColor = getStatusFillColor(s.type);
+          const textColor = getStatusTextColor(s.type);
+          const pillAlpha =
+            this.isMaster && !isPlayerPreview && s.visibleToPlayers === false ? 0.55 : 1.0;
 
-        // Si hay 3 o más estados en el centro, agrupar de 2 en 2 en líneas para no desbordar la casilla
-        let compactLabel = '';
-        if (isCentered && parts.length > 2) {
-          const lines: string[] = [];
-          for (let i = 0; i < parts.length; i += 2) {
-            lines.push(parts.slice(i, i + 2).join(' · '));
+          const pillKey = `${this.tokenStatusPosition}|${label}|${fontSize}|${fillColor}|${textColor}|${strokeW}|${pillAlpha}`;
+
+          let pill = pillPool[i];
+          if (!pill) {
+            const badgeItem = new Container();
+            const bg = new Graphics();
+            const text = new Text({
+              text: label,
+              style: new TextStyle({
+                fontFamily: 'system-ui, -apple-system, sans-serif',
+                fontSize,
+                fontWeight: 'bold',
+                fill: textColor,
+                align: 'center'
+              })
+            });
+            badgeItem.addChild(bg);
+            badgeItem.addChild(text);
+            statusesContainer.addChild(badgeItem);
+            pill = { badgeItem, bg, text, lastKey: '', width: 0, height: 0 };
+            pillPool.push(pill);
           }
-          compactLabel = lines.join('\n');
-        } else {
-          compactLabel = parts.join(' · ');
+
+          pill.badgeItem.visible = true;
+
+          if (pill.lastKey !== pillKey) {
+            pill.lastKey = pillKey;
+            if (pill.text.text !== label) {
+              pill.text.text = label;
+            }
+            if (pill.text.style.fontSize !== fontSize) {
+              pill.text.style.fontSize = fontSize;
+            }
+            if (pill.text.style.fill !== textColor) {
+              pill.text.style.fill = textColor;
+            }
+
+            const measuredW = typeof document !== 'undefined' ? pill.text.width : label.length * (fontSize * 0.6);
+            const measuredH = typeof document !== 'undefined' ? pill.text.height : fontSize * 1.2;
+            const pillW = Math.round(measuredW + pillPadX * 2);
+            const pillH = Math.round(measuredH + pillPadY * 2);
+
+            pill.bg.clear();
+            pill.bg.roundRect(0, 0, pillW, pillH, cornerRadius);
+            pill.bg.fill({ color: fillColor, alpha: isCentered ? 0.94 : 0.92 });
+            pill.bg.stroke({ width: strokeW, color: 0xffffff, alpha: isCentered ? 0.9 : 0.55 });
+
+            pill.text.x = Math.round((pillW - measuredW) / 2);
+            pill.text.y = Math.round((pillH - measuredH) / 2);
+            pill.badgeItem.alpha = pillAlpha;
+            (pill.badgeItem as any)._fillColor = fillColor;
+            (pill.bg as any)._fillColor = fillColor;
+
+            pill.width = pillW;
+            pill.height = pillH;
+          }
+
+          activePills.push(pill);
         }
 
-        const fillColor =
-          visibleStatuses.length === 1
-            ? (STATUS_COLORS[visibleStatuses[0].type] ?? 0xdc2626)
-            : 0xb91c1c;
-        const strokeW = Math.max(isCentered ? 1.5 : 1, Math.round(((isCentered ? 2 : 1.2) / cameraZoom) * 10) / 10);
-        const statusKey = `${this.tokenStatusPosition}|${compactLabel}|${fontSize}|${fillColor}|${strokeW}|${badgeAlpha}`;
-
-        let badgeCache = (statusesContainer as any)._badgeCache as
-          | { badgeItem: Container; bg: Graphics; text: Text; lastKey: string }
-          | undefined;
-
-        if (!badgeCache) {
-          const badgeItem = new Container();
-          const bg = new Graphics();
-          const text = new Text({
-            text: compactLabel,
-            style: new TextStyle({
-              fontFamily: 'system-ui, -apple-system, sans-serif',
-              fontSize,
-              fontWeight: 'bold',
-              fill: '#ffffff',
-              align: 'center'
-            })
-          });
-          badgeItem.addChild(bg);
-          badgeItem.addChild(text);
-          statusesContainer.addChild(badgeItem);
-          badgeCache = { badgeItem, bg, text, lastKey: '' };
-          (statusesContainer as any)._badgeCache = badgeCache;
+        // Ocultar píldoras sobrantes del pool sin destruir ni filtrar texturas GPU
+        for (let i = visibleStatuses.length; i < pillPool.length; i++) {
+          pillPool[i].badgeItem.visible = false;
         }
 
-        if (badgeCache.lastKey !== statusKey) {
-          badgeCache.lastKey = statusKey;
-          if (badgeCache.text.text !== compactLabel) {
-            badgeCache.text.text = compactLabel;
+        // Distribuir en 1 fila (1-2 estados) o en 2 filas (3 o más estados)
+        const rows: CachedStatusPill[][] =
+          activePills.length >= 3
+            ? [
+                activePills.slice(0, Math.ceil(activePills.length / 2)),
+                activePills.slice(Math.ceil(activePills.length / 2))
+              ]
+            : [activePills];
+
+        const gapX = Math.max(3, Math.round(fontSize * 0.25));
+        const gapY = Math.max(3, Math.round(fontSize * 0.22));
+        const rowHeights = rows.map((r) => Math.max(...r.map((p) => p.height)));
+        const totalHeight = rowHeights.reduce((a, b) => a + b, 0) + gapY * (rows.length - 1);
+
+        let curY = isCentered ? -Math.round(totalHeight / 2) : -totalHeight;
+        for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+          const row = rows[rIdx];
+          const rowW = row.reduce((acc, p) => acc + p.width, 0) + gapX * (row.length - 1);
+          let curX = -Math.round(rowW / 2);
+          const rowH = rowHeights[rIdx];
+
+          for (const pill of row) {
+            pill.badgeItem.x = curX;
+            pill.badgeItem.y = curY + Math.round((rowH - pill.height) / 2);
+            curX += pill.width + gapX;
           }
-          if (badgeCache.text.style.fontSize !== fontSize) {
-            badgeCache.text.style.fontSize = fontSize;
-          }
-
-          const lineCount = compactLabel.split('\n').length;
-          const longestLineLen = Math.max(...compactLabel.split('\n').map((l) => l.length));
-          const measuredW = typeof document !== 'undefined' ? badgeCache.text.width : longestLineLen * (fontSize * 0.6);
-          const measuredH = typeof document !== 'undefined' ? badgeCache.text.height : fontSize * 1.2 * lineCount;
-          const pillW = Math.round(measuredW + pillPadX * 2);
-          const pillH = Math.round(measuredH + pillPadY * 2);
-          const cornerRadius = Math.max(4, Math.round(fontSize * 0.35));
-
-          badgeCache.bg.clear();
-          badgeCache.bg.roundRect(0, 0, pillW, pillH, cornerRadius);
-          badgeCache.bg.fill({ color: fillColor, alpha: isCentered ? 0.92 : 0.9 });
-          badgeCache.bg.stroke({ width: strokeW, color: 0xffffff, alpha: isCentered ? 0.9 : 0.55 });
-
-          badgeCache.text.x = Math.round((pillW - measuredW) / 2);
-          badgeCache.text.y = Math.round((pillH - measuredH) / 2);
-
-          badgeCache.badgeItem.x = -Math.round(pillW / 2);
-          badgeCache.badgeItem.y = isCentered ? -Math.round(pillH / 2) : -pillH;
-          badgeCache.badgeItem.alpha = badgeAlpha;
+          curY += rowH + gapY;
         }
       } else {
         statusesContainer.visible = false;
