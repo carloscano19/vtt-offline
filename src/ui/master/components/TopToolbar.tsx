@@ -57,6 +57,7 @@ import { parseColor, colorToHex } from '../../../utils/color';
 import { fitMapInViewport } from '../../../modules/camera/cameraUtils';
 import { shouldTrimAsset, trimTokenImage } from '../../../utils/tokenImageTrimmer';
 import { getMediaDimensions } from '../../../utils/mediaDimensions';
+import { cleanTokenName } from '../../../utils/tokenName';
 import { syncChannel } from '../../../modules/sync/syncChannel';
 import { EyeDropperButton } from '../../common/EyeDropperButton';
 
@@ -448,7 +449,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
           const entity: Entity = {
             id: `entity_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
             type: 'token',
-            name: asset.name,
+            name: cleanTokenName(asset.name),
             assetId: asset.id,
             x: centeredX,
             y: centeredY,

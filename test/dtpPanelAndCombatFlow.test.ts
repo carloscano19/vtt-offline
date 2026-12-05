@@ -1,12 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { useGameStore } from '../src/stores/useGameStore';
 import { useUIStore } from '../src/stores/useUIStore';
 import { Entity } from '../src/types/entity';
 import { INITIAL_BESTIARY } from '../src/modules/dtp/dtpTables';
 import { resolveAttack, resolveCritical, resolveFumble } from '../src/modules/dtp/dtpCalculator';
 import { createTokenDtpFromMonster } from '../src/modules/dtp/tokenDtpHelpers';
+import { PixiRenderer } from '../src/pixi/PixiRenderer';
+import { screenToWorld, worldToScreen } from '../src/pixi/utils/coordinates';
+import { findEntityAtPosition } from '../src/pixi/utils/hitTesting';
+import { cleanTokenName } from '../src/utils/tokenName';
 
 function makeToken(overrides: Partial<Entity> = {}): Entity {
   return {
@@ -220,5 +224,199 @@ describe('Bloque 8.3 — Panel lateral DTP, flujo de ataque y aislamiento Máste
     expect(calcSrc).not.toContain('Tirar dado');
     expect(calcSrc).toContain('Pifia (dado ≤19)');
     expect(calcSrc).toContain('rlsBlocked');
+  });
+
+  it('5. Panel DTP abierto: redimensionar renderer al hueco libre, clic selecciona el token (no el mapa) y arrastrar lo mueve', () => {
+    // Simular apertura del panel DTP izquierdo: el canvas pasa de left=40, width=1000 a left=356, width=684
+    const renderer = new PixiRenderer(true);
+    const screen = { width: 1000, height: 800 };
+    const resizeSpy = vi.fn((w: number, h: number) => {
+      screen.width = w;
+      screen.height = h;
+    });
+    const camera = { x: 100, y: 50, zoom: 1.25 };
+
+    (renderer as any).isInitialized = true;
+    (renderer as any).app = {
+      screen,
+      renderer: { resize: resizeSpy }
+    };
+    (renderer as any).worldContainer = {
+      x: 1000 / 2 - camera.x * camera.zoom,
+      y: 800 / 2 - camera.y * camera.zoom
+    };
+    (renderer as any).lastCamera = camera;
+
+    // Al abrir el panel DTP izquierdo, ResizeObserver llama a renderer.resize(684, 800)
+    const didResize = renderer.resize(684, 800);
+    expect(didResize).toBe(true);
+    expect(resizeSpy).toHaveBeenCalledWith(684, 800);
+    expect(screen.width).toBe(684);
+    expect(screen.height).toBe(800);
+    expect((renderer as any).worldContainer.x).toBeCloseTo(684 / 2 - camera.x * camera.zoom, 5);
+    expect((renderer as any).worldContainer.y).toBeCloseTo(800 / 2 - camera.y * camera.zoom, 5);
+
+    // Escena con un mapa grande de fondo y un token encima
+    const mapEntity: Entity = {
+      id: 'map_bg',
+      type: 'map',
+      name: 'Mazmorra',
+      x: 0,
+      y: 0,
+      rotation: 0,
+      scaleX: 1,
+      scaleY: 1,
+      zIndex: 0,
+      visibleToPlayers: true,
+      locked: false,
+      mapData: { resolution: { map_size: { x: 20, y: 20 }, pixels_per_grid: 70 } }
+    };
+    const tokenEntity = makeToken({
+      id: 'tok_hero',
+      name: 'Guerrero',
+      x: 175,
+      y: 105,
+      scaleX: 1,
+      scaleY: 1,
+      zIndex: 10
+    });
+    useGameStore.getState().addEntity(mapEntity);
+    useGameStore.getState().addEntity(tokenEntity);
+    useUIStore.getState().setDtpPanelOpen(true);
+
+    // Rectángulo vivo del <canvas> con el panel izquierdo abierto (left=356, width=684)
+    const liveCanvasRect = { left: 356, top: 56, width: 684, height: 800 };
+
+    // Posición en pantalla donde Pixi dibuja el token tras redimensionar
+    const drawnScreenPos = {
+      x: (renderer as any).worldContainer.x + tokenEntity.x * camera.zoom,
+      y: (renderer as any).worldContainer.y + tokenEntity.y * camera.zoom
+    };
+    const expectedScreenPos = worldToScreen(
+      { x: tokenEntity.x, y: tokenEntity.y },
+      camera,
+      liveCanvasRect.width,
+      liveCanvasRect.height
+    );
+    expect(drawnScreenPos.x).toBeCloseTo(expectedScreenPos.x, 5);
+    expect(drawnScreenPos.y).toBeCloseTo(expectedScreenPos.y, 5);
+
+    // Clic del usuario sobre el token en coordenadas de ventana (clientX / clientY)
+    const clickClientX = liveCanvasRect.left + drawnScreenPos.x;
+    const clickClientY = liveCanvasRect.top + drawnScreenPos.y;
+    const localPointer = {
+      x: clickClientX - liveCanvasRect.left,
+      y: clickClientY - liveCanvasRect.top
+    };
+    const clickWorld = screenToWorld(localPointer, camera, liveCanvasRect.width, liveCanvasRect.height);
+
+    // Hit-test debe devolver el token y NO el mapa de fondo
+    const getBounds = (ent: Entity) =>
+      ent.type === 'map' ? { width: 1400, height: 1400 } : { width: 70, height: 70 };
+    const hit = findEntityAtPosition(
+      useGameStore.getState().game.entities,
+      clickWorld,
+      camera.zoom,
+      getBounds
+    );
+    expect(hit?.id).toBe('tok_hero');
+
+    // Regresión: si el renderer NO se hubiera redimensionado (1000 px en lugar de 684 px),
+    // ese mismo píxel visual habría caído fuera del token y habría seleccionado el mapa
+    const buggyDrawnScreenX = 1000 / 2 - camera.x * camera.zoom + tokenEntity.x * camera.zoom;
+    const buggyClickWorld = screenToWorld(
+      { x: buggyDrawnScreenX, y: drawnScreenPos.y },
+      camera,
+      liveCanvasRect.width,
+      liveCanvasRect.height
+    );
+    const buggyHit = findEntityAtPosition(
+      useGameStore.getState().game.entities,
+      buggyClickWorld,
+      camera.zoom,
+      getBounds
+    );
+    expect(buggyHit?.id).toBe('map_bg');
+
+    useUIStore.getState().selectEntity(hit!.id);
+    expect(useUIStore.getState().selectedEntityIds).toEqual(['tok_hero']);
+
+    // Arrastrar 100px a la derecha y 50px abajo en pantalla mueve el token exactamente (100/zoom, 50/zoom)
+    const dragEndWorld = screenToWorld(
+      { x: localPointer.x + 100, y: localPointer.y + 50 },
+      camera,
+      liveCanvasRect.width,
+      liveCanvasRect.height
+    );
+    const dx = dragEndWorld.x - clickWorld.x;
+    const dy = dragEndWorld.y - clickWorld.y;
+    useGameStore.getState().updateEntity(
+      tokenEntity.id,
+      { x: tokenEntity.x + dx, y: tokenEntity.y + dy },
+      true
+    );
+
+    const moved = useGameStore.getState().game.entities.find((e) => e.id === 'tok_hero')!;
+    expect(moved.x).toBeCloseTo(tokenEntity.x + 100 / camera.zoom, 5);
+    expect(moved.y).toBeCloseTo(tokenEntity.y + 50 / camera.zoom, 5);
+
+    // Verificar en código fuente que PixiCanvas usa ResizeObserver -> renderer.resize() y getBoundingClientRect() en vivo
+    const canvasSrc = fs.readFileSync(path.join(process.cwd(), 'src/pixi/PixiCanvas.tsx'), 'utf8');
+    expect(canvasSrc).toContain('ResizeObserver');
+    expect(canvasSrc).toContain('rendererRef.current?.resize(width, height)');
+    expect(canvasSrc).toContain('el.getBoundingClientRect()');
+  });
+
+  it('6. Limpieza de nombres de tokens nuevos (extensión, -removebg-preview, guiones y guiones bajos)', () => {
+    expect(cleanTokenName('goblin_arquero-removebg-preview.png')).toBe('goblin arquero');
+    expect(cleanTokenName('Guerrero-Enano-removebg-preview (1).webp')).toBe('Guerrero Enano');
+    expect(cleanTokenName('orco_jefe_nobg.jpg')).toBe('orco jefe');
+    expect(cleanTokenName('mago--oscuro__nivel_3.jpeg')).toBe('mago oscuro nivel 3');
+    expect(cleanTokenName('-removebg-preview.png')).toBe('Token');
+    expect(cleanTokenName('   ')).toBe('Token');
+  });
+
+  it('7. Usabilidad del panel DTP: sin valores inventados, etiquetas Vida (PV)/Poder (PP), tooltips, Otros (sin bando) y guía de 3 pasos', () => {
+    const root = process.cwd();
+    const sidebarSrc = fs.readFileSync(
+      path.join(root, 'src/ui/master/components/dtp/DtpCombatSidebar.tsx'),
+      'utf8'
+    );
+    const editorSrc = fs.readFileSync(
+      path.join(root, 'src/ui/master/components/dtp/DtpTokenSheetEditor.tsx'),
+      'utf8'
+    );
+    const calcSrc = fs.readFileSync(
+      path.join(root, 'src/ui/master/components/dtp/DtpCalculatorPanel.tsx'),
+      'utf8'
+    );
+
+    // No inventa valores por defecto para tokens sin ficha
+    expect(sidebarSrc).not.toContain('createDefaultTokenDtp');
+    expect(editorSrc).not.toContain('createDefaultTokenDtp');
+    expect(sidebarSrc).toContain('Sin ficha');
+    expect(sidebarSrc).toContain('Rellenar ficha');
+    expect(sidebarSrc).toContain('Vincular al bestiario');
+
+    // Etiquetas claras
+    expect(sidebarSrc).toContain('Vida (PV)');
+    expect(sidebarSrc).toContain('Poder (PP)');
+
+    // Tooltips exactos en todos los iconos
+    expect(sidebarSrc).toContain('title="Atacar con este"');
+    expect(sidebarSrc).toContain('title="Recibe el ataque"');
+    expect(sidebarSrc).toContain('title="Editar ficha"');
+    expect(sidebarSrc).toContain('title="Ver acciones"');
+    expect(sidebarSrc).toContain('title="Matar"');
+
+    // Sección Otros (sin bando) con botones de cambio rápido
+    expect(sidebarSrc).toContain('Otros (sin bando)');
+    expect(sidebarSrc).toContain('Hacer enemigo');
+    expect(sidebarSrc).toContain('Hacer PJ');
+
+    // Guía de 3 pasos en la calculadora de ataque
+    expect(calcSrc).toContain('1. Elige quién ataca');
+    expect(calcSrc).toContain('2. Elige el objetivo');
+    expect(calcSrc).toContain('3. Teclea el dado');
   });
 });

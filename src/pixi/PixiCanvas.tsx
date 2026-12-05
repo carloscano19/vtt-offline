@@ -16,6 +16,7 @@ import { cloudGameSync } from '../modules/persistence/cloudGameSync';
 import { unionExplored } from '../modules/vision/fogMemory';
 import { visionManager } from '../modules/vision/visionManager';
 import { getMediaDimensions, persistAssetDimensions } from '../utils/mediaDimensions';
+import { cleanTokenName } from '../utils/tokenName';
 import { FastActionBar } from '../ui/master/components/FastActionBar';
 import {
   selectEntitiesInMarquee,
@@ -51,6 +52,7 @@ interface PixiCanvasProps {
 
 export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<PixiRenderer | null>(null);
 
   // Stores
@@ -100,19 +102,42 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
   });
 
   useEffect(() => {
-    if (!containerRef.current) return;
+    const container = containerRef.current;
+    if (!container) return;
+
     const updateSize = () => {
-      if (containerRef.current) {
-        setCanvasDimensions({
-          width: containerRef.current.clientWidth || window.innerWidth,
-          height: containerRef.current.clientHeight || window.innerHeight
-        });
+      const rect = container.getBoundingClientRect();
+      const width = Math.max(1, Math.round(rect.width || container.clientWidth || window.innerWidth));
+      const height = Math.max(1, Math.round(rect.height || container.clientHeight || window.innerHeight));
+
+      setCanvasDimensions((prev) =>
+        prev.width === width && prev.height === height ? prev : { width, height }
+      );
+
+      if (rendererRef.current?.resize(width, height)) {
+        const ui = useUIStore.getState();
+        rendererRef.current.sync(
+          useGameStore.getState().game,
+          ui.ruler,
+          ui.selectedEntityIds,
+          ui.showDebugVttOverlay,
+          [],
+          ui.isPlayerPreviewMode,
+          ui.showPlayerFrame,
+          ui.activeTool,
+          null
+        );
       }
     };
+
     updateSize();
     const ro = new ResizeObserver(updateSize);
-    ro.observe(containerRef.current);
-    return () => ro.disconnect();
+    ro.observe(container);
+    window.addEventListener('resize', updateSize);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', updateSize);
+    };
   }, []);
 
   // Estado de interacción de ratón
@@ -182,14 +207,34 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
     hasDraggedEntity: false
   });
 
-  // Helper para obtener coordenadas locales del puntero relativas al canvas
+  // Helper que lee el rectángulo actual del <canvas> en cada evento (sin cachear)
+  const getCanvasRect = useCallback(() => {
+    const el = canvasRef.current || containerRef.current;
+    if (!el) {
+      return {
+        left: 0,
+        top: 0,
+        width: typeof window !== 'undefined' ? window.innerWidth : 1920,
+        height: typeof window !== 'undefined' ? window.innerHeight : 1080
+      };
+    }
+    const rect = el.getBoundingClientRect();
+    return {
+      left: rect.left,
+      top: rect.top,
+      width: rect.width > 0 ? rect.width : (containerRef.current?.clientWidth || window.innerWidth),
+      height: rect.height > 0 ? rect.height : (containerRef.current?.clientHeight || window.innerHeight)
+    };
+  }, []);
+
+  // Helper para obtener coordenadas locales del puntero relativas al <canvas>
   const getLocalPointer = useCallback((e: { clientX: number; clientY: number }): Point2D => {
-    const rect = containerRef.current?.getBoundingClientRect() || { left: 0, top: 0 };
+    const rect = getCanvasRect();
     return {
       x: e.clientX - rect.left,
       y: e.clientY - rect.top
     };
-  }, []);
+  }, [getCanvasRect]);
 
   // 1. Inicialización robusta de PixiRenderer compatible con React StrictMode
   useEffect(() => {
@@ -199,6 +244,7 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
     const container = containerRef.current;
     const canvas = document.createElement('canvas');
     canvas.className = 'block w-full h-full touch-none';
+    canvasRef.current = canvas;
 
     const renderer = new PixiRenderer(isMaster);
     rendererRef.current = renderer;
@@ -210,6 +256,12 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
       }
 
       container.replaceChildren(canvas);
+      const rect = container.getBoundingClientRect();
+      const w = Math.max(1, Math.round(rect.width || container.clientWidth || window.innerWidth));
+      const h = Math.max(1, Math.round(rect.height || container.clientHeight || window.innerHeight));
+      renderer.resize(w, h);
+      setCanvasDimensions((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+
       renderer.sync(
         useGameStore.getState().game,
         useUIStore.getState().ruler,
@@ -229,6 +281,9 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
       if (rendererRef.current === renderer) {
         rendererRef.current = null;
       }
+      if (canvasRef.current === canvas) {
+        canvasRef.current = null;
+      }
       if (container.contains(canvas)) {
         container.removeChild(canvas);
       }
@@ -238,6 +293,7 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
   // 2. Sincronización continua de estado con PixiRenderer
   useEffect(() => {
     if (rendererRef.current) {
+      rendererRef.current.resize(canvasDimensions.width, canvasDimensions.height);
       rendererRef.current.sync(
         game,
         ruler,
@@ -250,7 +306,7 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
         fogDragRect
       );
     }
-  }, [game, ruler, selectedEntityIds, showDebugVttOverlay, draftWallPoints, isPlayerPreviewMode, showPlayerFrame, activeTool, fogDragRect]);
+  }, [game, ruler, selectedEntityIds, showDebugVttOverlay, draftWallPoints, isPlayerPreviewMode, showPlayerFrame, activeTool, fogDragRect, canvasDimensions.width, canvasDimensions.height]);
 
   const revealFogRect = useGameStore((s) => s.revealFogRect);
   const hideFogRect = useGameStore((s) => s.hideFogRect);
@@ -549,11 +605,12 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
   );
 
   const getCanvasDimensions = useCallback(() => {
+    const rect = getCanvasRect();
     return {
-      width: containerRef.current?.clientWidth || window.innerWidth,
-      height: containerRef.current?.clientHeight || window.innerHeight
+      width: rect.width,
+      height: rect.height
     };
-  }, []);
+  }, [getCanvasRect]);
 
   // 4. Manejo de zoom con rueda del ratón registrado de forma nativa no pasiva (evita warning de Chrome)
   useEffect(() => {
@@ -2004,7 +2061,7 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
       const newEntity: Entity = {
         id: `entity_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
         type: entityType,
-        name: asset.name,
+        name: entityType === 'token' ? cleanTokenName(asset.name) : asset.name,
         assetId: asset.id,
         x: finalX,
         y: finalY,
@@ -2142,7 +2199,7 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
     <div className="relative w-full h-full overflow-hidden select-none">
       <div
         ref={containerRef}
-        className={`w-full h-full ${activeCursor}`}
+        className={`absolute inset-0 overflow-hidden ${activeCursor}`}
         style={cursorStyle}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}

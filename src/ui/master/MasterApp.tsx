@@ -255,7 +255,7 @@ export const MasterApp: React.FC = () => {
       {/* Área central: Panel izquierdo DTP plegable + Tablero PixiJS + Panel lateral derecho */}
       <div className="flex-1 flex overflow-hidden relative">
         <DtpCombatSidebar />
-        <main className="flex-1 h-full relative min-w-0">
+        <main className="flex-1 h-full relative min-w-0 overflow-hidden">
           <CanvasErrorBoundary fallbackTitle="Error en el tablero del Máster">
             <PixiCanvas isMaster={true} />
           </CanvasErrorBoundary>

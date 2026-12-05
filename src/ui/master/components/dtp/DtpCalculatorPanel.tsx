@@ -511,8 +511,45 @@ export const DtpCalculatorPanel: React.FC = () => {
       {/* ════════════════════════════════════════════════════════════════════
           SUBPESTAÑA 1: CALCULADORA DE ATAQUE D100 (DADOS FÍSICOS)
          ════════════════════════════════════════════════════════════════════ */}
-      {dtpToolTab === 'attack' && (
+      {dtpToolTab === 'attack' && (() => {
+        const activeAttackStep: 1 | 2 | 3 = !attacker ? 1 : !defender ? 2 : 3;
+        const steps: Array<{ num: 1 | 2 | 3; label: string; done: boolean }> = [
+          { num: 1, label: '1. Elige quién ataca', done: Boolean(attacker) },
+          { num: 2, label: '2. Elige el objetivo', done: Boolean(defender) },
+          { num: 3, label: '3. Teclea el dado', done: Boolean(hasInputRoll) }
+        ];
+
+        return (
         <div className="space-y-2.5">
+          {/* Guía de 3 pasos en la parte superior */}
+          <div
+            aria-label="Guía de pasos del ataque"
+            className="bg-slate-950/90 border border-slate-800 rounded-lg p-1.5 flex flex-wrap items-center gap-1 text-[10px]"
+          >
+            {steps.map((step, idx) => {
+              const isCurrent = activeAttackStep === step.num && !step.done;
+              const isCompleted = step.done;
+              return (
+                <React.Fragment key={step.num}>
+                  {idx > 0 && <span className="text-slate-600 font-bold">·</span>}
+                  <span
+                    data-step={step.num}
+                    data-active={isCurrent ? 'true' : 'false'}
+                    className={`px-1.5 py-0.5 rounded font-semibold transition-colors ${
+                      isCurrent
+                        ? 'bg-amber-500/25 text-amber-200 border border-amber-400/70 shadow-xs'
+                        : isCompleted
+                        ? 'bg-emerald-950/70 text-emerald-300 border border-emerald-700/50'
+                        : 'text-slate-400'
+                    }`}
+                  >
+                    {step.label}
+                  </span>
+                </React.Fragment>
+              );
+            })}
+          </div>
+
           {/* Selector Atacante / Defensor */}
           <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-2 space-y-1.5">
             <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-1.5">
@@ -524,7 +561,9 @@ export const DtpCalculatorPanel: React.FC = () => {
                   aria-label="Atacante"
                   value={dtpAttackerId || ''}
                   onChange={(e) => setDtpAttackerId(e.target.value || null)}
-                  className="w-full bg-slate-900 border border-emerald-700/50 rounded px-1.5 py-1 text-[11px] text-white focus:outline-none focus:border-emerald-400"
+                  className={`w-full bg-slate-900 border rounded px-1.5 py-1 text-[11px] text-white focus:outline-none focus:border-emerald-400 ${
+                    activeAttackStep === 1 ? 'border-amber-400 ring-1 ring-amber-400/50' : 'border-emerald-700/50'
+                  }`}
                 >
                   <option value="">— Manual —</option>
                   {tokens.map((t) => (
@@ -553,7 +592,9 @@ export const DtpCalculatorPanel: React.FC = () => {
                   aria-label="Objetivo"
                   value={dtpDefenderId || ''}
                   onChange={(e) => setDtpDefenderId(e.target.value || null)}
-                  className="w-full bg-slate-900 border border-rose-700/50 rounded px-1.5 py-1 text-[11px] text-white focus:outline-none focus:border-rose-400"
+                  className={`w-full bg-slate-900 border rounded px-1.5 py-1 text-[11px] text-white focus:outline-none focus:border-rose-400 ${
+                    activeAttackStep === 2 ? 'border-amber-400 ring-1 ring-amber-400/50' : 'border-rose-700/50'
+                  }`}
                 >
                   <option value="">— Manual —</option>
                   {tokens.map((t) => (
@@ -645,7 +686,13 @@ export const DtpCalculatorPanel: React.FC = () => {
           )}
 
           {/* Entrada de DADOS FÍSICOS (sin botón de tirar) */}
-          <div className="bg-slate-950/80 border border-amber-500/40 rounded-lg p-2 space-y-1.5">
+          <div
+            className={`bg-slate-950/80 border rounded-lg p-2 space-y-1.5 transition-colors ${
+              activeAttackStep === 3 && !hasInputRoll
+                ? 'border-amber-400 ring-1 ring-amber-400/50'
+                : 'border-amber-500/40'
+            }`}
+          >
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-bold text-amber-300 uppercase tracking-wide">
                 {useDirectMode ? 'Total cantado por el PJ (dado + BO)' : 'Dado físico d100 (95+ abre casilla)'}
@@ -1145,28 +1192,34 @@ export const DtpCalculatorPanel: React.FC = () => {
                 {defender && attackResult.type !== 'pifia' && (
                   <div className="pt-1.5 border-t border-slate-800/80 space-y-1.5">
                     {(attackResult.pv > 0 || attackResult.crit) && (
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={handleApplyDamage}
-                          disabled={attackResult.pv + (parseOptInt(extraCritPv) ?? 0) <= 0}
-                          className="flex-1 py-1.5 px-2 rounded bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white font-bold text-[11px] transition-colors cursor-pointer"
-                        >
-                          Aplicar −{attackResult.pv + Math.max(0, parseOptInt(extraCritPv) ?? 0)} PV a{' '}
-                          {defender.name}
-                        </button>
-                        {attackResult.crit && (
-                          <input
-                            type="number"
-                            min={0}
-                            placeholder="+PV"
-                            title="PV extra del crítico"
-                            value={extraCritPv}
-                            onChange={(e) => setExtraCritPv(e.target.value)}
-                            className="w-14 bg-slate-900 border border-amber-600/60 rounded px-1 py-1 text-[11px] font-mono text-center text-amber-200"
-                          />
-                        )}
-                      </div>
+                      defender.dtp ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={handleApplyDamage}
+                            disabled={attackResult.pv + (parseOptInt(extraCritPv) ?? 0) <= 0}
+                            className="flex-1 py-1.5 px-2 rounded bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white font-bold text-[11px] transition-colors cursor-pointer"
+                          >
+                            Aplicar −{attackResult.pv + Math.max(0, parseOptInt(extraCritPv) ?? 0)} PV a{' '}
+                            {defender.name}
+                          </button>
+                          {attackResult.crit && (
+                            <input
+                              type="number"
+                              min={0}
+                              placeholder="+PV"
+                              title="PV extra del crítico"
+                              value={extraCritPv}
+                              onChange={(e) => setExtraCritPv(e.target.value)}
+                              className="w-14 bg-slate-900 border border-amber-600/60 rounded px-1 py-1 text-[11px] font-mono text-center text-amber-200"
+                            />
+                          )}
+                        </div>
+                      ) : (
+                        <div className="text-[10px] text-amber-300/90 bg-amber-950/30 border border-amber-700/40 rounded px-2 py-1.5">
+                          <strong>{defender.name}</strong> está sin ficha. Rellena su ficha o vincúlalo al bestiario para aplicar −{attackResult.pv} PV.
+                        </div>
+                      )
                     )}
 
                     {/* Estados rápidos al defensor */}
@@ -1212,7 +1265,8 @@ export const DtpCalculatorPanel: React.FC = () => {
             )}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* ════════════════════════════════════════════════════════════════════
           SUBPESTAÑA 2: BESTIARIO (SOLO LECTURA public.bestiary + FALLBACK RLS)

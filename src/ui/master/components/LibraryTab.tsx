@@ -11,6 +11,7 @@ import { authManager } from '../../../modules/auth/authManager';
 import { AuthModal } from './AuthModal';
 import { StorageIndicator } from './StorageIndicator';
 import { getMediaDimensions, persistAssetDimensions } from '../../../utils/mediaDimensions';
+import { cleanTokenName } from '../../../utils/tokenName';
 import { shouldTrimAsset, trimTokenImage } from '../../../utils/tokenImageTrimmer';
 
 export const LibraryTab: React.FC = () => {
@@ -148,7 +149,7 @@ export const LibraryTab: React.FC = () => {
     const newEntity: Entity = {
       id: `entity_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
       type: isMap ? 'map' : 'token',
-      name: asset.name,
+      name: isMap ? asset.name : cleanTokenName(asset.name),
       assetId: asset.id,
       x: posX,
       y: posY,

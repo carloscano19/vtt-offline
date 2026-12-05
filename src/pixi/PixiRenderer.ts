@@ -99,11 +99,16 @@ export class PixiRenderer {
   public async init(canvas: HTMLCanvasElement, resizeTo: HTMLElement) {
     if (this.isDestroyed) return;
 
+    const initialRect = resizeTo.getBoundingClientRect();
+    const initialW = Math.max(1, Math.round(initialRect.width || resizeTo.clientWidth || window.innerWidth));
+    const initialH = Math.max(1, Math.round(initialRect.height || resizeTo.clientHeight || window.innerHeight));
+
     this.app = new Application();
     this.initPromise = (async () => {
       await this.app.init({
         canvas,
-        resizeTo,
+        width: initialW,
+        height: initialH,
         backgroundColor: 0x090d16,
         antialias: true,
         resolution: window.devicePixelRatio || 1,
@@ -340,9 +345,44 @@ export class PixiRenderer {
       });
 
       this.isInitialized = true;
+
+      // Si el contenedor cambió de tamaño mientras app.init() terminaba, ajustar al instante
+      const postRect = resizeTo.getBoundingClientRect();
+      const postW = Math.max(1, Math.round(postRect.width || resizeTo.clientWidth || initialW));
+      const postH = Math.max(1, Math.round(postRect.height || resizeTo.clientHeight || initialH));
+      if (this.app.renderer && (this.app.screen.width !== postW || this.app.screen.height !== postH)) {
+        this.app.renderer.resize(postW, postH);
+      }
     })();
 
     await this.initPromise;
+  }
+
+  /**
+   * Redimensiona explícitamente el renderer de PixiJS cuando cambia el contenedor
+   * (por ejemplo, al abrir o cerrar paneles laterales) y re-ancla la cámara al centro.
+   */
+  public resize(width: number, height: number): boolean {
+    if (!this.isInitialized || this.isDestroyed || !this.app || !this.app.renderer) {
+      return false;
+    }
+
+    const w = Math.max(1, Math.round(width));
+    const h = Math.max(1, Math.round(height));
+
+    if (this.app.screen.width === w && this.app.screen.height === h) {
+      return false;
+    }
+
+    this.app.renderer.resize(w, h);
+
+    if (this.worldContainer && this.lastCamera) {
+      const zoom = Math.max(0.05, this.lastCamera.zoom);
+      this.worldContainer.x = w / 2 - this.lastCamera.x * zoom;
+      this.worldContainer.y = h / 2 - this.lastCamera.y * zoom;
+    }
+
+    return true;
   }
 
   public sync(
