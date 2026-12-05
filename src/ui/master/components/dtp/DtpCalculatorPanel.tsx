@@ -96,10 +96,7 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   const addToast = useUIStore((s) => s.addToast);
 
   const tokens = useMemo(
-    () =>
-      entities.filter(
-        (e) => e.type === 'token' && !e.effect && !e.door && !e.light && !e.points && !e.mapData
-      ),
+    () => entities.filter((e) => e.type === 'token'),
     [entities]
   );
 

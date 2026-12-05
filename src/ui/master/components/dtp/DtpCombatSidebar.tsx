@@ -28,15 +28,29 @@ import { DtpCalculatorPanel } from './DtpCalculatorPanel';
 import { DeathCinematicPopover } from '../DeathCinematicPopover';
 import type { Entity } from '../../../../types/entity';
 
-function isPureToken(entity: Entity): boolean {
-  return (
-    entity.type === 'token' &&
-    !entity.effect &&
-    !entity.door &&
-    !entity.light &&
-    !entity.points &&
-    !entity.mapData
-  );
+export function isPureToken(entity: Entity): boolean {
+  return entity.type === 'token';
+}
+
+export function partitionDtpTokens(entities: readonly Entity[]): {
+  pjs: Entity[];
+  enemies: Entity[];
+  others: Entity[];
+} {
+  const pjs: Entity[] = [];
+  const enemies: Entity[] = [];
+  const others: Entity[] = [];
+  for (const e of entities) {
+    if (!isPureToken(e)) continue;
+    if (e.side === 'jugador') {
+      pjs.push(e);
+    } else if (e.side === 'enemigo') {
+      enemies.push(e);
+    } else {
+      others.push(e);
+    }
+  }
+  return { pjs, enemies, others };
 }
 
 const TokenMiniAvatar: React.FC<{ entity: Entity; displayName: string }> = ({ entity, displayName }) => {
@@ -253,18 +267,7 @@ export const DtpCombatSidebar: React.FC = () => {
     window.addEventListener('pointercancel', onUp);
   };
 
-  const pjs = useMemo(
-    () => entities.filter((e) => isPureToken(e) && e.side === 'jugador'),
-    [entities]
-  );
-  const enemies = useMemo(
-    () => entities.filter((e) => isPureToken(e) && e.side === 'enemigo'),
-    [entities]
-  );
-  const others = useMemo(
-    () => entities.filter((e) => isPureToken(e) && e.side !== 'jugador' && e.side !== 'enemigo'),
-    [entities]
-  );
+  const { pjs, enemies, others } = useMemo(() => partitionDtpTokens(entities), [entities]);
 
   const handleMakeEnemy = (tok: Entity) => {
     updateEntity(

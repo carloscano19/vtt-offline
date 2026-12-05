@@ -25,6 +25,8 @@ import { PixiRenderer } from '../src/pixi/PixiRenderer';
 import { screenToWorld, worldToScreen } from '../src/pixi/utils/coordinates';
 import { findEntityAtPosition } from '../src/pixi/utils/hitTesting';
 import { cleanTokenName, resolveTokenDisplayName } from '../src/utils/tokenName';
+import { normalizeEntity, normalizeGameState } from '../src/modules/persistence/normalizer';
+import { isPureToken, partitionDtpTokens } from '../src/ui/master/components/dtp/DtpCombatSidebar';
 
 function makeToken(overrides: Partial<Entity> = {}): Entity {
   return {
@@ -715,5 +717,119 @@ describe('Bloque 8.3 — Panel lateral DTP, flujo de ataque y aislamiento Máste
     expect(calcSrc).toContain('handleSelectTable');
     expect(calcSrc).toContain('no tiene ficha: su BD y armadura cuentan como 0');
     expect(calcSrc).toContain('Rellenar ficha');
+  });
+
+  it('15. Regresión normalizer (entity.light en tokens): PJ en Personajes, enemigo en Enemigos y neutral en Otros sin descartarlos', () => {
+    // Crear tokens con la misma forma real de la app (pasados por normalizeEntity / normalizeGameState)
+    const pjRaw = makeToken({ id: 'real_pj', name: 'Aragorn', side: 'jugador' });
+    const enemyRaw = makeToken({ id: 'real_enemy', name: 'Araña Grande', side: 'enemigo' });
+    const neutralRaw = makeToken({ id: 'real_neutral', name: 'Aldeano', side: 'neutral' });
+    const mapRaw: Entity = {
+      id: 'real_map',
+      type: 'map',
+      name: 'Cueva',
+      x: 0,
+      y: 0,
+      rotation: 0,
+      scaleX: 1,
+      scaleY: 1,
+      zIndex: 0,
+      visibleToPlayers: true,
+      locked: false
+    };
+    const objRaw: Entity = {
+      id: 'real_obj',
+      type: 'object',
+      name: 'Cofre',
+      x: 70,
+      y: 70,
+      rotation: 0,
+      scaleX: 1,
+      scaleY: 1,
+      zIndex: 5,
+      visibleToPlayers: true,
+      locked: false
+    };
+    const effectRaw: Entity = {
+      id: 'real_fx',
+      type: 'effect',
+      name: 'Fuego',
+      x: 140,
+      y: 70,
+      rotation: 0,
+      scaleX: 1,
+      scaleY: 1,
+      zIndex: 15,
+      visibleToPlayers: true,
+      locked: false
+    };
+    const lightRaw: Entity = {
+      id: 'real_light',
+      type: 'light',
+      name: 'Antorcha',
+      x: 210,
+      y: 70,
+      rotation: 0,
+      scaleX: 1,
+      scaleY: 1,
+      zIndex: 45,
+      visibleToPlayers: true,
+      locked: false
+    };
+    const doorRaw: Entity = {
+      id: 'real_door',
+      type: 'door',
+      name: 'Puerta 1',
+      x: 280,
+      y: 70,
+      rotation: 0,
+      scaleX: 1,
+      scaleY: 1,
+      zIndex: 40,
+      visibleToPlayers: true,
+      locked: false
+    };
+    const wallRaw: Entity = {
+      id: 'real_wall',
+      type: 'wall',
+      name: 'Pared',
+      x: 0,
+      y: 0,
+      rotation: 0,
+      scaleX: 1,
+      scaleY: 1,
+      zIndex: 50,
+      visibleToPlayers: false,
+      locked: false,
+      points: [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 }
+      ]
+    };
+
+    const normalizedGame = normalizeGameState({
+      ...useGameStore.getState().game,
+      entities: [pjRaw, enemyRaw, neutralRaw, mapRaw, objRaw, effectRaw, lightRaw, doorRaw, wallRaw]
+    });
+
+    // Confirmar que el normalizer añade `light` por defecto a TODOS los tokens (la causa de la regresión)
+    const normalizedPj = normalizedGame.entities.find((e) => e.id === 'real_pj')!;
+    const normalizedEnemy = normalizedGame.entities.find((e) => e.id === 'real_enemy')!;
+    const normalizedNeutral = normalizedGame.entities.find((e) => e.id === 'real_neutral')!;
+    expect(normalizedPj.light).toBeDefined();
+    expect(normalizedEnemy.light).toBeDefined();
+    expect(normalizedNeutral.light).toBeDefined();
+
+    // También al pasar por normalizeEntity / addEntity
+    expect(isPureToken(normalizeEntity(pjRaw))).toBe(true);
+    expect(isPureToken(normalizeEntity(objRaw))).toBe(false);
+    expect(isPureToken(normalizeEntity(effectRaw))).toBe(false);
+    expect(isPureToken(normalizeEntity(mapRaw))).toBe(false);
+
+    // Partición exacta: PJ en Personajes, enemigo en Enemigos, neutral en Otros; resto excluidos
+    const { pjs, enemies, others } = partitionDtpTokens(normalizedGame.entities);
+    expect(pjs.map((e) => e.id)).toEqual(['real_pj']);
+    expect(enemies.map((e) => e.id)).toEqual(['real_enemy']);
+    expect(others.map((e) => e.id)).toEqual(['real_neutral']);
   });
 });
