@@ -23,6 +23,17 @@ export type SyncMessage =
 
 const CHANNEL_NAME = 'vtt_offline_sync_channel';
 
+/**
+ * Filtra el estado antes de enviarlo a la pantalla de jugadores (TV):
+ * - Si la vista ampliada (spotlight) solo está abierta en el máster, no se envía a la TV.
+ */
+export function filterStateForPlayers(state: GameState): GameState {
+  return {
+    ...state,
+    spotlight: state.spotlight?.showOnPlayers ? { ...state.spotlight } : null
+  };
+}
+
 class SyncManager {
   private channel: BroadcastChannel | null = null;
   private stateListeners: Set<(state: GameState) => void> = new Set();
@@ -243,12 +254,13 @@ class SyncManager {
       try {
         const version = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : undefined;
         const buildTime = typeof __APP_BUILD_TIME__ !== 'undefined' ? Number(__APP_BUILD_TIME__) : undefined;
+        const playerState = filterStateForPlayers(state);
         this.channel.postMessage({
           type: 'STATE_SYNC',
           state: {
-            ...state,
-            appVersion: state.appVersion || version,
-            appBuildTime: state.appBuildTime || buildTime
+            ...playerState,
+            appVersion: playerState.appVersion || version,
+            appBuildTime: playerState.appBuildTime || buildTime
           },
           appVersion: version,
           appBuildTime: buildTime

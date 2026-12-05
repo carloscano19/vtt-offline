@@ -1,7 +1,7 @@
 import { supabase } from '../supabase/supabaseClient';
 import { authManager } from '../auth/authManager';
 import { GameState } from '../../types/game';
-import { normalizeGameState } from './normalizer';
+import { normalizeGameState, stripEphemeralGameState } from './normalizer';
 
 export interface CloudSavedGameSummary {
   id: string;
@@ -97,7 +97,7 @@ export function detachCloudMetadata(game: GameState): GameState {
  * Crea una copia local de una partida totalmente desvinculada de la nube.
  */
 export function createDuplicatedGame(game: GameState, newName: string): GameState {
-  const detached = detachCloudMetadata(game);
+  const detached = detachCloudMetadata(stripEphemeralGameState(game));
   const now = Date.now();
   return {
     ...detached,
@@ -177,10 +177,10 @@ export async function saveGameToCloudSaved(params: {
       }
     }
 
-    // Copia del estado a guardar con los metadatos de la nube vinculados
+    // Copia del estado a guardar con los metadatos de la nube vinculados (sin campos efímeros)
     const now = Date.now();
     const stateToSave: GameState = {
-      ...params.game,
+      ...stripEphemeralGameState(params.game),
       name: trimmedName,
       cloudSavedId: gameId,
       cloudSavedName: trimmedName,
@@ -248,7 +248,7 @@ export async function loadGameFromCloudSaved(
       }
     }
 
-    const normalized = normalizeGameState(row.data);
+    const normalized = stripEphemeralGameState(normalizeGameState(row.data));
     normalized.cloudSavedId = row.id;
     normalized.cloudSavedName = row.name;
     normalized.cloudSavedOwner = row.owner;

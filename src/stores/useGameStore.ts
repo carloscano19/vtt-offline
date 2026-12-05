@@ -126,7 +126,8 @@ function createDefaultGame(): GameState {
     cloudSavedName: null,
     cloudSavedOwner: null,
     remotePlayersFrozen: false,
-    onlineRoomOpen: false
+    onlineRoomOpen: false,
+    spotlight: null
   };
 }
 
@@ -225,6 +226,11 @@ interface GameStoreState {
   // Puertas
   toggleDoor: (doorEntityId: string) => void;
   setDoorLocked: (doorEntityId: string, locked: boolean) => void;
+
+  // Vista ampliada temporal (Spotlight)
+  openTokenSpotlight: (entityId: string) => void;
+  setSpotlightShowOnPlayers: (show: boolean) => void;
+  closeSpotlight: () => void;
 
   // Historial (Deshacer/Rehacer)
   undo: () => void;
@@ -481,6 +487,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       const updatedGame = {
         ...state.game,
         entities,
+        spotlight:
+          state.game.spotlight && idSet.has(state.game.spotlight.entityId)
+            ? null
+            : state.game.spotlight,
         updatedAt: Date.now()
       };
 
@@ -1178,6 +1188,62 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         },
         past,
         future: []
+      };
+    });
+  },
+
+  openTokenSpotlight: (entityId) => {
+    set((state) => {
+      const entity = state.game.entities.find((e) => e.id === entityId);
+      if (
+        !entity ||
+        !entity.assetId ||
+        (entity.type !== 'token' && entity.type !== 'object' && entity.type !== 'effect')
+      ) {
+        return state;
+      }
+
+      return {
+        game: {
+          ...state.game,
+          spotlight: {
+            entityId: entity.id,
+            assetId: entity.assetId,
+            name: entity.name || 'Token',
+            showOnPlayers: false,
+            chromaKey: entity.chromaKey ? { ...entity.chromaKey } : undefined,
+            openedAt: Date.now()
+          }
+        }
+      };
+    });
+  },
+
+  setSpotlightShowOnPlayers: (show) => {
+    set((state) => {
+      if (!state.game.spotlight) return state;
+      if (state.game.spotlight.showOnPlayers === show) return state;
+      return {
+        game: {
+          ...state.game,
+          spotlight: {
+            ...state.game.spotlight,
+            showOnPlayers: show,
+            openedAt: show ? Date.now() : state.game.spotlight.openedAt
+          }
+        }
+      };
+    });
+  },
+
+  closeSpotlight: () => {
+    set((state) => {
+      if (!state.game.spotlight) return state;
+      return {
+        game: {
+          ...state.game,
+          spotlight: null
+        }
       };
     });
   },

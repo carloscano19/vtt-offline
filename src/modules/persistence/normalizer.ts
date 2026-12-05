@@ -1,8 +1,31 @@
 import { Entity, getDefaultSnapToGrid } from '../../types/entity';
-import { GameState } from '../../types/game';
+import { GameState, TokenSpotlightState } from '../../types/game';
 import { safeClip } from '../vision/safeClip';
 import { parseColor, colorToHex } from '../../utils/color';
 import { fitMapInViewport, isPlayerCameraOutOfBounds } from '../camera/cameraUtils';
+
+/**
+ * Elimina los campos temporales/efímeros del estado antes de guardarlo en Dexie,
+ * Supabase (saved_games / games) o archivos .vttsave / .vtt.
+ */
+export function stripEphemeralGameState(state: GameState): GameState {
+  const { spotlight: _spotlight, ...persisted } = state;
+  return persisted;
+}
+
+function normalizeSpotlight(raw: TokenSpotlightState | null | undefined): TokenSpotlightState | null {
+  if (!raw || typeof raw !== 'object' || !raw.entityId || !raw.assetId) {
+    return null;
+  }
+  return {
+    entityId: String(raw.entityId),
+    assetId: String(raw.assetId),
+    name: typeof raw.name === 'string' ? raw.name : '',
+    showOnPlayers: Boolean(raw.showOnPlayers),
+    chromaKey: raw.chromaKey ? { ...raw.chromaKey } : undefined,
+    openedAt: typeof raw.openedAt === 'number' && Number.isFinite(raw.openedAt) ? raw.openedAt : Date.now()
+  };
+}
 
 /**
  * Normaliza una entidad individual.
@@ -476,6 +499,7 @@ export function normalizeGameState(game: GameState): GameState {
       cloudSavedName: game.cloudSavedName ?? null,
       cloudSavedOwner: game.cloudSavedOwner ?? null,
       remotePlayersFrozen: Boolean(game.remotePlayersFrozen ?? false),
-      onlineRoomOpen: Boolean(game.onlineRoomOpen ?? false)
+      onlineRoomOpen: Boolean(game.onlineRoomOpen ?? false),
+      spotlight: normalizeSpotlight(game.spotlight)
     };
 }

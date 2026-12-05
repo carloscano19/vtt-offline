@@ -64,6 +64,7 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
   const undo = useGameStore((s) => s.undo);
   const toggleDoor = useGameStore((s) => s.toggleDoor);
   const setDoorLocked = useGameStore((s) => s.setDoorLocked);
+  const openTokenSpotlight = useGameStore((s) => s.openTokenSpotlight);
 
   const activeTool = useUIStore((s) => s.activeTool);
   const wallDrawMode = useUIStore((s) => s.wallDrawMode);
@@ -2073,6 +2074,22 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
         }
         selectEntity(ent.id);
         return;
+      }
+    }
+
+    // Si no se hizo doble clic en una puerta, en modo selección abrir vista ampliada de token/objeto/efecto
+    if (activeTool === 'select' && !isPlayerPreviewMode) {
+      const hitEntity = findEntityAtPosition(game.entities, worldPos, camera.zoom, (ent) => {
+        const bounds = rendererRef.current?.gizmoLayer?.getEntityLocalBounds(ent);
+        return bounds ? { width: bounds.width, height: bounds.height } : null;
+      });
+      if (
+        hitEntity &&
+        hitEntity.assetId &&
+        (hitEntity.type === 'token' || hitEntity.type === 'object' || hitEntity.type === 'effect')
+      ) {
+        selectEntity(hitEntity.id);
+        openTokenSpotlight(hitEntity.id);
       }
     }
   };

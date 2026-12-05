@@ -1,4 +1,4 @@
-import { Entity, Point2D, MapData } from './entity';
+import { Entity, EntityChromaKey, Point2D, MapData } from './entity';
 
 export interface GridConfig {
   size: number; // Pixeles por casilla (ancho y alto de celda cuadrada)
@@ -81,6 +81,15 @@ export interface PlayerViewport {
 export type TokenNameVisibility = 'all' | 'master_only' | 'none';
 export type TokenStatusPosition = 'center' | 'above';
 
+export interface TokenSpotlightState {
+  entityId: string;
+  assetId: string;
+  name: string;
+  showOnPlayers: boolean;
+  chromaKey?: EntityChromaKey;
+  openedAt: number;
+}
+
 export interface GameState {
   id: string;
   name: string;
@@ -107,6 +116,8 @@ export interface GameState {
   cloudSavedOwner?: string | null;
   remotePlayersFrozen?: boolean;
   onlineRoomOpen?: boolean;
+  /** Estado temporal de vista ampliada de un token/objeto (no se persiste en Dexie, saved_games ni .vttsave). */
+  spotlight?: TokenSpotlightState | null;
 }
 
 export type AssetType = 'image' | 'gif' | 'video' | 'map' | 'audio';

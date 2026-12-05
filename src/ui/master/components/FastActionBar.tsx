@@ -1,5 +1,5 @@
 import React from 'react';
-import { Eye, EyeOff, Lock, Unlock, Copy, Trash2, Sparkles, FlipHorizontal, FlipVertical, RotateCcw, Play, Pause, Volume2, VolumeX, ArrowUpToLine, ArrowDownToLine } from 'lucide-react';
+import { Eye, EyeOff, Lock, Unlock, Copy, Trash2, Sparkles, FlipHorizontal, FlipVertical, RotateCcw, Play, Pause, Volume2, VolumeX, ArrowUpToLine, ArrowDownToLine, ZoomIn } from 'lucide-react';
 import { useGameStore } from '../../../stores/useGameStore';
 import { useUIStore } from '../../../stores/useUIStore';
 import { worldToScreen, localToWorld } from '../../../pixi/utils/coordinates';
@@ -33,6 +33,7 @@ export const FastActionBar: React.FC<FastActionBarProps> = ({
   const adjustTokenMovement = useGameStore((s) => s.adjustTokenMovement);
   const bringEntityToFront = useGameStore((s) => s.bringEntityToFront);
   const sendEntityToBack = useGameStore((s) => s.sendEntityToBack);
+  const openTokenSpotlight = useGameStore((s) => s.openTokenSpotlight);
   const setEditingTokenStatusesId = useUIStore((s) => s.setEditingTokenStatusesId);
   const addToast = useUIStore((s) => s.addToast);
 
@@ -270,6 +271,21 @@ export const FastActionBar: React.FC<FastActionBarProps> = ({
       >
         <FlipVertical className="w-4 h-4" />
       </button>
+
+      {/* Botón Ver en grande (Spotlight) para tokens, objetos y efectos con imagen */}
+      {(entity.type === 'token' || entity.type === 'object' || entity.type === 'effect') && Boolean(entity.assetId) && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            openTokenSpotlight(entity.id);
+          }}
+          className="p-1.5 rounded-md text-slate-300 hover:text-sky-300 hover:bg-slate-800 transition-colors"
+          title="Ver en grande (doble clic)"
+        >
+          <ZoomIn className="w-4 h-4" />
+        </button>
+      )}
 
       {/* Botones de orden de capa (Traer arriba / Enviar abajo) para tokens, objetos y efectos/trampas */}
       {(entity.type === 'token' || entity.type === 'object' || entity.type === 'effect') && (

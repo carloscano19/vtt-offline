@@ -1,6 +1,6 @@
 import { db, saveAsset } from '../../db/dexie';
 import { GameState, AssetItem } from '../../types/game';
-import { normalizeGameState } from './normalizer';
+import { normalizeGameState, stripEphemeralGameState } from './normalizer';
 import { cloudSync } from '../sync/cloudSync';
 import { detachCloudMetadata } from './cloudSavedGames';
 
@@ -8,8 +8,9 @@ export async function exportVttSave(state: GameState): Promise<Blob> {
   const JSZip = (await import('jszip')).default;
   const zip = new JSZip();
 
-  // 1. Añadir el estado del juego
-  zip.file('game.json', JSON.stringify(state, null, 2));
+  // 1. Añadir el estado del juego (sin campos efímeros como spotlight)
+  const cleanState = stripEphemeralGameState(state);
+  zip.file('game.json', JSON.stringify(cleanState, null, 2));
 
   // 2. Recopilar todos los assetIds utilizados por entidades
   const assetIds = new Set<string>();
@@ -99,5 +100,5 @@ export async function importVttSave(buffer: ArrayBuffer): Promise<GameState> {
     }
   }
 
-  return detachCloudMetadata(normalizeGameState(state));
+  return stripEphemeralGameState(detachCloudMetadata(normalizeGameState(state)));
 }

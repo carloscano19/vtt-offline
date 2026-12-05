@@ -6,6 +6,7 @@ import { CanvasErrorBoundary } from '../common/CanvasErrorBoundary';
 import { syncChannel } from '../../modules/sync/syncChannel';
 import { invalidateCachedTexture } from '../../pixi/utils/textureCache';
 import { DiceRollOverlay } from '../dice/DiceRollOverlay';
+import { TokenSpotlightModal } from '../common/TokenSpotlightModal';
 import { Maximize2, Minimize2, Tv } from 'lucide-react';
 
 export const PlayersApp: React.FC = () => {
@@ -224,6 +225,9 @@ export const PlayersApp: React.FC = () => {
 
       {/* Overlay de tiradas de dados en la esquina */}
       <DiceRollOverlay />
+
+      {/* Vista ampliada de token proyectada por el máster */}
+      <TokenSpotlightModal isMaster={false} allowLocalDismiss={false} />
 
       {/* Banner flotante de fin de turno del jugador remoto */}
       {turnNotice && (

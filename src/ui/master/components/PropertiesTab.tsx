@@ -29,7 +29,8 @@ import {
   Sun,
   UserCheck,
   ArrowUpToLine,
-  ArrowDownToLine
+  ArrowDownToLine,
+  ZoomIn
 } from 'lucide-react';
 import { TokenSide, recalculateDoorEndpoints, getDefaultSnapToGrid, ShowAnimationType, DoorType, SlidingMaterial } from '../../../types/entity';
 import { onlineRoomManager, RemoteUser } from '../../../modules/online/onlineRoomManager';
@@ -406,6 +407,19 @@ export const PropertiesTab: React.FC = () => {
             />
           </label>
         </div>
+      )}
+
+      {/* Ver en grande (vista ampliada / Spotlight) */}
+      {(selectedEntity.type === 'token' || selectedEntity.type === 'object' || selectedEntity.type === 'effect') && Boolean(selectedEntity.assetId) && (
+        <button
+          type="button"
+          onClick={() => useGameStore.getState().openTokenSpotlight(selectedEntity.id)}
+          className="w-full py-2 px-3 bg-sky-600/20 hover:bg-sky-600/35 border border-sky-500/40 text-sky-200 hover:text-white rounded text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+          title="Abrir vista ampliada en el máster (con opción de mostrar en TV / Jugadores)"
+        >
+          <ZoomIn className="w-4 h-4 text-sky-400" />
+          <span>Ver en grande</span>
+        </button>
       )}
 
       {/* Orden de capa (Traer arriba / Enviar abajo) para tokens, objetos y efectos/trampas */}

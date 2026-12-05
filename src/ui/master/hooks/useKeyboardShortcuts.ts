@@ -38,8 +38,12 @@ export function useKeyboardShortcuts() {
         return;
       }
 
-      // 2. Escape: limpiar selección
+      // 2. Escape: cerrar vista ampliada si está abierta; si no, limpiar selección
       if (e.key === 'Escape' && !isInput) {
+        if (game.spotlight) {
+          useGameStore.getState().closeSpotlight();
+          return;
+        }
         clearSelection();
         return;
       }

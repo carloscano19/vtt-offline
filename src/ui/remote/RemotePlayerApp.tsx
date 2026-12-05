@@ -8,6 +8,7 @@ import { movementManager } from '../../modules/movement/movementManager';
 import { movementSound } from '../../modules/movement/movementSound';
 import { DicePanel } from '../dice/DicePanel';
 import { DiceRollOverlay } from '../dice/DiceRollOverlay';
+import { TokenSpotlightModal } from '../common/TokenSpotlightModal';
 import { Maximize2, Minimize2, Volume2, VolumeX, Crosshair, User, AlertCircle, Wifi, WifiOff, Dices, Pause, CheckCircle2 } from 'lucide-react';
 
 interface RemotePlayerAppProps {
@@ -459,6 +460,9 @@ export const RemotePlayerApp: React.FC<RemotePlayerAppProps> = ({ roomCode }) =>
 
       {/* Overlay de dados rodando en la esquina inferior derecha */}
       <DiceRollOverlay />
+
+      {/* Vista ampliada de token proyectada por el máster (con cierre local opcional) */}
+      <TokenSpotlightModal isMaster={false} allowLocalDismiss={true} />
 
       {/* Panel de lanzamiento de dados */}
       <DicePanel

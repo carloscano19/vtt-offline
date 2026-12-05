@@ -25,6 +25,7 @@ import { audioManager } from '../../modules/audio/audioManager';
 import { cloudGameSync } from '../../modules/persistence/cloudGameSync';
 import { authManager } from '../../modules/auth/authManager';
 import { DiceRollOverlay } from '../dice/DiceRollOverlay';
+import { TokenSpotlightModal } from '../common/TokenSpotlightModal';
 import { ShieldAlert } from 'lucide-react';
 
 export const MasterApp: React.FC = () => {
@@ -270,6 +271,7 @@ export const MasterApp: React.FC = () => {
       <TokenStatusesModal />
       <ToastContainer />
       <DiceRollOverlay />
+      <TokenSpotlightModal isMaster={true} />
 
       {/* Indicador discreto de versión en esquina inferior izquierda (abre créditos al pulsar) */}
       <button
