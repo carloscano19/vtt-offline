@@ -216,6 +216,7 @@ describe('Bloque 1 — Optimizaciones de rendimiento y fluidez', () => {
       syncEntities: vi.fn(),
       update: vi.fn(),
       setTokenNameVisibility: vi.fn(),
+      setTokenStatusPosition: vi.fn(),
       getVisibleRegion: vi.fn(() => [])
     });
 

@@ -79,6 +79,7 @@ export interface PlayerViewport {
 }
 
 export type TokenNameVisibility = 'all' | 'master_only' | 'none';
+export type TokenStatusPosition = 'center' | 'above';
 
 export interface GameState {
   id: string;
@@ -96,6 +97,7 @@ export interface GameState {
   combat: CombatState;
   music: MusicState;
   tokenNameVisibility?: TokenNameVisibility;
+  tokenStatusPosition?: TokenStatusPosition;
   createdAt: number;
   updatedAt: number;
   appVersion?: string;

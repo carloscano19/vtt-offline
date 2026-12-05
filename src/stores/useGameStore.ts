@@ -11,7 +11,8 @@ import {
   ExploredMultiPolygon,
   AmbientConfig,
   WeatherConfig,
-  TokenNameVisibility
+  TokenNameVisibility,
+  TokenStatusPosition
 } from '../types/game';
 import { Entity, recalculateDoorEndpoints, TokenStatus } from '../types/entity';
 import { revealRect, hideRect } from '../modules/vision/fogMemory';
@@ -120,6 +121,7 @@ function createDefaultGame(): GameState {
     createdAt: now,
     updatedAt: now,
     tokenNameVisibility: 'master_only',
+    tokenStatusPosition: 'center',
     cloudSavedId: null,
     cloudSavedName: null,
     cloudSavedOwner: null,
@@ -162,6 +164,7 @@ interface GameStoreState {
   // Cuadrícula y mapas
   setGridConfig: (partial: Partial<GridConfig>) => void;
   setTokenNameVisibility: (visibility: TokenNameVisibility) => void;
+  setTokenStatusPosition: (position: TokenStatusPosition) => void;
 
   // Entidades
   addEntity: (entity: Entity) => void;
@@ -288,6 +291,16 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       game: {
         ...state.game,
         tokenNameVisibility: visibility,
+        updatedAt: Date.now()
+      }
+    }));
+  },
+
+  setTokenStatusPosition: (position) => {
+    set((state) => ({
+      game: {
+        ...state.game,
+        tokenStatusPosition: position,
         updatedAt: Date.now()
       }
     }));

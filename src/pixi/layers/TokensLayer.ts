@@ -1,6 +1,6 @@
 import { Container, Sprite, Graphics, Text, TextStyle, Texture, ColorMatrixFilter } from 'pixi.js';
 import { Entity, TokenSide, Point2D, EntityAnimations, computePivotTransform } from '../../types/entity';
-import { ExploredMultiPolygon, TokenNameVisibility } from '../../types/game';
+import { ExploredMultiPolygon, TokenNameVisibility, TokenStatusPosition } from '../../types/game';
 import { getTextureForAsset, getGifDataForAsset, getCachedTexture } from '../utils/textureCache';
 import { TokenVisibility } from '../../modules/vision/visibilityPolygon';
 import { isPointInMultiPolygon } from '../../modules/vision/fogRegions';
@@ -46,6 +46,29 @@ const STATUS_ABBREVIATIONS: Record<string, string> = {
   Acelerado: 'Acel'
 };
 
+const STATUS_COLORS: Record<string, number> = {
+  Sangrando: 0xdc2626,
+  Quemado: 0xea580c,
+  Inconsciente: 0x991b1b,
+  Envenenado: 0x9333ea,
+  Aturdido: 0xd97706,
+  Cegado: 0xb45309,
+  Ensordecido: 0xb45309,
+  Asustado: 0xd97706,
+  Derribado: 0xc2410c,
+  Paralizado: 0xbe123c,
+  Petrificado: 0x475569,
+  Incapacitado: 0xbe123c,
+  Restringido: 0xbe123c,
+  Agarrado: 0xbe123c,
+  Agotamiento: 0x7f1d1d,
+  Congelado: 0x0284c7,
+  Hechizado: 0x7c3aed,
+  Invisible: 0x6366f1,
+  Bendecido: 0x059669,
+  Acelerado: 0x059669
+};
+
 export class TokensLayer extends Container {
   private isMaster: boolean;
   private containerMap: Map<string, Container> = new Map();
@@ -58,9 +81,14 @@ export class TokensLayer extends Container {
   private showAnimCtrl = new ShowAnimationController();
   private prevVisibleMap = new Map<string, boolean>();
   private tokenNameVisibility: TokenNameVisibility = 'master_only';
+  private tokenStatusPosition: TokenStatusPosition = 'center';
 
   public setTokenNameVisibility(visibility: TokenNameVisibility) {
     this.tokenNameVisibility = visibility;
+  }
+
+  public setTokenStatusPosition(position: TokenStatusPosition) {
+    this.tokenStatusPosition = position;
   }
 
   constructor(isMaster: boolean) {
@@ -435,35 +463,59 @@ export class TokensLayer extends Container {
         statusesContainer.scale.x = (entity.scaleX < 0 ? -1 : 1) * invSx;
         statusesContainer.scale.y = (entity.scaleY < 0 ? -1 : 1) * invSy;
 
-        // Situar el contenedor ENCIMA del token en el espacio del mundo
-        const gap = Math.max(6, 8 / cameraZoom);
-        const worldDy = worldRadius + gap;
-        const rot = entity.rotation;
-        const cosR = Math.cos(rot);
-        const sinR = Math.sin(rot);
-        statusesContainer.x = (-worldDy * sinR) / entity.scaleX;
-        statusesContainer.y = (-worldDy * cosR) / entity.scaleY;
+        const isCentered = this.tokenStatusPosition !== 'above';
+        if (isCentered) {
+          // Centrado directamente sobre el token para máxima legibilidad en máster y TV
+          statusesContainer.x = 0;
+          statusesContainer.y = 0;
+        } else {
+          // Modo "Arriba del token": sobre el borde superior en el espacio del mundo
+          const gap = Math.max(6, 8 / cameraZoom);
+          const worldDy = worldRadius + gap;
+          const rot = entity.rotation;
+          const cosR = Math.cos(rot);
+          const sinR = Math.sin(rot);
+          statusesContainer.x = (-worldDy * sinR) / entity.scaleX;
+          statusesContainer.y = (-worldDy * cosR) / entity.scaleY;
+        }
 
-        // Altura de texto: ~0.11 * gridSize (mínimo 7 px en pantalla)
-        const targetTextHeight = Math.max(7 / cameraZoom, 0.11 * gridSize);
+        // Tamaño grande en el centro del token (~0.24 * gridSize, mín. 13 px en pantalla)
+        // o compacto pero legible arriba del token (~0.16 * gridSize, mín. 10 px)
+        const targetTextHeight = isCentered
+          ? Math.max(13 / cameraZoom, 0.24 * gridSize)
+          : Math.max(10 / cameraZoom, 0.16 * gridSize);
         const fontSize = Math.round(targetTextHeight);
-        const pillH = Math.round(fontSize * 1.35);
-        const pillPadX = Math.round(fontSize * 0.4);
+        const pillPadX = Math.round(fontSize * (isCentered ? 0.45 : 0.4));
+        const pillPadY = Math.round(fontSize * (isCentered ? 0.28 : 0.2));
         const badgeAlpha =
           this.isMaster && !isPlayerPreview && visibleStatuses.every((s) => !s.visibleToPlayers)
             ? 0.55
             : 1.0;
 
-        const compactLabel = visibleStatuses
-          .map((s) => {
-            const abbrev = STATUS_ABBREVIATIONS[s.type] || (s.type.length > 4 ? s.type.slice(0, 4) : s.type);
-            const turnsText = s.turnsRemaining !== null ? s.turnsRemaining : '∞';
-            return `${abbrev} ${turnsText}`;
-          })
-          .join(' · ');
+        const parts = visibleStatuses.map((s) => {
+          const abbrev = STATUS_ABBREVIATIONS[s.type] || (s.type.length > 4 ? s.type.slice(0, 4) : s.type);
+          const turnsText = s.turnsRemaining !== null ? s.turnsRemaining : '∞';
+          return `${abbrev} ${turnsText}`;
+        });
 
-        const strokeW = Math.max(1, Math.round((1 / cameraZoom) * 10) / 10);
-        const statusKey = `${compactLabel}|${fontSize}|${strokeW}|${badgeAlpha}`;
+        // Si hay 3 o más estados en el centro, agrupar de 2 en 2 en líneas para no desbordar la casilla
+        let compactLabel = '';
+        if (isCentered && parts.length > 2) {
+          const lines: string[] = [];
+          for (let i = 0; i < parts.length; i += 2) {
+            lines.push(parts.slice(i, i + 2).join(' · '));
+          }
+          compactLabel = lines.join('\n');
+        } else {
+          compactLabel = parts.join(' · ');
+        }
+
+        const fillColor =
+          visibleStatuses.length === 1
+            ? (STATUS_COLORS[visibleStatuses[0].type] ?? 0xdc2626)
+            : 0xb91c1c;
+        const strokeW = Math.max(isCentered ? 1.5 : 1, Math.round(((isCentered ? 2 : 1.2) / cameraZoom) * 10) / 10);
+        const statusKey = `${this.tokenStatusPosition}|${compactLabel}|${fontSize}|${fillColor}|${strokeW}|${badgeAlpha}`;
 
         let badgeCache = (statusesContainer as any)._badgeCache as
           | { badgeItem: Container; bg: Graphics; text: Text; lastKey: string }
@@ -478,7 +530,8 @@ export class TokensLayer extends Container {
               fontFamily: 'system-ui, -apple-system, sans-serif',
               fontSize,
               fontWeight: 'bold',
-              fill: '#ffffff'
+              fill: '#ffffff',
+              align: 'center'
             })
           });
           badgeItem.addChild(bg);
@@ -497,22 +550,24 @@ export class TokensLayer extends Container {
             badgeCache.text.style.fontSize = fontSize;
           }
 
-          const measuredW = typeof document !== 'undefined' ? badgeCache.text.width : compactLabel.length * (fontSize * 0.6);
-          const measuredH = typeof document !== 'undefined' ? badgeCache.text.height : fontSize * 1.2;
+          const lineCount = compactLabel.split('\n').length;
+          const longestLineLen = Math.max(...compactLabel.split('\n').map((l) => l.length));
+          const measuredW = typeof document !== 'undefined' ? badgeCache.text.width : longestLineLen * (fontSize * 0.6);
+          const measuredH = typeof document !== 'undefined' ? badgeCache.text.height : fontSize * 1.2 * lineCount;
           const pillW = Math.round(measuredW + pillPadX * 2);
-          const cornerRadius = Math.max(3, Math.round(fontSize * 0.3));
+          const pillH = Math.round(measuredH + pillPadY * 2);
+          const cornerRadius = Math.max(4, Math.round(fontSize * 0.35));
 
           badgeCache.bg.clear();
           badgeCache.bg.roundRect(0, 0, pillW, pillH, cornerRadius);
-          badgeCache.bg.fill({ color: 0xdc2626, alpha: 0.9 });
-          badgeCache.bg.stroke({ width: strokeW, color: 0xffffff, alpha: 0.4 });
+          badgeCache.bg.fill({ color: fillColor, alpha: isCentered ? 0.92 : 0.9 });
+          badgeCache.bg.stroke({ width: strokeW, color: 0xffffff, alpha: isCentered ? 0.9 : 0.55 });
 
-          badgeCache.text.x = pillPadX;
+          badgeCache.text.x = Math.round((pillW - measuredW) / 2);
           badgeCache.text.y = Math.round((pillH - measuredH) / 2);
 
-          // Centrado horizontalmente y colocado encima del token
           badgeCache.badgeItem.x = -Math.round(pillW / 2);
-          badgeCache.badgeItem.y = -pillH;
+          badgeCache.badgeItem.y = isCentered ? -Math.round(pillH / 2) : -pillH;
           badgeCache.badgeItem.alpha = badgeAlpha;
         }
       } else {

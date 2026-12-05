@@ -471,6 +471,7 @@ export function normalizeGameState(game: GameState): GameState {
       tokenNameVisibility: (game.tokenNameVisibility === 'all' || game.tokenNameVisibility === 'none')
         ? game.tokenNameVisibility
         : 'master_only',
+      tokenStatusPosition: game.tokenStatusPosition === 'above' ? 'above' : 'center',
       cloudSavedId: game.cloudSavedId ?? null,
       cloudSavedName: game.cloudSavedName ?? null,
       cloudSavedOwner: game.cloudSavedOwner ?? null,

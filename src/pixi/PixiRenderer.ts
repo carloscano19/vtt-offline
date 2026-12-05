@@ -83,6 +83,7 @@ export class PixiRenderer {
   private lastSyncActiveTool = 'select';
   private lastSyncFogDragRectRef: any = null;
   private lastSyncTokenNameVis: any = null;
+  private lastSyncTokenStatusPos: any = null;
   private lastSyncOnlineRoomOpen = false;
   private lastSyncScreenW = 0;
   private lastSyncScreenH = 0;
@@ -358,6 +359,7 @@ export class PixiRenderer {
       (typeof window !== 'undefined' && window.location.search.includes('play='))
     );
     const tokenNameVis = game.tokenNameVisibility || 'master_only';
+    const tokenStatusPos = game.tokenStatusPosition === 'above' ? 'above' : 'center';
 
     // Fast-path de cámara: si únicamente cambió la cámara (pan/zoom o marco de TV) sin cambios en
     // entidades, niebla, luces, herramientas ni selección, evitamos recomputar visión/luces/niebla.
@@ -377,6 +379,7 @@ export class PixiRenderer {
       activeTool === this.lastSyncActiveTool &&
       fogDragRect === this.lastSyncFogDragRectRef &&
       tokenNameVis === this.lastSyncTokenNameVis &&
+      tokenStatusPos === this.lastSyncTokenStatusPos &&
       isRoomOpen === this.lastSyncOnlineRoomOpen &&
       width === this.lastSyncScreenW &&
       height === this.lastSyncScreenH;
@@ -480,7 +483,8 @@ export class PixiRenderer {
       lights,
       game.fog.showFarLightsInLoS ?? false
     );
-    this.tokensLayer.setTokenNameVisibility(game.tokenNameVisibility || 'master_only');
+    this.tokensLayer.setTokenNameVisibility(tokenNameVis);
+    this.tokensLayer.setTokenStatusPosition(tokenStatusPos);
     this.tokensLayer.syncEntities(
       game.entities,
       selectedIds,
@@ -531,6 +535,7 @@ export class PixiRenderer {
     this.lastSyncActiveTool = activeTool;
     this.lastSyncFogDragRectRef = fogDragRect;
     this.lastSyncTokenNameVis = tokenNameVis;
+    this.lastSyncTokenStatusPos = tokenStatusPos;
     this.lastSyncOnlineRoomOpen = isRoomOpen;
     this.lastSyncScreenW = width;
     this.lastSyncScreenH = height;
