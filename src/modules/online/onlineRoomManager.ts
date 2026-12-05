@@ -127,7 +127,10 @@ export function filterStateForRemote(game: GameState): GameState {
     ...game,
     entities: filteredEntities,
     masterCamera: { ...game.playerCamera },
-    spotlight: game.spotlight?.showOnPlayers ? { ...game.spotlight } : null
+    spotlight: game.spotlight?.showOnPlayers ? { ...game.spotlight } : null,
+    deathAnimations: Array.isArray(game.deathAnimations)
+      ? game.deathAnimations.filter((ev) => ev.visibleToPlayers !== false)
+      : []
   };
 }
 

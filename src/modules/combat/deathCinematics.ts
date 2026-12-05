@@ -1,0 +1,350 @@
+import type { Entity, EffectPresetId } from '../../types/entity';
+import type { DeathCinematicType } from '../../types/game';
+
+export interface DeathCinematicMeta {
+  type: DeathCinematicType;
+  label: string;
+  shortLabel: string;
+  description: string;
+  accentHex: string;
+  durationMs: number;
+  decalPreset: EffectPresetId;
+  decalName: string;
+  decalColor: string;
+}
+
+export const DEATH_CINEMATICS: DeathCinematicMeta[] = [
+  {
+    type: 'blood_explosion',
+    label: 'Explosión de sangre',
+    shortLabel: 'Sangre',
+    description: 'Onda carmesí y salpicaduras radiales',
+    accentHex: '#ef4444',
+    durationMs: 1400,
+    decalPreset: 'death_blood_pool',
+    decalName: 'Charco de sangre',
+    decalColor: '#991b1b'
+  },
+  {
+    type: 'bone_explosion',
+    label: 'Explosión de huesos',
+    shortLabel: 'Huesos',
+    description: 'Fragmentos de hueso y calavera girando',
+    accentHex: '#e2e8f0',
+    durationMs: 1450,
+    decalPreset: 'death_bone_pile',
+    decalName: 'Restos de huesos',
+    decalColor: '#e2e8f0'
+  },
+  {
+    type: 'turn_to_dust',
+    label: 'Convertirse en polvo',
+    shortLabel: 'Polvo',
+    description: 'Se desintegra en ceniza y polvo al viento',
+    accentHex: '#a8a29e',
+    durationMs: 1500,
+    decalPreset: 'death_ash_pile',
+    decalName: 'Polvo y cenizas',
+    decalColor: '#a8a29e'
+  },
+  {
+    type: 'incinerate',
+    label: 'Calcinar',
+    shortLabel: 'Fuego',
+    description: 'Fogonazo ardiente, brasas y humo oscuro',
+    accentHex: '#f97316',
+    durationMs: 1450,
+    decalPreset: 'death_scorch_mark',
+    decalName: 'Marca calcinada',
+    decalColor: '#f97316'
+  },
+  {
+    type: 'spectral_fade',
+    label: 'Desvanecimiento espectral',
+    shortLabel: 'Espectral',
+    description: 'Espiral etérea cian y violácea ascendente',
+    accentHex: '#38bdf8',
+    durationMs: 1450,
+    decalPreset: 'death_spectral_residue',
+    decalName: 'Residuo espectral',
+    decalColor: '#38bdf8'
+  }
+];
+
+export const DEATH_CINEMATIC_MAP: Record<DeathCinematicType, DeathCinematicMeta> = DEATH_CINEMATICS.reduce(
+  (acc, item) => {
+    acc[item.type] = item;
+    return acc;
+  },
+  {} as Record<DeathCinematicType, DeathCinematicMeta>
+);
+
+export interface DeathPreferences {
+  removeToken: boolean;
+  leaveDecal: boolean;
+  soundEnabled: boolean;
+}
+
+const PREFS_STORAGE_KEY = 'vtt_death_cinematic_prefs_v1';
+
+const DEFAULT_DEATH_PREFS: DeathPreferences = {
+  removeToken: true,
+  leaveDecal: true,
+  soundEnabled: true
+};
+
+export function loadDeathPreferences(): DeathPreferences {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return { ...DEFAULT_DEATH_PREFS };
+  }
+  try {
+    const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_DEATH_PREFS };
+    const parsed = JSON.parse(raw);
+    return {
+      removeToken: typeof parsed.removeToken === 'boolean' ? parsed.removeToken : DEFAULT_DEATH_PREFS.removeToken,
+      leaveDecal: typeof parsed.leaveDecal === 'boolean' ? parsed.leaveDecal : DEFAULT_DEATH_PREFS.leaveDecal,
+      soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : DEFAULT_DEATH_PREFS.soundEnabled
+    };
+  } catch {
+    return { ...DEFAULT_DEATH_PREFS };
+  }
+}
+
+export function saveDeathPreferences(prefs: Partial<DeathPreferences>): DeathPreferences {
+  const merged = {
+    ...loadDeathPreferences(),
+    ...prefs
+  };
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(merged));
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return merged;
+}
+
+/**
+ * Crea una entidad ligera de rastro en el suelo (zIndex: 5, debajo de los tokens en zIndex: 10).
+ */
+export function createDeathDecalEntity(
+  sourceEntity: Entity,
+  type: DeathCinematicType,
+  gridSize: number = 70,
+  radius?: number
+): Entity {
+  const meta = DEATH_CINEMATIC_MAP[type] || DEATH_CINEMATIC_MAP.blood_explosion;
+  const safeGrid = gridSize > 0 ? gridSize : 70;
+  const effectiveScale = radius && radius > 0 ? Math.max(0.5, Math.min(3.5, (radius * 2) / safeGrid)) : 1;
+
+  return {
+    id: `decal_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+    type: 'effect',
+    name: `${meta.decalName} (${sourceEntity.name || 'Caído'})`,
+    x: sourceEntity.x,
+    y: sourceEntity.y,
+    rotation: 0,
+    scaleX: Number(effectiveScale.toFixed(2)),
+    scaleY: Number(effectiveScale.toFixed(2)),
+    zIndex: 5,
+    visibleToPlayers: sourceEntity.visibleToPlayers !== false,
+    locked: false,
+    opacity: 0.9,
+    snapToGrid: false,
+    effect: {
+      preset: meta.decalPreset,
+      category: 'decals',
+      color: meta.decalColor,
+      intensity: 85,
+      speed: 1,
+      emitsLight: false,
+      baseLightRadius: 0
+    }
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Temporizadores de finalización (exclusivos del máster)
+// ---------------------------------------------------------------------------
+const pendingFinalizers = new Map<string, ReturnType<typeof setTimeout>>();
+
+export function scheduleMasterDeathFinalizer(
+  eventId: string,
+  delayMs: number,
+  callback: () => void
+): void {
+  const existing = pendingFinalizers.get(eventId);
+  if (existing) {
+    clearTimeout(existing);
+  }
+  const timer = setTimeout(() => {
+    pendingFinalizers.delete(eventId);
+    callback();
+  }, Math.max(0, delayMs));
+  pendingFinalizers.set(eventId, timer);
+}
+
+export function cancelPendingDeathFinalizer(eventId: string): void {
+  const timer = pendingFinalizers.get(eventId);
+  if (timer) {
+    clearTimeout(timer);
+    pendingFinalizers.delete(eventId);
+  }
+}
+
+export function cancelAllPendingDeathFinalizers(): void {
+  for (const timer of pendingFinalizers.values()) {
+    clearTimeout(timer);
+  }
+  pendingFinalizers.clear();
+}
+
+// ---------------------------------------------------------------------------
+// Audio procedural ligero (Web Audio API, 100% offline)
+// ---------------------------------------------------------------------------
+let deathAudioCtx: AudioContext | null = null;
+
+function getDeathAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+  if (!AudioContextClass) return null;
+  if (!deathAudioCtx) {
+    deathAudioCtx = new AudioContextClass();
+  }
+  if (deathAudioCtx.state === 'suspended') {
+    deathAudioCtx.resume().catch(() => {});
+  }
+  return deathAudioCtx;
+}
+
+export function playDeathCinematicSound(type: DeathCinematicType, muted = false): void {
+  if (muted) return;
+  try {
+    const ctx = getDeathAudioContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    const makeNoiseBuffer = (duration: number, decayFactor: number) => {
+      const len = Math.max(1, Math.floor(ctx.sampleRate * duration));
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        const env = Math.exp(-i / (len * decayFactor));
+        data[i] = (Math.random() * 2 - 1) * env;
+      }
+      return buf;
+    };
+
+    if (type === 'blood_explosion') {
+      // Golpe grave húmedo + estallido filtrado
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(140, now);
+      osc.frequency.exponentialRampToValueAtTime(38, now + 0.24);
+      const oGain = ctx.createGain();
+      oGain.gain.setValueAtTime(0.28, now);
+      oGain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+      osc.connect(oGain);
+      oGain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.27);
+
+      const noise = ctx.createBufferSource();
+      noise.buffer = makeNoiseBuffer(0.35, 0.28);
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(650, now);
+      filter.frequency.exponentialRampToValueAtTime(220, now + 0.32);
+      filter.Q.setValueAtTime(1.8, now);
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.24, now);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+      noise.connect(filter);
+      filter.connect(nGain);
+      nGain.connect(ctx.destination);
+      noise.start(now);
+    } else if (type === 'bone_explosion') {
+      // Varios chasquidos secos y agudos como huesos rebotando
+      const offsets = [0, 0.05, 0.11, 0.19, 0.29, 0.42];
+      offsets.forEach((off, idx) => {
+        const t = now + off;
+        const osc = ctx.createOscillator();
+        osc.type = 'triangle';
+        const baseFreq = 900 + ((idx * 270) % 700);
+        osc.frequency.setValueAtTime(baseFreq, t);
+        osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.45, t + 0.06);
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.16 * Math.pow(0.84, idx), t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.07);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.08);
+      });
+    } else if (type === 'turn_to_dust') {
+      // Soplo suave de arena/ceniza disipándose
+      const noise = ctx.createBufferSource();
+      noise.buffer = makeNoiseBuffer(0.85, 0.45);
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(1600, now);
+      filter.frequency.exponentialRampToValueAtTime(3600, now + 0.75);
+      filter.Q.setValueAtTime(0.9, now);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.01, now);
+      gain.gain.linearRampToValueAtTime(0.18, now + 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.85);
+      noise.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      noise.start(now);
+    } else if (type === 'incinerate') {
+      // Fogonazo de llamarada
+      const noise = ctx.createBufferSource();
+      noise.buffer = makeNoiseBuffer(0.7, 0.35);
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(2200, now);
+      filter.frequency.exponentialRampToValueAtTime(280, now + 0.65);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.3, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
+      noise.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      noise.start(now);
+
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(190, now);
+      osc.frequency.exponentialRampToValueAtTime(55, now + 0.35);
+      const oGain = ctx.createGain();
+      oGain.gain.setValueAtTime(0.12, now);
+      oGain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+      osc.connect(oGain);
+      oGain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.38);
+    } else if (type === 'spectral_fade') {
+      // Barrido etéreo armónico ascendente/descendente
+      [330, 495, 660].forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now);
+        osc.frequency.exponentialRampToValueAtTime(freq * 1.45, now + 0.75);
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.linearRampToValueAtTime(0.11 / (idx + 1), now + 0.12);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.8);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.82);
+      });
+    }
+  } catch {
+    // Ignorar errores de Web Audio si el navegador bloquea autoplay
+  }
+}

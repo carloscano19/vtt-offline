@@ -15,6 +15,7 @@ import { AmbientLayer } from './layers/AmbientLayer';
 import { WeatherLayer } from './layers/WeatherLayer';
 import { LightsLayer } from './layers/LightsLayer';
 import { EffectsLayer } from './layers/EffectsLayer';
+import { DeathCinematicsLayer } from './layers/DeathCinematicsLayer';
 import { MovementPathLayer } from './layers/MovementPathLayer';
 import { PlayerFrameLayout } from './layers/PlayerFrameLayout';
 import { visionManager } from '../modules/vision/visionManager';
@@ -37,6 +38,7 @@ export class PixiRenderer {
   public fogLayer!: FogLayer;
   public weatherLayer!: WeatherLayer;
   public effectsLayer!: EffectsLayer;
+  public deathCinematicsLayer!: DeathCinematicsLayer;
   public lightsLayer!: LightsLayer;
   public wallsLayer!: WallsLayer;
   public rulerLayer!: RulerLayer;
@@ -85,6 +87,7 @@ export class PixiRenderer {
   private lastSyncFogDragRectRef: any = null;
   private lastSyncTokenNameVis: any = null;
   private lastSyncTokenStatusPos: any = null;
+  private lastSyncDeathAnimationsRef: any = null;
   private lastSyncOnlineRoomOpen = false;
   private lastSyncScreenW = 0;
   private lastSyncScreenH = 0;
@@ -179,6 +182,11 @@ export class PixiRenderer {
       this.tokensLayer.setHighlightLayer(this.highlightLayer);
       this.effectsLayer.setHighlightLayer(this.highlightLayer);
 
+      // 6c. Capa de Cinemáticas de Muerte (por encima de tokens/ambiente, bajo FogLayer)
+      this.deathCinematicsLayer = new DeathCinematicsLayer(this.isMaster);
+      this.deathCinematicsLayer.label = 'DeathCinematicsLayer';
+      this.worldContainer.addChild(this.deathCinematicsLayer);
+
       // 7. Capa de Niebla de Guerra (Fog of War)
       this.fogLayer = new FogLayer(this.isMaster);
       this.fogLayer.label = 'FogLayer';
@@ -259,6 +267,7 @@ export class PixiRenderer {
         }
 
         this.ambientLayer?.tick(deltaSec);
+        this.deathCinematicsLayer?.tick(deltaSec, this.tokensLayer);
 
         if (this.lastEntities && this.lastGridSize) {
           this.doorsLayer?.update(
@@ -390,6 +399,7 @@ export class PixiRenderer {
       fogDragRect === this.lastSyncFogDragRectRef &&
       tokenNameVis === this.lastSyncTokenNameVis &&
       tokenStatusPos === this.lastSyncTokenStatusPos &&
+      game.deathAnimations === this.lastSyncDeathAnimationsRef &&
       isRoomOpen === this.lastSyncOnlineRoomOpen &&
       width === this.lastSyncScreenW &&
       height === this.lastSyncScreenH;
@@ -515,6 +525,7 @@ export class PixiRenderer {
       game.fog.enabled,
       this.fogLayer.getVisibleRegion()
     );
+    this.deathCinematicsLayer?.sync(game.deathAnimations ?? [], isPlayerPreview);
     this.ambientLayer.update(game.ambient, lights, worldBounds, 0.016, visibilities);
     this.weatherLayer.update(game.weather, camera, width, height, 0.016);
     this.movementPathLayer.update(game.entities, game.grid.size, camera.zoom, isRoomOpen);
@@ -546,6 +557,7 @@ export class PixiRenderer {
     this.lastSyncFogDragRectRef = fogDragRect;
     this.lastSyncTokenNameVis = tokenNameVis;
     this.lastSyncTokenStatusPos = tokenStatusPos;
+    this.lastSyncDeathAnimationsRef = game.deathAnimations;
     this.lastSyncOnlineRoomOpen = isRoomOpen;
     this.lastSyncScreenW = width;
     this.lastSyncScreenH = height;

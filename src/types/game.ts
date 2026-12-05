@@ -90,6 +90,25 @@ export interface TokenSpotlightState {
   openedAt: number;
 }
 
+export type DeathCinematicType =
+  | 'blood_explosion'
+  | 'bone_explosion'
+  | 'turn_to_dust'
+  | 'incinerate'
+  | 'spectral_fade';
+
+export interface DeathAnimationEvent {
+  id: string;
+  entityId: string;
+  x: number;
+  y: number;
+  radius: number;
+  type: DeathCinematicType;
+  startedAt: number;
+  durationMs: number;
+  visibleToPlayers?: boolean;
+}
+
 export interface GameState {
   id: string;
   name: string;
@@ -118,6 +137,8 @@ export interface GameState {
   onlineRoomOpen?: boolean;
   /** Estado temporal de vista ampliada de un token/objeto (no se persiste en Dexie, saved_games ni .vttsave). */
   spotlight?: TokenSpotlightState | null;
+  /** Eventos temporales de cinemáticas de muerte (no se persisten en Dexie, saved_games ni .vttsave). */
+  deathAnimations?: DeathAnimationEvent[];
 }
 
 export type AssetType = 'image' | 'gif' | 'video' | 'map' | 'audio';

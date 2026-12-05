@@ -30,7 +30,8 @@ import {
   UserCheck,
   ArrowUpToLine,
   ArrowDownToLine,
-  ZoomIn
+  ZoomIn,
+  Skull
 } from 'lucide-react';
 import { TokenSide, recalculateDoorEndpoints, getDefaultSnapToGrid, ShowAnimationType, DoorType, SlidingMaterial } from '../../../types/entity';
 import { onlineRoomManager, RemoteUser } from '../../../modules/online/onlineRoomManager';
@@ -42,6 +43,7 @@ import { invalidateCachedTexture } from '../../../pixi/utils/textureCache';
 import { shouldTrimAsset, trimTokenImage, calculateEntityPositionShift } from '../../../utils/tokenImageTrimmer';
 import { EyeDropperButton } from '../../common/EyeDropperButton';
 import { crossTrapManager } from '../../../modules/traps/crossTrapManager';
+import { DeathCinematicPopover } from './DeathCinematicPopover';
 
 const EFFECT_PRESET_NAMES: Record<string, string> = {
   torch: 'Antorcha de pared',
@@ -62,7 +64,12 @@ const EFFECT_PRESET_NAMES: Record<string, string> = {
   blade_pendulum: 'Péndulo con cuchilla',
   saw_blade: 'Sierra giratoria',
   spike_trap: 'Trampa de pinchos',
-  cross_revolving_door: 'Puerta giratoria en X'
+  cross_revolving_door: 'Puerta giratoria en X',
+  death_blood_pool: 'Charco de sangre',
+  death_bone_pile: 'Restos de huesos',
+  death_ash_pile: 'Polvo y cenizas',
+  death_scorch_mark: 'Marca calcinada',
+  death_spectral_residue: 'Residuo espectral'
 };
 
 import { useShallow } from 'zustand/react/shallow';
@@ -86,7 +93,12 @@ export const PropertiesTab: React.FC = () => {
   const [showTrimModal, setShowTrimModal] = React.useState(false);
   const [isTrimming, setIsTrimming] = React.useState(false);
   const [trimFeedback, setTrimFeedback] = React.useState<string | null>(null);
+  const [showDeathOptions, setShowDeathOptions] = React.useState(false);
   const [connectedUsers, setConnectedUsers] = React.useState<RemoteUser[]>(onlineRoomManager.getConnectedUsers());
+
+  React.useEffect(() => {
+    setShowDeathOptions(false);
+  }, [selectedEntity?.id]);
 
   React.useEffect(() => {
     return onlineRoomManager.onConnectedUsers((users) => {
@@ -409,7 +421,7 @@ export const PropertiesTab: React.FC = () => {
         </div>
       )}
 
-      {/* Ver en grande (vista ampliada / Spotlight) */}
+      {/* Ver en grande (vista ampliada / Spotlight) y Matar (cinemática de muerte) */}
       {(selectedEntity.type === 'token' || selectedEntity.type === 'object' || selectedEntity.type === 'effect') && Boolean(selectedEntity.assetId) && (
         <button
           type="button"
@@ -420,6 +432,33 @@ export const PropertiesTab: React.FC = () => {
           <ZoomIn className="w-4 h-4 text-sky-400" />
           <span>Ver en grande</span>
         </button>
+      )}
+
+      {selectedEntity.type === 'token' && (
+        <div className="space-y-1.5">
+          <button
+            type="button"
+            onClick={() => setShowDeathOptions((prev) => !prev)}
+            className={`w-full py-2 px-3 rounded text-xs font-semibold flex items-center justify-center gap-2 border transition-colors ${
+              showDeathOptions
+                ? 'bg-rose-700/40 border-rose-400/60 text-rose-100'
+                : 'bg-rose-950/40 hover:bg-rose-900/50 border-rose-500/40 text-rose-200 hover:text-white'
+            }`}
+            title="Elegir cinemática de muerte para este token"
+          >
+            <Skull className="w-4 h-4 text-rose-400" />
+            <span>{showDeathOptions ? 'Ocultar cinemáticas' : 'Matar con cinemática...'}</span>
+          </button>
+          {showDeathOptions && (
+            <DeathCinematicPopover
+              entityId={selectedEntity.id}
+              entityName={selectedEntity.name}
+              radius={Math.max(28, (gridSizeSetting || 70) * 0.55)}
+              onClose={() => setShowDeathOptions(false)}
+              placement="inline"
+            />
+          )}
+        </div>
       )}
 
       {/* Orden de capa (Traer arriba / Enviar abajo) para tokens, objetos y efectos/trampas */}

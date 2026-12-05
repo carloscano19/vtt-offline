@@ -95,6 +95,29 @@ export class TokensLayer extends Container {
   private prevVisibleMap = new Map<string, boolean>();
   private tokenNameVisibility: TokenNameVisibility = 'master_only';
   private tokenStatusPosition: TokenStatusPosition = 'center';
+  private deathFadeMap = new Map<string, number>();
+
+  public applyDeathFade(entityId: string, alphaMult: number) {
+    const clamped = Math.max(0, Math.min(1, alphaMult));
+    this.deathFadeMap.set(entityId, clamped);
+    const container = this.containerMap.get(entityId);
+    if (container && !container.destroyed) {
+      const baseAlpha = (container as any)._baseAlpha ?? container.alpha;
+      container.alpha = baseAlpha * clamped;
+    }
+  }
+
+  public clearDeathFade(entityId: string) {
+    if (!this.deathFadeMap.has(entityId)) return;
+    this.deathFadeMap.delete(entityId);
+    const container = this.containerMap.get(entityId);
+    if (container && !container.destroyed) {
+      const baseAlpha = (container as any)._baseAlpha;
+      if (typeof baseAlpha === 'number') {
+        container.alpha = baseAlpha;
+      }
+    }
+  }
 
   public setTokenNameVisibility(visibility: TokenNameVisibility) {
     this.tokenNameVisibility = visibility;
@@ -355,13 +378,18 @@ export class TokensLayer extends Container {
       const entityOpacity = typeof entity.opacity === 'number' ? entity.opacity : 1.0;
       (entityContainer as any)._entityOpacity = entityOpacity;
 
+      const deathMult = this.deathFadeMap.get(entity.id) ?? 1.0;
       if (this.isMaster && !isPlayerPreview) {
-        entityContainer.alpha = (entity.visibleToPlayers ? 1.0 : 0.45) * entityOpacity;
+        const baseAlpha = (entity.visibleToPlayers ? 1.0 : 0.45) * entityOpacity;
+        (entityContainer as any)._baseAlpha = baseAlpha;
+        entityContainer.alpha = baseAlpha * deathMult;
         entityContainer.visible = true;
       } else {
         const fade = this.fadeMap.get(entity.id);
         const f = fade ? fade.current : 1.0;
-        entityContainer.alpha = entityOpacity * f;
+        const baseAlpha = entityOpacity * f;
+        (entityContainer as any)._baseAlpha = baseAlpha;
+        entityContainer.alpha = baseAlpha * deathMult;
         entityContainer.visible = f > 0.001;
       }
 

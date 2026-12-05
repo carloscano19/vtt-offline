@@ -1,9 +1,10 @@
-import React from 'react';
-import { Eye, EyeOff, Lock, Unlock, Copy, Trash2, Sparkles, FlipHorizontal, FlipVertical, RotateCcw, Play, Pause, Volume2, VolumeX, ArrowUpToLine, ArrowDownToLine, ZoomIn } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Eye, EyeOff, Lock, Unlock, Copy, Trash2, Sparkles, FlipHorizontal, FlipVertical, RotateCcw, Play, Pause, Volume2, VolumeX, ArrowUpToLine, ArrowDownToLine, ZoomIn, Skull } from 'lucide-react';
 import { useGameStore } from '../../../stores/useGameStore';
 import { useUIStore } from '../../../stores/useUIStore';
 import { worldToScreen, localToWorld } from '../../../pixi/utils/coordinates';
 import { crossTrapManager } from '../../../modules/traps/crossTrapManager';
+import { DeathCinematicPopover } from './DeathCinematicPopover';
 
 import type { PixiRenderer } from '../../../pixi/PixiRenderer';
 
@@ -36,6 +37,11 @@ export const FastActionBar: React.FC<FastActionBarProps> = ({
   const openTokenSpotlight = useGameStore((s) => s.openTokenSpotlight);
   const setEditingTokenStatusesId = useUIStore((s) => s.setEditingTokenStatusesId);
   const addToast = useUIStore((s) => s.addToast);
+  const [showDeathMenu, setShowDeathMenu] = useState(false);
+
+  useEffect(() => {
+    setShowDeathMenu(false);
+  }, [selectedEntityId, isDragging]);
 
   if (!entity || entity.type === 'wall') return null;
 
@@ -431,6 +437,34 @@ export const FastActionBar: React.FC<FastActionBarProps> = ({
               </span>
             )}
           </button>
+
+          {/* Botón Matar (Cinemática de muerte a elegir) */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowDeathMenu((prev) => !prev);
+              }}
+              className={`p-1.5 rounded-md transition-colors ${
+                showDeathMenu
+                  ? 'text-rose-200 bg-rose-700/80 border border-rose-400/60'
+                  : 'text-rose-300 hover:text-rose-200 hover:bg-rose-950/60'
+              }`}
+              title="Matar token con cinemática (sangre, huesos, polvo, fuego, espectral)"
+            >
+              <Skull className="w-4 h-4" />
+            </button>
+            {showDeathMenu && (
+              <DeathCinematicPopover
+                entityId={entity.id}
+                entityName={entity.name}
+                radius={Math.max(28, (Math.max(width * Math.abs(sx), height * Math.abs(sy)) || 70) * 0.55)}
+                onClose={() => setShowDeathMenu(false)}
+                placement={topClamped > canvasHeight * 0.55 ? 'above' : 'below'}
+              />
+            )}
+          </div>
 
           {/* Control rápido de movimiento del token: SOLO si tiene controlledBy */}
           {Boolean(entity.controlledBy && entity.controlledBy.trim()) && (

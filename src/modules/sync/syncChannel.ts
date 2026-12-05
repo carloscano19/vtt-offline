@@ -30,7 +30,10 @@ const CHANNEL_NAME = 'vtt_offline_sync_channel';
 export function filterStateForPlayers(state: GameState): GameState {
   return {
     ...state,
-    spotlight: state.spotlight?.showOnPlayers ? { ...state.spotlight } : null
+    spotlight: state.spotlight?.showOnPlayers ? { ...state.spotlight } : null,
+    deathAnimations: Array.isArray(state.deathAnimations)
+      ? state.deathAnimations.filter((ev) => ev.visibleToPlayers !== false)
+      : []
   };
 }
 

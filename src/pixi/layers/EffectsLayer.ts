@@ -53,6 +53,7 @@ class ProceduralEffectNode extends Container {
   private visCacheFog = false;
   private visCacheRegion: ExploredMultiPolygon | undefined = undefined;
   private visCacheInside = true;
+  private staticDecalKey: string | null = null;
 
   constructor(entityId: string) {
     super();
@@ -334,6 +335,26 @@ class ProceduralEffectNode extends Container {
   }
 
   private renderEffect(preset: EffectPresetId, color: number, intensity: number, dt: number, entity: Entity) {
+    // Rastros de muerte en el suelo: son estáticos y se cachean en baseGfx (0 coste por frame)
+    if (
+      preset === 'death_blood_pool' ||
+      preset === 'death_bone_pile' ||
+      preset === 'death_ash_pile' ||
+      preset === 'death_scorch_mark' ||
+      preset === 'death_spectral_residue'
+    ) {
+      const decalKey = `${preset}:${entity.id}:${color}:${Math.round(intensity * 100)}`;
+      if (this.staticDecalKey === decalKey) {
+        return;
+      }
+      this.staticDecalKey = decalKey;
+      this.baseGfx.clear();
+      this.particleGfx.clear();
+      this.renderDeathDecal(preset, entity.id, color, intensity);
+      return;
+    }
+
+    this.staticDecalKey = null;
     this.baseGfx.clear();
     this.particleGfx.clear();
 
@@ -398,6 +419,119 @@ class ProceduralEffectNode extends Container {
       default:
         this.renderFireSmall(color, intensity, dt);
         break;
+    }
+  }
+
+  private renderDeathDecal(preset: EffectPresetId, seedId: string, color: number, intensity: number) {
+    const bg = this.baseGfx;
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < seedId.length; i++) {
+      h ^= seedId.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    let a = h >>> 0;
+    const rand = () => {
+      a |= 0;
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+
+    const alphaBase = Math.max(0.35, Math.min(1, intensity));
+
+    if (preset === 'death_blood_pool') {
+      // Charco principal irregular + gotas satélite
+      bg.ellipse(0, 0, 26, 20);
+      bg.fill({ color: 0x7f1d1d, alpha: 0.72 * alphaBase });
+      for (let i = 0; i < 6; i++) {
+        const ang = (i / 6) * Math.PI * 2 + rand() * 0.5;
+        const dist = 7 + rand() * 13;
+        bg.ellipse(Math.cos(ang) * dist, Math.sin(ang) * dist, 10 + rand() * 9, 8 + rand() * 7);
+        bg.fill({ color, alpha: (0.68 + rand() * 0.2) * alphaBase });
+      }
+      for (let i = 0; i < 12; i++) {
+        const ang = rand() * Math.PI * 2;
+        const dist = 22 + rand() * 18;
+        bg.circle(Math.cos(ang) * dist, Math.sin(ang) * dist, 1.8 + rand() * 3.2);
+        bg.fill({ color: 0x991b1b, alpha: 0.8 * alphaBase });
+      }
+    } else if (preset === 'death_bone_pile') {
+      // Sombra tenue + montoncito de huesos y una calavera pequeña
+      bg.ellipse(0, 2, 24, 18);
+      bg.fill({ color: 0x0f172a, alpha: 0.28 * alphaBase });
+      for (let i = 0; i < 9; i++) {
+        const ang = rand() * Math.PI * 2;
+        const dist = rand() * 14;
+        const cx = Math.cos(ang) * dist;
+        const cy = Math.sin(ang) * dist;
+        const rot = rand() * Math.PI;
+        const len = 7 + rand() * 7;
+        const x1 = cx - Math.cos(rot) * len;
+        const y1 = cy - Math.sin(rot) * len;
+        const x2 = cx + Math.cos(rot) * len;
+        const y2 = cy + Math.sin(rot) * len;
+        bg.moveTo(x1, y1);
+        bg.lineTo(x2, y2);
+        bg.stroke({ color: 0xe2e8f0, width: 2.8, cap: 'round', alpha: 0.9 * alphaBase });
+        bg.circle(x1, y1, 2.2);
+        bg.circle(x2, y2, 2.2);
+        bg.fill({ color: 0xf8fafc, alpha: 0.92 * alphaBase });
+      }
+      // Calavera pequeña reposando en el montoncito
+      bg.circle(4, -3, 6.5);
+      bg.fill({ color: 0xf8fafc, alpha: 0.95 * alphaBase });
+      bg.stroke({ color: 0x334155, width: 1.2, alpha: 0.7 * alphaBase });
+      bg.circle(2, -3.5, 1.5);
+      bg.circle(6, -3.5, 1.5);
+      bg.fill({ color: 0x0f172a, alpha: 0.9 * alphaBase });
+    } else if (preset === 'death_ash_pile') {
+      // Montón suave de ceniza y polvo
+      bg.ellipse(0, 0, 26, 20);
+      bg.fill({ color: 0x57534e, alpha: 0.45 * alphaBase });
+      bg.ellipse(2, -1, 18, 13);
+      bg.fill({ color: 0xa8a29e, alpha: 0.65 * alphaBase });
+      bg.ellipse(-3, 2, 11, 8);
+      bg.fill({ color: 0xd6d3d1, alpha: 0.55 * alphaBase });
+      for (let i = 0; i < 16; i++) {
+        const ang = rand() * Math.PI * 2;
+        const dist = 10 + rand() * 22;
+        bg.circle(Math.cos(ang) * dist, Math.sin(ang) * dist, 1.2 + rand() * 2.4);
+        bg.fill({ color: 0xd6d3d1, alpha: 0.5 * alphaBase });
+      }
+    } else if (preset === 'death_scorch_mark') {
+      // Cráter/mancha carbonizada con algunas brasas tenues
+      bg.ellipse(0, 0, 29, 24);
+      bg.fill({ color: 0x0f172a, alpha: 0.68 * alphaBase });
+      bg.ellipse(0, 0, 20, 16);
+      bg.fill({ color: 0x1e293b, alpha: 0.72 * alphaBase });
+      for (let i = 0; i < 8; i++) {
+        const ang = (i / 8) * Math.PI * 2 + rand() * 0.4;
+        const len = 18 + rand() * 14;
+        bg.moveTo(0, 0);
+        bg.lineTo(Math.cos(ang) * len, Math.sin(ang) * len);
+        bg.stroke({ color: 0x090d16, width: 3.5, cap: 'round', alpha: 0.55 * alphaBase });
+      }
+      for (let i = 0; i < 6; i++) {
+        const ang = rand() * Math.PI * 2;
+        const dist = rand() * 14;
+        bg.circle(Math.cos(ang) * dist, Math.sin(ang) * dist, 1.5 + rand() * 1.5);
+        bg.fill({ color: 0xf97316, alpha: 0.75 * alphaBase });
+      }
+    } else if (preset === 'death_spectral_residue') {
+      // Anillo etéreo apagado y motas cian/violeta
+      bg.circle(0, 0, 24);
+      bg.fill({ color: 0x38bdf8, alpha: 0.16 * alphaBase });
+      bg.circle(0, 0, 17);
+      bg.stroke({ color: 0x818cf8, width: 2, alpha: 0.5 * alphaBase });
+      bg.circle(0, 0, 9);
+      bg.fill({ color: 0xa855f7, alpha: 0.25 * alphaBase });
+      for (let i = 0; i < 10; i++) {
+        const ang = rand() * Math.PI * 2;
+        const dist = 6 + rand() * 20;
+        bg.circle(Math.cos(ang) * dist, Math.sin(ang) * dist, 1.5 + rand() * 2);
+        bg.fill({ color: i % 2 === 0 ? 0x38bdf8 : 0xc084fc, alpha: 0.65 * alphaBase });
+      }
     }
   }
 

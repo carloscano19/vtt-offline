@@ -1,0 +1,329 @@
+import 'fake-indexeddb/auto';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+
+const savedGamesTable = new Map<string, any>();
+const gamesTable = new Map<string, any>();
+
+vi.mock('../src/modules/supabase/supabaseClient', () => {
+  return {
+    isSupabaseConfigured: () => true,
+    supabase: {
+      auth: {
+        getSession: () => Promise.resolve({ data: { session: null }, error: null }),
+        onAuthStateChange: () => ({ data: { subscription: { unsubscribe: () => {} } } })
+      },
+      from: (table: string) => {
+        if (table === 'saved_games') {
+          return {
+            select: () => ({
+              eq: (_col: string, val: any) => ({
+                maybeSingle: () => {
+                  const found = savedGamesTable.get(val);
+                  return Promise.resolve({ data: found ? structuredClone(found) : null, error: null });
+                }
+              })
+            }),
+            upsert: (payload: any) => {
+              const existing = savedGamesTable.get(payload.id) || {};
+              savedGamesTable.set(payload.id, structuredClone({ ...existing, ...payload }));
+              return Promise.resolve({ data: payload, error: null });
+            },
+            update: (payload: any) => ({
+              eq: (_col: string, val: any) => {
+                const existing = savedGamesTable.get(val);
+                if (existing) {
+                  savedGamesTable.set(val, structuredClone({ ...existing, ...payload }));
+                }
+                return Promise.resolve({ error: null });
+              }
+            })
+          };
+        }
+        if (table === 'games') {
+          return {
+            select: () => ({
+              eq: (_col: string, val: any) => ({
+                maybeSingle: () => {
+                  const found = gamesTable.get(val);
+                  return Promise.resolve({ data: found ? structuredClone(found) : null, error: null });
+                }
+              })
+            }),
+            upsert: (payload: any) => {
+              gamesTable.set(payload.id, structuredClone(payload));
+              return Promise.resolve({ error: null });
+            }
+          };
+        }
+        return {};
+      }
+    }
+  };
+});
+
+import JSZip from 'jszip';
+import { db } from '../src/db/dexie';
+import { useGameStore } from '../src/stores/useGameStore';
+import { Entity } from '../src/types/entity';
+import { DeathCinematicType } from '../src/types/game';
+import { DEATH_CINEMATICS, cancelAllPendingDeathFinalizers } from '../src/modules/combat/deathCinematics';
+import { DeathCinematicsLayer } from '../src/pixi/layers/DeathCinematicsLayer';
+import { TokensLayer } from '../src/pixi/layers/TokensLayer';
+import { filterStateForPlayers } from '../src/modules/sync/syncChannel';
+import { filterStateForRemote } from '../src/modules/online/onlineRoomManager';
+import { saveAutoSaveToDb, saveGameToDb } from '../src/modules/persistence/saveManager';
+import { saveGameToCloudSaved } from '../src/modules/persistence/cloudSavedGames';
+import { cloudGameSync } from '../src/modules/persistence/cloudGameSync';
+import { exportVttSave, importVttSave } from '../src/modules/persistence/exporter';
+import { authManager } from '../src/modules/auth/authManager';
+
+function makeEnemy(overrides: Partial<Entity> = {}): Entity {
+  return {
+    id: 'enemy_goblin_1',
+    type: 'token',
+    name: 'Goblin Arquero',
+    x: 350,
+    y: 280,
+    rotation: 0,
+    scaleX: 1,
+    scaleY: 1,
+    zIndex: 10,
+    visibleToPlayers: true,
+    locked: false,
+    side: 'enemigo',
+    ...overrides
+  };
+}
+
+describe('Bloque 7 — Cinemáticas de muerte y rastro en el suelo', () => {
+  beforeEach(async () => {
+    vi.useRealTimers();
+    cancelAllPendingDeathFinalizers();
+    savedGamesTable.clear();
+    gamesTable.clear();
+    await db.savedGames.clear();
+    await db.autoSave.clear();
+    useGameStore.getState().resetGame();
+    vi.spyOn(authManager, 'isAuthenticated').mockReturnValue(true);
+    vi.spyOn(authManager, 'getUser').mockReturnValue({ id: 'user_master_1', email: 'gm@test.local' } as any);
+  });
+
+  afterEach(() => {
+    cancelAllPendingDeathFinalizers();
+    vi.useRealTimers();
+  });
+
+  it('1. Ciclo de vida completo de las 5 cinemáticas en DeathCinematicsLayer (creación, desvanecimiento y limpieza sin fugas)', () => {
+    const types: DeathCinematicType[] = [
+      'blood_explosion',
+      'bone_explosion',
+      'turn_to_dust',
+      'incinerate',
+      'spectral_fade'
+    ];
+    expect(DEATH_CINEMATICS.map((c) => c.type)).toEqual(types);
+
+    const layer = new DeathCinematicsLayer(true);
+    const tokensLayer = new TokensLayer(true);
+
+    for (const type of types) {
+      const tokenId = `enemy_${type}`;
+      useGameStore.getState().addEntity(makeEnemy({ id: tokenId, name: `Enemigo ${type}` }));
+      useGameStore.setState({ past: [], future: [] });
+      const beforeUpdatedAt = useGameStore.getState().game.updatedAt;
+
+      const ev = useGameStore.getState().triggerDeathAnimation(tokenId, type, { durationMs: 1200 });
+      expect(ev).not.toBeNull();
+      expect(ev?.type).toBe(type);
+      expect(ev?.x).toBe(350);
+      expect(ev?.y).toBe(280);
+      // Disparar la animación no ensucia el historial ni updatedAt
+      expect(useGameStore.getState().canUndo()).toBe(false);
+      expect(useGameStore.getState().game.updatedAt).toBe(beforeUpdatedAt);
+
+      layer.sync(useGameStore.getState().game.deathAnimations ?? [], false);
+      expect(layer.getActiveCount()).toBe(1);
+      expect(layer.children.length).toBe(1);
+
+      // Avanzar a mitad de la animación y comprobar que sigue activa
+      layer.tick(0.5, tokensLayer);
+      expect(layer.getActiveCount()).toBe(1);
+
+      // Avanzar más allá de durationMs: se limpia automáticamente sin fugas
+      layer.tick(0.1, tokensLayer);
+      for (let i = 0; i < 10; i++) {
+        layer.tick(0.1, tokensLayer);
+      }
+      expect(layer.getActiveCount()).toBe(0);
+      expect(layer.children.length).toBe(0);
+
+      // Expirar evento en store
+      useGameStore.getState().pruneExpiredDeathAnimations(ev!.startedAt + ev!.durationMs + 300);
+    }
+
+    expect(useGameStore.getState().game.deathAnimations).toEqual([]);
+  });
+
+  it('2. Solo el máster elimina el token al finalizar (con rastro en zIndex 5) y un solo Ctrl+Z revierte ambos', () => {
+    vi.useFakeTimers();
+    useGameStore.getState().addEntity(makeEnemy());
+    useGameStore.setState({ past: [], future: [] });
+
+    const ev = useGameStore.getState().killTokenWithCinematic('enemy_goblin_1', 'blood_explosion', {
+      removeToken: true,
+      leaveDecal: true,
+      soundEnabled: false
+    });
+    expect(ev).not.toBeNull();
+    // Mientras dura la animación, el token sigue existiendo y el evento está activo
+    expect(useGameStore.getState().game.entities.some((e) => e.id === 'enemy_goblin_1')).toBe(true);
+    expect(useGameStore.getState().game.deathAnimations?.length).toBe(1);
+
+    // Avanzar el temporizador hasta que termine la cinemática
+    vi.advanceTimersByTime(ev!.durationMs + 20);
+
+    const afterKill = useGameStore.getState().game;
+    expect(afterKill.deathAnimations).toEqual([]);
+    expect(afterKill.entities.some((e) => e.id === 'enemy_goblin_1')).toBe(false);
+
+    // Se creó el rastro en el suelo en zIndex 5 (debajo de tokens en zIndex 10)
+    const decal = afterKill.entities.find((e) => e.type === 'effect' && e.effect?.preset === 'death_blood_pool');
+    expect(decal).toBeDefined();
+    expect(decal?.zIndex).toBe(5);
+    expect(decal?.x).toBe(350);
+    expect(decal?.y).toBe(280);
+
+    // Un solo Deshacer (Ctrl+Z) devuelve el token y quita el rastro del suelo
+    expect(useGameStore.getState().canUndo()).toBe(true);
+    useGameStore.getState().undo();
+    const afterUndo = useGameStore.getState().game;
+    expect(afterUndo.entities.some((e) => e.id === 'enemy_goblin_1')).toBe(true);
+    expect(afterUndo.entities.some((e) => e.effect?.preset === 'death_blood_pool')).toBe(false);
+  });
+
+  it('3. Si removeToken=false, oculta el token a jugadores en lugar de borrarlo (también reversible con Undo)', () => {
+    vi.useFakeTimers();
+    useGameStore.getState().addEntity(makeEnemy({ id: 'boss_1', visibleToPlayers: true }));
+    useGameStore.setState({ past: [], future: [] });
+
+    const ev = useGameStore.getState().killTokenWithCinematic('boss_1', 'spectral_fade', {
+      removeToken: false,
+      leaveDecal: false,
+      soundEnabled: false
+    });
+    vi.advanceTimersByTime(ev!.durationMs + 20);
+
+    const boss = useGameStore.getState().game.entities.find((e) => e.id === 'boss_1');
+    expect(boss).toBeDefined();
+    expect(boss?.visibleToPlayers).toBe(false);
+    expect(useGameStore.getState().game.entities.length).toBe(1);
+
+    useGameStore.getState().undo();
+    const restored = useGameStore.getState().game.entities.find((e) => e.id === 'boss_1');
+    expect(restored?.visibleToPlayers).toBe(true);
+  });
+
+  it('4. La tele y los jugadores remotos solo reproducen la animación: nunca borran tokens y filtran animaciones de tokens ocultos', () => {
+    useGameStore.getState().addEntity(makeEnemy({ id: 'visible_orc', visibleToPlayers: true }));
+    useGameStore.getState().addEntity(makeEnemy({ id: 'hidden_assassin', visibleToPlayers: false }));
+
+    useGameStore.getState().triggerDeathAnimation('visible_orc', 'bone_explosion', { durationMs: 1000 });
+    useGameStore.getState().triggerDeathAnimation('hidden_assassin', 'turn_to_dust', { durationMs: 1000 });
+
+    const masterState = useGameStore.getState().game;
+    const tvState = filterStateForPlayers(masterState);
+    const remoteState = filterStateForRemote(masterState);
+
+    // Solo la animación del enemigo visible llega a TV y remotos
+    expect(tvState.deathAnimations?.length).toBe(1);
+    expect(tvState.deathAnimations?.[0].entityId).toBe('visible_orc');
+    expect(remoteState.deathAnimations?.length).toBe(1);
+    expect(remoteState.deathAnimations?.[0].entityId).toBe('visible_orc');
+
+    // En la TV / jugador remoto (isMaster=false), reproducir la animación hasta el final NO borra ningún token
+    const tvLayer = new DeathCinematicsLayer(false);
+    const entitiesBefore = useGameStore.getState().game.entities.map((e) => e.id);
+    tvLayer.sync(tvState.deathAnimations ?? [], false);
+    expect(tvLayer.getActiveCount()).toBe(1);
+
+    for (let i = 0; i < 15; i++) {
+      tvLayer.tick(0.1);
+    }
+    expect(tvLayer.getActiveCount()).toBe(0);
+    expect(useGameStore.getState().game.entities.map((e) => e.id)).toEqual(entitiesBefore);
+  });
+
+  it('5. deathAnimations es temporal: NO se guarda en Dexie, ni en saved_games, ni en games, ni en .vttsave / .vtt, y closeBoard limpia todo', async () => {
+    useGameStore.getState().addEntity(makeEnemy());
+    const ev = useGameStore.getState().triggerDeathAnimation('enemy_goblin_1', 'incinerate', {
+      durationMs: 1450
+    });
+    expect(ev).not.toBeNull();
+
+    const stateWithAnim = {
+      ...useGameStore.getState().game,
+      cloudSavedId: 'cloud_game_death_1',
+      cloudSavedName: 'Mazmorra',
+      cloudSavedOwner: 'Carlos'
+    };
+    expect(stateWithAnim.deathAnimations?.length).toBe(1);
+
+    // 1. Dexie savedGames y autoSave
+    await saveGameToDb(stateWithAnim);
+    await saveAutoSaveToDb(stateWithAnim);
+    const storedSaved = await db.savedGames.get(stateWithAnim.id);
+    const storedAuto = await db.autoSave.get('current');
+    expect((storedSaved?.data as any)?.deathAnimations).toBeUndefined();
+    expect((storedAuto?.data as any)?.deathAnimations).toBeUndefined();
+
+    // 2. Supabase saved_games y games
+    const res = await saveGameToCloudSaved({
+      id: 'cloud_game_death_1',
+      name: 'Mazmorra',
+      owner: 'Carlos',
+      game: stateWithAnim
+    });
+    expect(res.success).toBe(true);
+    expect(savedGamesTable.get('cloud_game_death_1')?.data?.deathAnimations).toBeUndefined();
+
+    await cloudGameSync.saveGameToCloud(stateWithAnim, { explicit: true });
+    expect(gamesTable.get('default')?.state?.deathAnimations).toBeUndefined();
+    expect(savedGamesTable.get('cloud_game_death_1')?.data?.deathAnimations).toBeUndefined();
+
+    // 3. Archivo .vttsave / .vtt
+    const blob = await exportVttSave(stateWithAnim);
+    const buffer = await blob.arrayBuffer();
+    const zip = await JSZip.loadAsync(buffer);
+    const exportedJson = JSON.parse(await zip.file('game.json')!.async('text'));
+    expect(exportedJson.deathAnimations).toBeUndefined();
+
+    // Aunque un archivo trajera deathAnimations inyectado, importVttSave lo descarta
+    zip.file(
+      'game.json',
+      JSON.stringify({
+        ...exportedJson,
+        deathAnimations: stateWithAnim.deathAnimations
+      })
+    );
+    const tampered = await zip.generateAsync({ type: 'arraybuffer' });
+    const imported = await importVttSave(tampered);
+    expect(imported.deathAnimations).toBeUndefined();
+
+    // 4. closeBoard limpia deathAnimations
+    await cloudGameSync.closeBoard();
+    expect(useGameStore.getState().game.deathAnimations).toEqual([]);
+
+    // 5. resetGame cancela cualquier temporizador pendiente del máster para no afectar al nuevo tablero
+    vi.useFakeTimers();
+    useGameStore.getState().addEntity(makeEnemy({ id: 'old_board_enemy' }));
+    useGameStore.getState().killTokenWithCinematic('old_board_enemy', 'incinerate', {
+      removeToken: true,
+      leaveDecal: true,
+      soundEnabled: false
+    });
+    useGameStore.getState().resetGame();
+    vi.advanceTimersByTime(3000);
+    expect(useGameStore.getState().game.entities).toEqual([]);
+    expect(useGameStore.getState().game.deathAnimations).toEqual([]);
+  });
+});

@@ -312,11 +312,16 @@ export type EffectPresetId =
   | 'saw_blade'
   | 'spike_trap'
   | 'cross_revolving_door'
+  | 'death_blood_pool'
+  | 'death_bone_pile'
+  | 'death_ash_pile'
+  | 'death_scorch_mark'
+  | 'death_spectral_residue'
   | 'custom';
 
 export interface EffectConfig {
   preset: EffectPresetId;
-  category?: 'lights' | 'fire' | 'smoke' | 'arcane' | 'traps';
+  category?: 'lights' | 'fire' | 'smoke' | 'arcane' | 'traps' | 'decals';
   color: string;           // Hex principal (ej: '#ff7700')
   secondaryColor?: string; // Hex secundario opcional
   intensity: number;       // 0 a 100 (%)

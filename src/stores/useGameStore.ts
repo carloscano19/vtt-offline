@@ -12,9 +12,18 @@ import {
   AmbientConfig,
   WeatherConfig,
   TokenNameVisibility,
-  TokenStatusPosition
+  TokenStatusPosition,
+  DeathCinematicType,
+  DeathAnimationEvent
 } from '../types/game';
 import { Entity, recalculateDoorEndpoints, TokenStatus } from '../types/entity';
+import {
+  DEATH_CINEMATIC_MAP,
+  createDeathDecalEntity,
+  scheduleMasterDeathFinalizer,
+  cancelAllPendingDeathFinalizers,
+  playDeathCinematicSound
+} from '../modules/combat/deathCinematics';
 import { revealRect, hideRect } from '../modules/vision/fogMemory';
 import { normalizeEntity, normalizeGameState } from '../modules/persistence/normalizer';
 import { fitMapInViewport } from '../modules/camera/cameraUtils';
@@ -127,7 +136,8 @@ function createDefaultGame(): GameState {
     cloudSavedOwner: null,
     remotePlayersFrozen: false,
     onlineRoomOpen: false,
-    spotlight: null
+    spotlight: null,
+    deathAnimations: []
   };
 }
 
@@ -232,6 +242,24 @@ interface GameStoreState {
   setSpotlightShowOnPlayers: (show: boolean) => void;
   closeSpotlight: () => void;
 
+  // Cinemáticas de muerte (efímeras; solo el máster finaliza/borra el token)
+  triggerDeathAnimation: (
+    entityId: string,
+    type: DeathCinematicType,
+    options?: { radius?: number; durationMs?: number }
+  ) => DeathAnimationEvent | null;
+  finalizeTokenDeath: (
+    eventId: string,
+    entityId: string,
+    options: { type: DeathCinematicType; removeToken: boolean; leaveDecal: boolean; radius?: number }
+  ) => void;
+  killTokenWithCinematic: (
+    entityId: string,
+    type: DeathCinematicType,
+    options?: { removeToken?: boolean; leaveDecal?: boolean; radius?: number; soundEnabled?: boolean }
+  ) => DeathAnimationEvent | null;
+  pruneExpiredDeathAnimations: (now?: number) => void;
+
   // Historial (Deshacer/Rehacer)
   undo: () => void;
   redo: () => void;
@@ -245,7 +273,11 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   future: [],
 
   setGame: (game) => {
+    const prevId = get().game.id;
     const normalized = normalizeGameState(game);
+    if (normalized.id !== prevId) {
+      cancelAllPendingDeathFinalizers();
+    }
     set({
       game: normalized,
       past: [],
@@ -254,6 +286,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   },
 
   resetGame: () => {
+    cancelAllPendingDeathFinalizers();
     set({
       game: createDefaultGame(),
       past: [],
@@ -1243,6 +1276,166 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         game: {
           ...state.game,
           spotlight: null
+        }
+      };
+    });
+  },
+
+  triggerDeathAnimation: (entityId, type, options) => {
+    const state = get();
+    const entity = state.game.entities.find((e) => e.id === entityId);
+    if (!entity || (entity.type !== 'token' && entity.type !== 'object')) {
+      return null;
+    }
+
+    const meta = DEATH_CINEMATIC_MAP[type] || DEATH_CINEMATIC_MAP.blood_explosion;
+    const gridSize = state.game.grid.size > 0 ? state.game.grid.size : 70;
+    const radius =
+      typeof options?.radius === 'number' && Number.isFinite(options.radius) && options.radius > 0
+        ? options.radius
+        : gridSize * 0.55;
+    const durationMs =
+      typeof options?.durationMs === 'number' && options.durationMs > 0
+        ? options.durationMs
+        : meta.durationMs;
+
+    const now = Date.now();
+    const event: DeathAnimationEvent = {
+      id: `death_${now}_${Math.random().toString(36).substring(2, 7)}`,
+      entityId: entity.id,
+      x: entity.x,
+      y: entity.y,
+      radius,
+      type,
+      startedAt: now,
+      durationMs,
+      visibleToPlayers: entity.visibleToPlayers !== false
+    };
+
+    const existing = (state.game.deathAnimations || []).filter(
+      (ev) => now < ev.startedAt + ev.durationMs + 2000
+    );
+    const updatedGame: GameState = {
+      ...state.game,
+      deathAnimations: [...existing, event]
+    };
+
+    set({ game: updatedGame });
+    syncChannel.sendState(updatedGame, true);
+    return event;
+  },
+
+  finalizeTokenDeath: (eventId, entityId, options) => {
+    let syncedGame: GameState | null = null;
+    set((state) => {
+      const remainingAnims = (state.game.deathAnimations || []).filter((ev) => ev.id !== eventId);
+      const targetEntity = state.game.entities.find((e) => e.id === entityId);
+
+      if (!targetEntity) {
+        if (remainingAnims.length === (state.game.deathAnimations || []).length) {
+          return state;
+        }
+        return {
+          game: {
+            ...state.game,
+            deathAnimations: remainingAnims
+          }
+        };
+      }
+
+      const past = [...state.past, createHistorySnapshot(state.game)];
+      let nextEntities: Entity[];
+
+      if (options.removeToken) {
+        nextEntities = state.game.entities.filter((e) => e.id !== entityId);
+      } else {
+        nextEntities = state.game.entities.map((e) =>
+          e.id === entityId ? { ...e, visibleToPlayers: false } : e
+        );
+      }
+
+      if (options.leaveDecal) {
+        const decal = createDeathDecalEntity(
+          targetEntity,
+          options.type,
+          state.game.grid.size || 70,
+          options.radius
+        );
+        nextEntities = [...nextEntities, decal];
+      }
+
+      const updatedGame: GameState = {
+        ...state.game,
+        entities: nextEntities,
+        deathAnimations: remainingAnims,
+        spotlight:
+          options.removeToken && state.game.spotlight?.entityId === entityId
+            ? null
+            : state.game.spotlight,
+        updatedAt: Date.now()
+      };
+
+      if (options.removeToken) {
+        try {
+          const ui = useUIStore.getState();
+          if (ui.selectedEntityIds.includes(entityId)) {
+            ui.setSelectedEntityIds(ui.selectedEntityIds.filter((id) => id !== entityId));
+          }
+          if (ui.editingTokenStatusesId === entityId) {
+            ui.setEditingTokenStatusesId(null);
+          }
+        } catch {
+          // Ignorar si se ejecuta fuera de entorno React/Zustand
+        }
+      }
+
+      syncedGame = updatedGame;
+      return {
+        game: updatedGame,
+        past,
+        future: []
+      };
+    });
+
+    if (syncedGame) {
+      syncChannel.sendState(syncedGame, true);
+    }
+  },
+
+  killTokenWithCinematic: (entityId, type, options) => {
+    const removeToken = options?.removeToken ?? true;
+    const leaveDecal = options?.leaveDecal ?? true;
+    const soundEnabled = options?.soundEnabled ?? true;
+
+    const event = get().triggerDeathAnimation(entityId, type, {
+      radius: options?.radius
+    });
+    if (!event) return null;
+
+    playDeathCinematicSound(type, !soundEnabled);
+
+    scheduleMasterDeathFinalizer(event.id, event.durationMs, () => {
+      get().finalizeTokenDeath(event.id, entityId, {
+        type,
+        removeToken,
+        leaveDecal,
+        radius: event.radius
+      });
+    });
+
+    return event;
+  },
+
+  pruneExpiredDeathAnimations: (now = Date.now()) => {
+    set((state) => {
+      const current = state.game.deathAnimations || [];
+      if (current.length === 0) return state;
+      const active = current.filter((ev) => now < ev.startedAt + ev.durationMs + 250);
+      if (active.length === current.length) return state;
+      return {
+        game: {
+          ...state.game,
+          deathAnimations: active
         }
       };
     });

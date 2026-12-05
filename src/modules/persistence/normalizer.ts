@@ -1,16 +1,44 @@
 import { Entity, getDefaultSnapToGrid } from '../../types/entity';
-import { GameState, TokenSpotlightState } from '../../types/game';
+import { GameState, TokenSpotlightState, DeathAnimationEvent, DeathCinematicType } from '../../types/game';
 import { safeClip } from '../vision/safeClip';
 import { parseColor, colorToHex } from '../../utils/color';
 import { fitMapInViewport, isPlayerCameraOutOfBounds } from '../camera/cameraUtils';
+
+const VALID_DEATH_TYPES = new Set<DeathCinematicType>([
+  'blood_explosion',
+  'bone_explosion',
+  'turn_to_dust',
+  'incinerate',
+  'spectral_fade'
+]);
 
 /**
  * Elimina los campos temporales/efímeros del estado antes de guardarlo en Dexie,
  * Supabase (saved_games / games) o archivos .vttsave / .vtt.
  */
 export function stripEphemeralGameState(state: GameState): GameState {
-  const { spotlight: _spotlight, ...persisted } = state;
+  const { spotlight: _spotlight, deathAnimations: _deathAnimations, ...persisted } = state;
   return persisted;
+}
+
+function normalizeDeathAnimations(raw: DeathAnimationEvent[] | undefined): DeathAnimationEvent[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (ev): ev is DeathAnimationEvent =>
+      Boolean(ev) &&
+      typeof ev.id === 'string' &&
+      typeof ev.entityId === 'string' &&
+      typeof ev.x === 'number' &&
+      Number.isFinite(ev.x) &&
+      typeof ev.y === 'number' &&
+      Number.isFinite(ev.y) &&
+      typeof ev.radius === 'number' &&
+      Number.isFinite(ev.radius) &&
+      VALID_DEATH_TYPES.has(ev.type) &&
+      typeof ev.startedAt === 'number' &&
+      typeof ev.durationMs === 'number' &&
+      ev.durationMs > 0
+  );
 }
 
 function normalizeSpotlight(raw: TokenSpotlightState | null | undefined): TokenSpotlightState | null {
@@ -500,6 +528,7 @@ export function normalizeGameState(game: GameState): GameState {
       cloudSavedOwner: game.cloudSavedOwner ?? null,
       remotePlayersFrozen: Boolean(game.remotePlayersFrozen ?? false),
       onlineRoomOpen: Boolean(game.onlineRoomOpen ?? false),
-      spotlight: normalizeSpotlight(game.spotlight)
+      spotlight: normalizeSpotlight(game.spotlight),
+      deathAnimations: normalizeDeathAnimations(game.deathAnimations)
     };
 }
