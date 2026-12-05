@@ -55,3 +55,28 @@ export function cleanTokenName(rawName: string): string {
 
   return name || 'Token';
 }
+
+/**
+ * Devuelve el nombre visible para una tarjeta de token:
+ * 1. `entityName` si no está vacío.
+ * 2. Si está vacío, `cleanTokenName(assetName)` si hay nombre de asset.
+ * 3. En último caso, "Token sin nombre".
+ */
+export function resolveTokenDisplayName(
+  entityName?: string | null,
+  assetName?: string | null
+): string {
+  if (typeof entityName === 'string' && entityName.trim().length > 0) {
+    return entityName.trim();
+  }
+  if (typeof assetName === 'string' && assetName.trim().length > 0) {
+    const cleaned = cleanTokenName(assetName);
+    if (cleaned && cleaned.trim().length > 0 && cleaned !== 'Token') {
+      return cleaned;
+    }
+    if (cleaned === 'Token' && /\btoken\b/i.test(assetName)) {
+      return 'Token';
+    }
+  }
+  return 'Token sin nombre';
+}

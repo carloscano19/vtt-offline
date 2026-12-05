@@ -385,6 +385,14 @@ export class PixiRenderer {
     return true;
   }
 
+  /**
+   * Resalta un token en el tablero cuando el máster pasa el ratón por su tarjeta del panel DTP.
+   */
+  public setHoveredEntityId(entityId: string | null): void {
+    if (!this.isInitialized || this.isDestroyed || !this.tokensLayer) return;
+    this.tokensLayer.setHoveredEntityId(this.isMaster ? entityId : null);
+  }
+
   public sync(
     game: GameState,
     ruler: RulerState,

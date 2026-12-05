@@ -570,17 +570,134 @@ export function parseMovementSquares(movementText?: string): number | null {
 }
 
 /**
- * Sugiere la tabla de ataque por defecto más adecuada a partir de las acciones del monstruo.
+ * Normaliza texto para coincidencias de acciones sin acentos ni mayúsculas.
  */
-export function inferDefaultAttackType(actions: string[] = []): DtpAttackTableKey {
-  const joined = actions.join(' ').toLowerCase();
-  if (/sortilegio|hechizo|bolas? de fuego|rayos?|conjuro|magia/.test(joined)) return 'wsd';
-  if (/garras|dientes|mordisco|mordida|zarpazo/.test(joined)) return 'wat5';
-  if (/proyectil|arco|flecha|ballesta|disparo/.test(joined)) return 'wat4';
-  if (/2 manos|dos manos|mandoble|gran hacha/.test(joined)) return 'wat3';
-  if (/contundente|porra|garrote|aporrear|martillo|maza/.test(joined)) return 'wat2';
-  if (/agarrar|presa|desequilibrar|atrapa/.test(joined)) return 'wat6';
-  if (/tajo|filo|espada|cuchillo|hacha|daga/.test(joined)) return 'wat1';
+function normalizeActionText(text: string): string {
+  return text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+export type ActionBonusStat = 'BO' | 'BL' | 'BM';
+
+export interface ParsedMonsterActionAttack {
+  stat: ActionBonusStat;
+  bonus: number;
+  tableKey: DtpAttackTableKey | null;
+}
+
+/**
+ * Deduce la tabla de ataque a partir del texto de una acción concreta del bestiario.
+ * Devuelve `null` si no se puede deducir con claridad (en cuyo caso se mantiene la tabla actual).
+ */
+export function inferActionTableFromText(
+  actionText: string,
+  stat?: ActionBonusStat
+): DtpAttackTableKey | null {
+  const norm = normalizeActionText(actionText);
+
+  if (
+    stat === 'BM' ||
+    /\b(sortilegio|hechizo|conjuro|bolas? de fuego|rayos?|relampago|descarga magica)\b/.test(norm)
+  ) {
+    return 'wsd';
+  }
+
+  // Tipos de daño explícitos (prioridad alta)
+  if (/\b(tajo|corte|cortante|filo)\b/.test(norm)) return 'wat1';
+  if (/\b(contundente|contundentes|aplastamiento|impacto contundente)\b/.test(norm)) return 'wat2';
+  if (/\b(presa|desequilibrio|agarrar|inmoviliz\w*|telarana|red|enredar|atrapa\w*|estrangul\w*)\b/.test(norm)) {
+    return 'wat6';
+  }
+  if (/\b(2 manos|dos manos|mandoble|gran hacha|alabarda)\b/.test(norm)) return 'wat3';
+  if (/\b(lanzamiento|arrojar|arrojadiz\w*|jabalina|lanzar piedra|lanzar roca)\b/.test(norm)) return 'wat8';
+  if (/\b(proyectil|proyectiles|arco|flecha|ballesta|virote|disparo|perforacion)\b/.test(norm)) {
+    return 'wat4';
+  }
+  if (/\b(garras?|dientes?|mandibulas?|mordisco|mordida|zarpazo|colmillos?|aguijon|picotazo)\b/.test(norm)) {
+    return 'wat5';
+  }
+  if (/\b(porra|garrote|aporrear|martillo|maza|baston|clava)\b/.test(norm)) return 'wat2';
+  if (/\b(espada|cuchillo|hacha|daga|cimitarra|sable|lanza)\b/.test(norm)) return 'wat1';
+  if (/\b(puno|punetazo|patada|manos y pies|desarmado|sin armas)\b/.test(norm)) return 'wat7';
+
+  return null;
+}
+
+/**
+ * Extrae el stat (BO/BL/BM), valor numérico de bonus y tabla sugerida de una acción del bestiario.
+ * Ejemplo: "Garras y Mandíbulas (BO +70, Corte)" -> { stat: 'BO', bonus: 70, tableKey: 'wat1' }.
+ * Devuelve `null` si la acción no contiene un bonus BO/BL/BM explícito.
+ */
+export function parseMonsterActionAttack(actionText: string): ParsedMonsterActionAttack | null {
+  if (!actionText || typeof actionText !== 'string') return null;
+
+  const statFirst = actionText.match(/\b(BO|BL|BM)\s*[:=]?\s*([+-]?\s*\d+)/i);
+  const numFirst = !statFirst ? actionText.match(/([+-]?\s*\d+)\s*(BO|BL|BM)\b/i) : null;
+
+  let statRaw: string | null = null;
+  let numRaw: string | null = null;
+
+  if (statFirst) {
+    statRaw = statFirst[1];
+    numRaw = statFirst[2];
+  } else if (numFirst) {
+    numRaw = numFirst[1];
+    statRaw = numFirst[2];
+  }
+
+  if (!statRaw || !numRaw) return null;
+
+  const stat = statRaw.toUpperCase() as ActionBonusStat;
+  const bonus = parseInt(numRaw.replace(/\s+/g, ''), 10);
+  if (!Number.isFinite(bonus)) return null;
+
+  return {
+    stat,
+    bonus,
+    tableKey: inferActionTableFromText(actionText, stat)
+  };
+}
+
+/**
+ * Sugiere la tabla de ataque por defecto más adecuada a partir de las acciones y stats del monstruo.
+ * Solo elige Sortilegios (`wsd`) si la criatura es claramente lanzadora (BM > 0 con acciones de conjuro,
+ * o sin BO físico con BL > 0 lanzando bolas de fuego/sortilegios como la Estatua de Ojos de Fuego).
+ * En caso contrario, prioriza un ataque físico.
+ */
+export function inferDefaultAttackType(
+  actions: string[] = [],
+  bmOrStats?: number | null | { BO?: number | null; BL?: number | null; BM?: number | null }
+): DtpAttackTableKey {
+  const joined = normalizeActionText(actions.join(' '));
+  const hasSpellActions = /\b(sortilegio|hechizo|bolas? de fuego|rayos?|conjuro|lanzar magia|ataque magico)\b/.test(
+    joined
+  );
+
+  let canCastMagic = false;
+  if (bmOrStats === undefined) {
+    canCastMagic = hasSpellActions;
+  } else if (typeof bmOrStats === 'object' && bmOrStats !== null) {
+    const bm = bmOrStats.BM ?? 0;
+    const bo = bmOrStats.BO ?? 0;
+    const bl = bmOrStats.BL ?? 0;
+    canCastMagic = hasSpellActions && (bm > 0 || (bo <= 0 && bl > 0));
+  } else {
+    canCastMagic = hasSpellActions && (bmOrStats ?? 0) > 0;
+  }
+
+  if (canCastMagic) return 'wsd';
+  if (/\b(garras?|dientes?|mandibulas?|mordisco|mordida|zarpazo|colmillos?)\b/.test(joined)) return 'wat5';
+  if (/\b(proyectil|proyectiles|arco|flecha|ballesta|disparo)\b/.test(joined)) return 'wat4';
+  if (/\b(2 manos|dos manos|mandoble|gran hacha)\b/.test(joined)) return 'wat3';
+  if (/\b(contundente|contundentes|porra|garrote|aporrear|martillo|maza|aplastamiento)\b/.test(joined)) {
+    return 'wat2';
+  }
+  if (/\b(agarrar|presa|desequilibr\w*|atrapa\w*|telarana|red)\b/.test(joined)) return 'wat6';
+  if (/\b(lanzamiento|arrojar|jabalina)\b/.test(joined)) return 'wat8';
+  if (/\b(puno|punetazo|patada|manos y pies)\b/.test(joined)) return 'wat7';
+  if (/\b(tajo|corte|filo|espada|cuchillo|hacha|daga)\b/.test(joined)) return 'wat1';
   return 'wat1';
 }
 
@@ -627,15 +744,18 @@ export function interpolateMonsterStats(
 
   const iniMin = L.INI !== undefined ? L.INI : 0;
   const iniMax = H.INI !== undefined ? H.INI : 0;
+  const bo = lerpNumberOrNull(L.BO, H.BO, factor);
+  const bl = lerpNumberOrNull(L.BL, H.BL, factor);
+  const bm = lerpNumberOrNull(L.BM, H.BM, factor);
 
   return {
     monsterId: monster.id,
     name: monster.name,
     levelRatio: factor,
-    BO: lerpNumberOrNull(L.BO, H.BO, factor),
+    BO: bo,
     BD: lerpNumberOrNull(L.BD, H.BD, factor),
-    BL: lerpNumberOrNull(L.BL, H.BL, factor),
-    BM: lerpNumberOrNull(L.BM, H.BM, factor),
+    BL: bl,
+    BM: bm,
     BDM: lerpNumberOrNull(L.BDM, H.BDM, factor),
     MM: lerpNumberOrNull(L.MM, H.MM, factor),
     BE: bestiaryLerp(L.BE, H.BE, factor),
@@ -649,7 +769,7 @@ export function interpolateMonsterStats(
     costPlayer,
     costPlayerEffect,
     movementSquares: parseMovementSquares(monster.movement),
-    suggestedAttackType: inferDefaultAttackType(monster.actions),
+    suggestedAttackType: inferDefaultAttackType(monster.actions, { BO: bo, BL: bl, BM: bm }),
     actions: Array.isArray(monster.actions) ? [...monster.actions] : [],
     specials: Array.isArray(monster.specials) ? [...monster.specials] : []
   };

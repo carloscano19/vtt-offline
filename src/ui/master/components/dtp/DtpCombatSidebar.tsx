@@ -22,12 +22,24 @@ import { useUIStore } from '../../../../stores/useUIStore';
 import { getAsset } from '../../../../db/dexie';
 import { ARMOR_NAMES } from '../../../../modules/dtp/dtpTables';
 import { BestiaryLoadResult, loadBestiary } from '../../../../modules/dtp/bestiaryService';
+import { resolveTokenDisplayName } from '../../../../utils/tokenName';
 import { DtpTokenSheetEditor } from './DtpTokenSheetEditor';
 import { DtpCalculatorPanel } from './DtpCalculatorPanel';
 import { DeathCinematicPopover } from '../DeathCinematicPopover';
 import type { Entity } from '../../../../types/entity';
 
-const TokenMiniAvatar: React.FC<{ entity: Entity }> = ({ entity }) => {
+function isPureToken(entity: Entity): boolean {
+  return (
+    entity.type === 'token' &&
+    !entity.effect &&
+    !entity.door &&
+    !entity.light &&
+    !entity.points &&
+    !entity.mapData
+  );
+}
+
+const TokenMiniAvatar: React.FC<{ entity: Entity; displayName: string }> = ({ entity, displayName }) => {
   const [url, setUrl] = useState<string | null>(null);
 
   useEffect(() => {
@@ -67,7 +79,7 @@ const TokenMiniAvatar: React.FC<{ entity: Entity }> = ({ entity }) => {
     return (
       <img
         src={url}
-        alt={entity.name}
+        alt={displayName}
         className={`w-9 h-9 rounded-full object-cover border-2 ${borderClass} shrink-0 bg-slate-950`}
         draggable={false}
       />
@@ -78,7 +90,7 @@ const TokenMiniAvatar: React.FC<{ entity: Entity }> = ({ entity }) => {
     <div
       className={`w-9 h-9 rounded-full border-2 ${borderClass} bg-slate-800 flex items-center justify-center text-sm font-bold text-slate-200 shrink-0`}
     >
-      {(entity.name || '?').slice(0, 1).toUpperCase()}
+      {(displayName || '?').slice(0, 1).toUpperCase()}
     </div>
   );
 };
@@ -90,6 +102,7 @@ export const DtpCombatSidebar: React.FC = () => {
   const adjustTokenPp = useGameStore((s) => s.adjustTokenPp);
   const patchTokenDtp = useGameStore((s) => s.patchTokenDtp);
   const updateEntity = useGameStore((s) => s.updateEntity);
+  const setMasterCamera = useGameStore((s) => s.setMasterCamera);
 
   const dtpPanelOpen = useUIStore((s) => s.dtpPanelOpen);
   const setDtpPanelOpen = useUIStore((s) => s.setDtpPanelOpen);
@@ -105,14 +118,92 @@ export const DtpCombatSidebar: React.FC = () => {
   const setDtpDefenderId = useUIStore((s) => s.setDtpDefenderId);
   const selectEntity = useUIStore((s) => s.selectEntity);
   const selectedEntityIds = useUIStore((s) => s.selectedEntityIds);
+  const setHoveredDtpEntityId = useUIStore((s) => s.setHoveredDtpEntityId);
 
   const [pjsOpen, setPjsOpen] = useState(true);
   const [enemiesOpen, setEnemiesOpen] = useState(true);
-  const [othersOpen, setOthersOpen] = useState(true);
+  const [othersOpen, setOthersOpen] = useState(false);
   const [editingSheetId, setEditingSheetId] = useState<string | null>(null);
   const [openActionsId, setOpenActionsId] = useState<string | null>(null);
   const [killPopoverId, setKillPopoverId] = useState<string | null>(null);
   const [isResizing, setIsResizing] = useState(false);
+  const [assetNamesById, setAssetNamesById] = useState<Record<string, string>>({});
+  const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  // Limpiar hover al desmontar o plegar el panel
+  useEffect(() => {
+    if (!dtpPanelOpen) {
+      setHoveredDtpEntityId(null);
+    }
+    return () => setHoveredDtpEntityId(null);
+  }, [dtpPanelOpen, setHoveredDtpEntityId]);
+
+  // Resolver nombres de asset para tokens cuyo nombre esté vacío
+  useEffect(() => {
+    const missingAssetIds = Array.from(
+      new Set(
+        entities
+          .filter((e) => isPureToken(e) && (!e.name || e.name.trim() === '') && e.assetId)
+          .map((e) => e.assetId as string)
+          .filter((id) => assetNamesById[id] === undefined)
+      )
+    );
+    if (missingAssetIds.length === 0) return;
+
+    let cancelled = false;
+    Promise.all(
+      missingAssetIds.map(async (id) => {
+        try {
+          const asset = await getAsset(id);
+          return [id, asset?.name || ''] as const;
+        } catch {
+          return [id, ''] as const;
+        }
+      })
+    ).then((pairs) => {
+      if (cancelled) return;
+      setAssetNamesById((prev) => {
+        const next = { ...prev };
+        for (const [id, name] of pairs) {
+          next[id] = name;
+        }
+        return next;
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [entities, assetNamesById]);
+
+  // Al seleccionar un token en el mapa, acercar suavemente su tarjeta si está visible en el panel
+  useEffect(() => {
+    if (!dtpPanelOpen || selectedEntityIds.length !== 1) return;
+    const node = cardRefs.current[selectedEntityIds[0]];
+    if (node && typeof node.scrollIntoView === 'function') {
+      node.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [dtpPanelOpen, selectedEntityIds]);
+
+  const getDisplayName = useCallback(
+    (ent: Entity) =>
+      resolveTokenDisplayName(ent.name, ent.assetId ? assetNamesById[ent.assetId] : undefined),
+    [assetNamesById]
+  );
+
+  const handleCardSelectAndCenter = useCallback(
+    (ent: Entity, e?: React.MouseEvent) => {
+      if (e) {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('button, input, select, textarea, form, a')) {
+          return;
+        }
+      }
+      selectEntity(ent.id);
+      setMasterCamera({ x: ent.x, y: ent.y });
+    },
+    [selectEntity, setMasterCamera]
+  );
 
   // Estado del bestiario visible siempre en la parte superior del panel
   const [bestiaryState, setBestiaryState] = useState<BestiaryLoadResult | null>(null);
@@ -163,15 +254,15 @@ export const DtpCombatSidebar: React.FC = () => {
   };
 
   const pjs = useMemo(
-    () => entities.filter((e) => e.type === 'token' && e.side === 'jugador'),
+    () => entities.filter((e) => isPureToken(e) && e.side === 'jugador'),
     [entities]
   );
   const enemies = useMemo(
-    () => entities.filter((e) => e.type === 'token' && e.side === 'enemigo'),
+    () => entities.filter((e) => isPureToken(e) && e.side === 'enemigo'),
     [entities]
   );
   const others = useMemo(
-    () => entities.filter((e) => e.type === 'token' && e.side !== 'jugador' && e.side !== 'enemigo'),
+    () => entities.filter((e) => isPureToken(e) && e.side !== 'jugador' && e.side !== 'enemigo'),
     [entities]
   );
 
@@ -379,41 +470,47 @@ export const DtpCombatSidebar: React.FC = () => {
                   const isSelected = selectedEntityIds.includes(pj.id);
                   const isAttacker = dtpAttackerId === pj.id;
                   const isDefender = dtpDefenderId === pj.id;
+                  const displayName = getDisplayName(pj);
 
                   return (
                     <div
                       key={pj.id}
-                      className={`rounded-xl p-3 border transition-colors ${
+                      ref={(el) => {
+                        cardRefs.current[pj.id] = el;
+                      }}
+                      data-entity-card-id={pj.id}
+                      data-selected={isSelected ? 'true' : 'false'}
+                      onMouseEnter={() => setHoveredDtpEntityId(pj.id)}
+                      onMouseLeave={() => setHoveredDtpEntityId(null)}
+                      onClick={(e) => handleCardSelectAndCenter(pj, e)}
+                      className={`rounded-xl p-3 border transition-all cursor-pointer ${
                         isSelected
-                          ? 'bg-slate-800/90 border-sky-500/70'
-                          : 'bg-slate-950/65 border-slate-800 hover:border-slate-700'
+                          ? 'bg-sky-950/60 border-sky-400 ring-2 ring-sky-400/40 shadow-lg shadow-sky-950/50'
+                          : 'bg-slate-950/65 border-slate-800 hover:border-amber-400/50 hover:bg-slate-900/90'
                       }`}
                     >
-                      {/* Fila cabecera PJ */}
-                      <div className="flex items-center justify-between gap-2 mb-2.5">
-                        <button
-                          type="button"
-                          onClick={() => selectEntity(pj.id)}
-                          className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
-                          title="Seleccionar token en el tablero"
-                        >
-                          <TokenMiniAvatar entity={pj} />
-                          <div className="min-w-0">
-                            <div className="text-[16px] font-bold text-white group-hover:text-sky-300 truncate leading-tight">
-                              {pj.name}
-                            </div>
-                            {dtp ? (
-                              <div className="text-xs text-slate-400 font-mono truncate mt-0.5">
-                                BD {dtp.BD} · {ARMOR_NAMES[dtp.armor || 'cuero']}
-                                {dtp.BO !== 0 ? ` · BO ${dtp.BO}` : ''}
-                              </div>
-                            ) : (
-                              <div className="text-xs text-amber-400 font-medium mt-0.5">
-                                Sin ficha
-                              </div>
-                            )}
+                      {/* Primera línea: Avatar + Nombre en grande */}
+                      <div className="flex items-center gap-2.5 min-w-0 mb-2">
+                        <TokenMiniAvatar entity={pj} displayName={displayName} />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[16px] font-bold text-white truncate leading-tight">
+                            {displayName}
                           </div>
-                        </button>
+                        </div>
+                      </div>
+
+                      {/* Segunda línea: Resumen stats + botones de acción */}
+                      <div className="flex items-center justify-between gap-2 mb-2.5">
+                        {dtp ? (
+                          <div className="text-xs text-slate-300 font-mono truncate">
+                            BD {dtp.BD} · {ARMOR_NAMES[dtp.armor || 'cuero']}
+                            {dtp.BO !== 0 ? ` · BO ${dtp.BO}` : ''}
+                          </div>
+                        ) : (
+                          <div className="text-xs text-amber-400 font-medium">
+                            Sin ficha
+                          </div>
+                        )}
 
                         <div className="flex items-center gap-1 shrink-0">
                           <button
@@ -655,46 +752,53 @@ export const DtpCombatSidebar: React.FC = () => {
                         (dtp.specials && dtp.specials.length > 0) ||
                         dtp.resistanceLabel)
                   );
+                  const displayName = getDisplayName(enemy);
 
                   return (
                     <div
                       key={enemy.id}
-                      className={`rounded-xl p-3 border transition-colors ${
-                        isZeroPv
+                      ref={(el) => {
+                        cardRefs.current[enemy.id] = el;
+                      }}
+                      data-entity-card-id={enemy.id}
+                      data-selected={isSelected ? 'true' : 'false'}
+                      onMouseEnter={() => setHoveredDtpEntityId(enemy.id)}
+                      onMouseLeave={() => setHoveredDtpEntityId(null)}
+                      onClick={(e) => handleCardSelectAndCenter(enemy, e)}
+                      className={`rounded-xl p-3 border transition-all cursor-pointer ${
+                        isSelected
+                          ? 'bg-sky-950/60 border-sky-400 ring-2 ring-sky-400/40 shadow-lg shadow-sky-950/50'
+                          : isZeroPv
                           ? 'bg-rose-950/40 border-rose-500/80'
-                          : isSelected
-                          ? 'bg-slate-800/90 border-sky-500/70'
-                          : 'bg-slate-950/65 border-slate-800 hover:border-slate-700'
+                          : 'bg-slate-950/65 border-slate-800 hover:border-amber-400/50 hover:bg-slate-900/90'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2 mb-2.5">
-                        <button
-                          type="button"
-                          onClick={() => selectEntity(enemy.id)}
-                          className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
-                          title="Seleccionar enemigo en el tablero"
-                        >
-                          <TokenMiniAvatar entity={enemy} />
-                          <div className="min-w-0">
-                            <div className="text-[16px] font-bold text-white group-hover:text-rose-300 truncate leading-tight flex items-center gap-1.5">
-                              <span className="truncate">{enemy.name}</span>
-                              {!enemy.visibleToPlayers && (
-                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-700/50 shrink-0">
-                                  Oculto
-                                </span>
-                              )}
-                            </div>
-                            {dtp ? (
-                              <div className="text-xs text-slate-400 font-mono truncate mt-0.5">
-                                BO {dtp.BO} · BD {dtp.BD} · {ARMOR_NAMES[dtp.armor || 'cuero']}
-                              </div>
-                            ) : (
-                              <div className="text-xs text-amber-400 font-medium mt-0.5">
-                                Sin ficha
-                              </div>
-                            )}
+                      {/* Primera línea: Avatar + Nombre en grande */}
+                      <div className="flex items-center gap-2.5 min-w-0 mb-2">
+                        <TokenMiniAvatar entity={enemy} displayName={displayName} />
+                        <div className="min-w-0 flex-1 flex items-center gap-1.5">
+                          <div className="text-[16px] font-bold text-white truncate leading-tight">
+                            {displayName}
                           </div>
-                        </button>
+                          {!enemy.visibleToPlayers && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-700/50 shrink-0">
+                              Oculto
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Segunda línea: Resumen stats + iconos de acción */}
+                      <div className="flex items-center justify-between gap-2 mb-2.5">
+                        {dtp ? (
+                          <div className="text-xs text-slate-300 font-mono truncate">
+                            BO {dtp.BO} · BD {dtp.BD} · {ARMOR_NAMES[dtp.armor || 'cuero']}
+                          </div>
+                        ) : (
+                          <div className="text-xs text-amber-400 font-medium">
+                            Sin ficha
+                          </div>
+                        )}
 
                         <div className="flex items-center gap-1 shrink-0">
                           <button
@@ -937,31 +1041,36 @@ export const DtpCombatSidebar: React.FC = () => {
               <div className="space-y-2">
                 {others.map((tok) => {
                   const isSelected = selectedEntityIds.includes(tok.id);
+                  const displayName = getDisplayName(tok);
                   return (
                     <div
                       key={tok.id}
-                      className={`rounded-xl p-3 border transition-colors space-y-2.5 ${
+                      ref={(el) => {
+                        cardRefs.current[tok.id] = el;
+                      }}
+                      data-entity-card-id={tok.id}
+                      data-selected={isSelected ? 'true' : 'false'}
+                      onMouseEnter={() => setHoveredDtpEntityId(tok.id)}
+                      onMouseLeave={() => setHoveredDtpEntityId(null)}
+                      onClick={(e) => handleCardSelectAndCenter(tok, e)}
+                      className={`rounded-xl p-3 border transition-all cursor-pointer space-y-2.5 ${
                         isSelected
-                          ? 'bg-slate-800/90 border-sky-500/70'
-                          : 'bg-slate-950/65 border-slate-800 hover:border-slate-700'
+                          ? 'bg-sky-950/60 border-sky-400 ring-2 ring-sky-400/40 shadow-lg shadow-sky-950/50'
+                          : 'bg-slate-950/65 border-slate-800 hover:border-amber-400/50 hover:bg-slate-900/90'
                       }`}
                     >
-                      <button
-                        type="button"
-                        onClick={() => selectEntity(tok.id)}
-                        className="w-full flex items-center gap-2.5 min-w-0 text-left cursor-pointer group"
-                        title="Seleccionar token en el tablero"
-                      >
-                        <TokenMiniAvatar entity={tok} />
+                      {/* Primera línea: Avatar + Nombre en grande */}
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <TokenMiniAvatar entity={tok} displayName={displayName} />
                         <div className="min-w-0 flex-1">
-                          <div className="text-[16px] font-bold text-white group-hover:text-sky-300 truncate leading-tight">
-                            {tok.name}
+                          <div className="text-[16px] font-bold text-white truncate leading-tight">
+                            {displayName}
                           </div>
-                          <div className="text-xs text-slate-400">
+                          <div className="text-xs text-slate-400 mt-0.5">
                             {tok.dtp ? 'Sin bando asignado' : 'Sin bando · Sin ficha'}
                           </div>
                         </div>
-                      </button>
+                      </div>
 
                       {/* Botón grande "Vincular al bestiario" para neutrales sin ficha */}
                       {!tok.dtp && (

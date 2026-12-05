@@ -86,6 +86,7 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
   const dtpTargetingAttackerId = useUIStore((s) => s.dtpTargetingAttackerId);
   const selectDtpCombatPair = useUIStore((s) => s.selectDtpCombatPair);
   const cancelDtpAttackTargeting = useUIStore((s) => s.cancelDtpAttackTargeting);
+  const hoveredDtpEntityId = useUIStore((s) => s.hoveredDtpEntityId);
 
   // Estado para la herramienta de Paredes invisibles, Niebla y Selección por caja
   const [draftWallPoints, setDraftWallPoints] = useState<Point2D[]>([]);
@@ -308,6 +309,13 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
       );
     }
   }, [game, ruler, selectedEntityIds, showDebugVttOverlay, draftWallPoints, isPlayerPreviewMode, showPlayerFrame, activeTool, fogDragRect, canvasDimensions.width, canvasDimensions.height]);
+
+  // 2.b. Resaltar en el tablero el token sobre cuya tarjeta del panel DTP pasa el ratón (solo máster)
+  useEffect(() => {
+    if (rendererRef.current) {
+      rendererRef.current.setHoveredEntityId(isMaster ? hoveredDtpEntityId : null);
+    }
+  }, [isMaster, hoveredDtpEntityId]);
 
   const revealFogRect = useGameStore((s) => s.revealFogRect);
   const hideFogRect = useGameStore((s) => s.hideFogRect);

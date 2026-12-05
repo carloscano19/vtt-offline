@@ -12,12 +12,19 @@ import {
 import { Entity } from '../src/types/entity';
 import { INITIAL_BESTIARY, DtpMonster } from '../src/modules/dtp/dtpTables';
 import { findBestiaryMatchForTokenName } from '../src/modules/dtp/bestiaryService';
-import { resolveAttack, resolveCritical, resolveFumble } from '../src/modules/dtp/dtpCalculator';
+import {
+  inferDefaultAttackType,
+  interpolateMonsterStats,
+  parseMonsterActionAttack,
+  resolveAttack,
+  resolveCritical,
+  resolveFumble
+} from '../src/modules/dtp/dtpCalculator';
 import { createTokenDtpFromMonster } from '../src/modules/dtp/tokenDtpHelpers';
 import { PixiRenderer } from '../src/pixi/PixiRenderer';
 import { screenToWorld, worldToScreen } from '../src/pixi/utils/coordinates';
 import { findEntityAtPosition } from '../src/pixi/utils/hitTesting';
-import { cleanTokenName } from '../src/utils/tokenName';
+import { cleanTokenName, resolveTokenDisplayName } from '../src/utils/tokenName';
 
 function makeToken(overrides: Partial<Entity> = {}): Entity {
   return {
@@ -584,5 +591,129 @@ describe('Bloque 8.3 — Panel lateral DTP, flujo de ataque y aislamiento Máste
     expect(playersSrc).not.toContain('DtpBestiaryLinkerModal');
     expect(remoteSrc).not.toContain('DtpCalculatorModal');
     expect(remoteSrc).not.toContain('DtpBestiaryLinkerModal');
+  });
+
+  it('11. Nombres de tarjeta: nombre del token, fallback a asset limpio con cleanTokenName y "Token sin nombre"', () => {
+    expect(resolveTokenDisplayName('Boromir', 'guerrero-removebg-preview.png')).toBe('Boromir');
+    expect(resolveTokenDisplayName('', 'arana_grande-removebg-preview.png')).toBe('arana grande');
+    expect(resolveTokenDisplayName('   ', 'Goblin-Arquero.webp')).toBe('Goblin Arquero');
+    expect(resolveTokenDisplayName('', '')).toBe('Token sin nombre');
+    expect(resolveTokenDisplayName(undefined, null)).toBe('Token sin nombre');
+  });
+
+  it('12. Tabla de ataque por defecto: nunca Sortilegios si BM = 0 (ej. Araña Grande), solo lanzadoras con BM > 0 y conjuros', () => {
+    const aranaGrande: DtpMonster = {
+      id: 'arana_grande',
+      name: 'Araña Grande',
+      min: {
+        BO: 50,
+        BD: 30,
+        BL: 45,
+        BM: 0,
+        BDM: 20,
+        MM: 30,
+        BE: null,
+        BI: null,
+        pvMin: 2,
+        pvMax: 3,
+        INI: 10
+      },
+      max: {
+        BO: 80,
+        BD: 55,
+        BL: 70,
+        BM: 0,
+        BDM: 35,
+        MM: 45,
+        BE: null,
+        BI: null,
+        pvMin: 4,
+        pvMax: 5,
+        INI: 20
+      },
+      actions: [
+        'Garras y Mandíbulas (BO +70, daño de veneno y resistencia a la magia)',
+        'Red de Telaraña (BL +65, atrapa al objetivo)'
+      ]
+    };
+
+    const stats = interpolateMonsterStats(aranaGrande, 0.5);
+    expect(stats.BM).toBe(0);
+    expect(stats.suggestedAttackType).not.toBe('wsd');
+    expect(stats.suggestedAttackType).toBe('wat5');
+
+    // Con BM = 0 incluso si el texto mencionara "hechizo", no elige Sortilegios
+    expect(inferDefaultAttackType(['Inmune a hechizo, muerde con garras'], 0)).toBe('wat5');
+    // Solo si BM > 0 Y tiene acciones de conjuro elige Sortilegios
+    expect(inferDefaultAttackType(['Lanza bolas de fuego y sortilegios'], 55)).toBe('wsd');
+    // Si BM > 0 pero solo ataca con espada, sigue siendo físico
+    expect(inferDefaultAttackType(['Espada larga (BO +60, Corte)'], 40)).toBe('wat1');
+  });
+
+  it('13. Acciones clicables: parseMonsterActionAttack extrae stat (BO/BL/BM), bonus numérico y tabla de daño', () => {
+    expect(parseMonsterActionAttack('Garras y Mandíbulas (BO +70, daño de Corte)')).toEqual({
+      stat: 'BO',
+      bonus: 70,
+      tableKey: 'wat1'
+    });
+    expect(parseMonsterActionAttack('Garras y Mandíbulas (BO +70)')).toEqual({
+      stat: 'BO',
+      bonus: 70,
+      tableKey: 'wat5'
+    });
+    expect(parseMonsterActionAttack('Red de Telaraña (BL +65, inmoviliza)')).toEqual({
+      stat: 'BL',
+      bonus: 65,
+      tableKey: 'wat6'
+    });
+    expect(parseMonsterActionAttack('Porra pesada (BO +55, golpe contundente)')).toEqual({
+      stat: 'BO',
+      bonus: 55,
+      tableKey: 'wat2'
+    });
+    expect(parseMonsterActionAttack('Rayo arcano (BM +60)')).toEqual({
+      stat: 'BM',
+      bonus: 60,
+      tableKey: 'wsd'
+    });
+    // Si no se puede deducir la tabla, devuelve tableKey: null para dejar la tabla actual
+    expect(parseMonsterActionAttack('Embestida misteriosa (BO +45)')).toEqual({
+      stat: 'BO',
+      bonus: 45,
+      tableKey: null
+    });
+    // Sin bonus numérico explícito no es botón clicable
+    expect(parseMonsterActionAttack('Puede trepar por techos y paredes sin penalización')).toBeNull();
+  });
+
+  it('14. Relación tarjeta ↔ mapa, Otros plegada por defecto solo con tokens, y aviso de token sin ficha en calculadora', () => {
+    const root = process.cwd();
+    const sidebarSrc = fs.readFileSync(
+      path.join(root, 'src/ui/master/components/dtp/DtpCombatSidebar.tsx'),
+      'utf8'
+    );
+    const calcSrc = fs.readFileSync(
+      path.join(root, 'src/ui/master/components/dtp/DtpCalculatorPanel.tsx'),
+      'utf8'
+    );
+    const tokensLayerSrc = fs.readFileSync(
+      path.join(root, 'src/pixi/layers/TokensLayer.ts'),
+      'utf8'
+    );
+
+    // Otros (sin bando) plegada por defecto y filtrando solo tokens puros
+    expect(sidebarSrc).toContain('useState(false)');
+    expect(sidebarSrc).toContain('function isPureToken(');
+
+    // Hover en tarjeta resalta en mapa y clic centra cámara + selecciona
+    expect(sidebarSrc).toContain('setHoveredDtpEntityId(');
+    expect(sidebarSrc).toContain('setMasterCamera({ x: ent.x, y: ent.y })');
+    expect(tokensLayerSrc).toContain('setHoveredEntityId(');
+
+    // Acciones clicables, cambio de tabla -> BDM/BD y aviso sin ficha con Rellenar ficha y campos rápidos
+    expect(calcSrc).toContain('parseMonsterActionAttack');
+    expect(calcSrc).toContain('handleSelectTable');
+    expect(calcSrc).toContain('no tiene ficha: su BD y armadura cuentan como 0');
+    expect(calcSrc).toContain('Rellenar ficha');
   });
 });

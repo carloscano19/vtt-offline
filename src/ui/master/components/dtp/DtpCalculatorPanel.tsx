@@ -35,8 +35,11 @@ import {
 import {
   DEFAULT_MAGIC_MODS,
   DtpMagicMods,
+  ParsedMonsterActionAttack,
   getMagicModTotal,
+  inferDefaultAttackType,
   interpolateMonsterStats,
+  parseMonsterActionAttack,
   resolveAttack,
   resolveCritical,
   resolveFumble,
@@ -49,7 +52,9 @@ import {
   searchBestiary
 } from '../../../../modules/dtp/bestiaryService';
 import { createTokenDtpFromMonster } from '../../../../modules/dtp/tokenDtpHelpers';
+import { resolveTokenDisplayName } from '../../../../utils/tokenName';
 import { DeathCinematicPopover } from '../DeathCinematicPopover';
+import { DtpTokenSheetEditor } from './DtpTokenSheetEditor';
 import type { Entity } from '../../../../types/entity';
 
 const ARMOR_KEYS: DtpArmorKey[] = ['sa', 'cuero', 'cueroEnd', 'cmalla', 'coraza', 'pdur'];
@@ -91,7 +96,10 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   const addToast = useUIStore((s) => s.addToast);
 
   const tokens = useMemo(
-    () => entities.filter((e) => e.type === 'token'),
+    () =>
+      entities.filter(
+        (e) => e.type === 'token' && !e.effect && !e.door && !e.light && !e.points && !e.mapData
+      ),
     [entities]
   );
 
@@ -134,22 +142,51 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   const [inlineFumbleMod, setInlineFumbleMod] = useState(0);
   const [extraCritPv, setExtraCritPv] = useState('');
   const [showDefenderKillPopover, setShowDefenderKillPopover] = useState(false);
+  const [quickEditEntityId, setQuickEditEntityId] = useState<string | null>(null);
+  const [activeActionIndex, setActiveActionIndex] = useState<number | null>(null);
 
   const firstRollInputRef = useRef<HTMLInputElement | null>(null);
   const directTotalInputRef = useRef<HTMLInputElement | null>(null);
 
   const isPjAttacker = attacker?.side === 'jugador';
+  const attackerDisplayName = attacker ? resolveTokenDisplayName(attacker.name) : '';
+  const defenderDisplayName = defender ? resolveTokenDisplayName(defender.name) : '';
 
-  // Autocompletar atacante (B1 + tabla habitual) cuando cambia el atacante
+  // Determina la tabla de ataque física/mágica segura para un atacante (nunca Sortilegios si tiene BO y BM <= 0)
+  const resolveSafeAttackerTable = (dtp?: Entity['dtp']): DtpAttackTableKey => {
+    if (!dtp) return 'wat1';
+    const raw =
+      dtp.defaultAttackType ||
+      inferDefaultAttackType(dtp.actions, { BO: dtp.BO, BL: dtp.BL, BM: dtp.BM });
+    if (raw === 'wsd' && (dtp.BM ?? 0) <= 0) {
+      if ((dtp.BO ?? 0) <= 0 && (dtp.BL ?? 0) > 0) {
+        return 'wsd';
+      }
+      return inferDefaultAttackType(dtp.actions, 0);
+    }
+    return raw;
+  };
+
+  // Autocompletar atacante (B1 + tabla habitual) cuando cambia el atacante o se rellena su ficha
+  const attackerHasDtp = Boolean(attacker?.dtp);
   useEffect(() => {
     if (!attacker) return;
     const dtp = attacker.dtp;
-    const defaultAtk = dtp?.defaultAttackType || 'wat1';
+    const safeAtk = resolveSafeAttackerTable(dtp);
     const nextStat: BonusStatKey =
-      defaultAtk === 'wsd' ? 'BM' : defaultAtk === 'wat4' ? 'BL' : 'BO';
+      safeAtk === 'wsd'
+        ? (dtp?.BM ?? 0) > 0
+          ? 'BM'
+          : (dtp?.BL ?? 0) > 0
+          ? 'BL'
+          : 'BO'
+        : safeAtk === 'wat4'
+        ? 'BL'
+        : 'BO';
 
     setBonusStat(nextStat);
-    setTableKey(defaultAtk);
+    setTableKey(safeAtk);
+    setActiveActionIndex(null);
     if (dtp) {
       const val = nextStat === 'BM' ? dtp.BM : nextStat === 'BL' ? dtp.BL : dtp.BO;
       setBonus1(String(val));
@@ -169,20 +206,28 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     setInlineCritRoll2('');
     setInlineFumbleRoll('');
     setExtraCritPv('');
-  }, [attacker?.id]);
+  }, [attacker?.id, attackerHasDtp]);
 
-  // Autocompletar defensor (P1 = BD o BDM si es magia, + armadura)
+  // Autocompletar armadura del defensor al cambiar de defensor o al rellenarse su ficha
+  const defenderHasDtp = Boolean(defender?.dtp);
   useEffect(() => {
     if (!defender) return;
     const dtp = defender.dtp;
     if (dtp) {
-      setPenalty1(String(tableKey === 'wsd' ? dtp.BDM : dtp.BD));
       setArmorKey(dtp.armor || 'cuero');
+      setPenalty1(String(tableKey === 'wsd' ? dtp.BDM : dtp.BD));
     } else {
+      setArmorKey('sa');
       setPenalty1('0');
     }
     setShowDefenderKillPopover(false);
-  }, [defender?.id, tableKey]);
+  }, [defender?.id, defenderHasDtp]);
+
+  // Al cambiar la tabla de ataque: si es magia P1 = BDM del defensor, si no P1 = BD
+  useEffect(() => {
+    if (!defender?.dtp) return;
+    setPenalty1(String(tableKey === 'wsd' ? defender.dtp.BDM : defender.dtp.BD));
+  }, [tableKey, defender?.id, defender?.dtp?.BD, defender?.dtp?.BDM]);
 
   // Enfocar automáticamente la 1ª casilla de tirada física al seleccionar objetivo o atacante
   useEffect(() => {
@@ -199,19 +244,54 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     return () => clearTimeout(timer);
   }, [dtpFocusNonce, dtpToolTab, isPjAttacker, pcInputMode]);
 
+  const handleSelectTable = (nextTable: DtpAttackTableKey) => {
+    setTableKey(nextTable);
+    setActiveActionIndex(null);
+    if (defender?.dtp) {
+      setPenalty1(String(nextTable === 'wsd' ? defender.dtp.BDM : defender.dtp.BD));
+    }
+  };
+
   const handleSelectBonusStat = (stat: BonusStatKey) => {
     setBonusStat(stat);
+    setActiveActionIndex(null);
     if (attacker?.dtp) {
       const val = stat === 'BM' ? attacker.dtp.BM : stat === 'BL' ? attacker.dtp.BL : attacker.dtp.BO;
       setBonus1(String(val));
+    } else {
+      setBonus1('0');
     }
+    let nextTable = tableKey;
     if (stat === 'BM') {
-      setTableKey('wsd');
+      nextTable = 'wsd';
     } else if (stat === 'BL') {
-      setTableKey('wat4');
+      nextTable = 'wat4';
     } else if (tableKey === 'wsd' || tableKey === 'wat4') {
-      setTableKey(attacker?.dtp?.defaultAttackType && attacker.dtp.defaultAttackType !== 'wsd' ? attacker.dtp.defaultAttackType : 'wat1');
+      const fallbackPhysical = resolveSafeAttackerTable(attacker?.dtp);
+      nextTable = fallbackPhysical !== 'wsd' && fallbackPhysical !== 'wat4' ? fallbackPhysical : 'wat1';
     }
+    if (nextTable !== tableKey) {
+      setTableKey(nextTable);
+      if (defender?.dtp) {
+        setPenalty1(String(nextTable === 'wsd' ? defender.dtp.BDM : defender.dtp.BD));
+      }
+    }
+  };
+
+  const handleApplyMonsterAction = (parsed: ParsedMonsterActionAttack, actionIdx: number) => {
+    setBonusStat(parsed.stat);
+    setBonus1(String(parsed.bonus));
+    setActiveActionIndex(actionIdx);
+    if (parsed.tableKey !== null) {
+      setTableKey(parsed.tableKey);
+      if (defender?.dtp) {
+        setPenalty1(String(parsed.tableKey === 'wsd' ? defender.dtp.BDM : defender.dtp.BD));
+      }
+    }
+    setTimeout(() => {
+      firstRollInputRef.current?.focus();
+      firstRollInputRef.current?.select();
+    }, 10);
   };
 
   const handleSwapCombatants = () => {
@@ -573,7 +653,7 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
                   {tokens.map((t) => (
                     <option key={t.id} value={t.id}>
                       {t.side === 'jugador' ? '🛡️ ' : t.side === 'enemigo' ? '👹 ' : '• '}
-                      {t.name}
+                      {resolveTokenDisplayName(t.name)}
                     </option>
                   ))}
                 </select>
@@ -604,25 +684,149 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
                   {tokens.map((t) => (
                     <option key={t.id} value={t.id}>
                       {t.side === 'jugador' ? '🛡️ ' : t.side === 'enemigo' ? '👹 ' : '• '}
-                      {t.name}
+                      {resolveTokenDisplayName(t.name)}
                     </option>
                   ))}
                 </select>
               </div>
             </div>
 
-            {/* Acciones especiales del atacante si es monstruo */}
-            {attacker?.dtp?.actions && attacker.dtp.actions.length > 0 && (
-              <div className="bg-amber-950/30 border border-amber-700/40 rounded p-1.5 text-[10px] text-amber-100/90 space-y-0.5">
-                <div className="font-semibold text-amber-300 flex items-center gap-1">
-                  <BookOpen className="w-3 h-3" />
-                  <span>Acciones de {attacker.name}</span>
+            {/* Avisos si el atacante o el objetivo no tienen ficha */}
+            {attacker && !attacker.dtp && (
+              <div className="bg-amber-950/50 border border-amber-500/60 rounded-lg p-2 space-y-1.5 text-[11px] text-amber-100">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-1.5 min-w-0">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>{attackerDisplayName}</strong> no tiene ficha: su BO cuenta como 0
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setQuickEditEntityId((curr) => (curr === attacker.id ? null : attacker.id))
+                    }
+                    className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-bold shrink-0 cursor-pointer"
+                  >
+                    Rellenar ficha
+                  </button>
                 </div>
-                {attacker.dtp.actions.map((act, idx) => (
-                  <p key={idx} className="leading-snug text-slate-200">
-                    • {act}
-                  </p>
-                ))}
+                <div className="flex items-center gap-2 text-[10px]">
+                  <label className="text-amber-200 font-semibold shrink-0">BO rápido:</label>
+                  <input
+                    type="number"
+                    aria-label={`BO rápido de ${attackerDisplayName}`}
+                    value={bonus1}
+                    onChange={(e) => setBonus1(e.target.value)}
+                    className="w-16 bg-slate-900 border border-amber-500/50 rounded px-1.5 py-0.5 text-white font-mono text-center focus:outline-none focus:border-amber-400"
+                  />
+                </div>
+                {quickEditEntityId === attacker.id && (
+                  <DtpTokenSheetEditor
+                    entity={attacker}
+                    onClose={() => setQuickEditEntityId(null)}
+                  />
+                )}
+              </div>
+            )}
+
+            {defender && !defender.dtp && (
+              <div className="bg-amber-950/50 border border-amber-500/60 rounded-lg p-2 space-y-1.5 text-[11px] text-amber-100">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-1.5 min-w-0">
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                    <span>
+                      <strong>{defenderDisplayName}</strong> no tiene ficha: su BD y armadura cuentan como 0
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setQuickEditEntityId((curr) => (curr === defender.id ? null : defender.id))
+                    }
+                    className="px-2 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-bold shrink-0 cursor-pointer"
+                  >
+                    Rellenar ficha
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-[10px]">
+                  <div className="flex items-center gap-1">
+                    <label className="text-amber-200 font-semibold">BD:</label>
+                    <input
+                      type="number"
+                      aria-label={`BD rápido de ${defenderDisplayName}`}
+                      value={penalty1}
+                      onChange={(e) => setPenalty1(e.target.value)}
+                      className="w-14 bg-slate-900 border border-amber-500/50 rounded px-1 py-0.5 text-white font-mono text-center focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1 flex-1 min-w-[130px]">
+                    <label className="text-amber-200 font-semibold">Armadura:</label>
+                    <select
+                      aria-label={`Armadura rápida de ${defenderDisplayName}`}
+                      value={armorKey}
+                      onChange={(e) => setArmorKey(e.target.value as DtpArmorKey)}
+                      className="flex-1 bg-slate-900 border border-amber-500/50 rounded px-1.5 py-0.5 text-white text-[10px] focus:outline-none focus:border-amber-400"
+                    >
+                      {ARMOR_KEYS.map((k) => (
+                        <option key={k} value={k}>
+                          {ARMOR_NAMES[k]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                {quickEditEntityId === defender.id && (
+                  <DtpTokenSheetEditor
+                    entity={defender}
+                    onClose={() => setQuickEditEntityId(null)}
+                  />
+                )}
+              </div>
+            )}
+
+            {/* Acciones especiales del atacante (clicables si contienen bonus BO/BL/BM) */}
+            {attacker?.dtp?.actions && attacker.dtp.actions.length > 0 && (
+              <div className="bg-amber-950/30 border border-amber-700/40 rounded-lg p-2 text-[11px] text-amber-100/90 space-y-1.5">
+                <div className="font-semibold text-amber-300 flex items-center gap-1.5">
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>Acciones de {attackerDisplayName}</span>
+                </div>
+                <div className="space-y-1">
+                  {attacker.dtp.actions.map((act, idx) => {
+                    const parsed = parseMonsterActionAttack(act);
+                    if (!parsed) {
+                      return (
+                        <p key={idx} className="leading-snug text-slate-300 px-1">
+                          • {act}
+                        </p>
+                      );
+                    }
+                    const isActiveAction = activeActionIndex === idx;
+                    const tableLabel = parsed.tableKey
+                      ? TABLE_META[parsed.tableKey].shortName
+                      : null;
+                    return (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => handleApplyMonsterAction(parsed, idx)}
+                        className={`w-full text-left px-2 py-1.5 rounded-md border transition-colors cursor-pointer flex flex-col gap-0.5 ${
+                          isActiveAction
+                            ? 'bg-emerald-900/50 border-emerald-400 text-white'
+                            : 'bg-slate-900/80 hover:bg-amber-900/40 border-amber-700/40 hover:border-amber-400/80 text-slate-100'
+                        }`}
+                        title={`Usar ${parsed.stat} ${parsed.bonus >= 0 ? `+${parsed.bonus}` : parsed.bonus}${tableLabel ? ` · ${tableLabel}` : ''}`}
+                      >
+                        <span className="leading-snug">{act}</span>
+                        <span className="text-[10px] font-mono text-emerald-300 font-semibold">
+                          → {parsed.stat} {parsed.bonus >= 0 ? `+${parsed.bonus}` : parsed.bonus}
+                          {tableLabel ? ` · ${tableLabel}` : ' · (mantiene tabla actual)'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>
@@ -634,7 +838,7 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
               <select
                 aria-label="Tabla de ataque"
                 value={tableKey}
-                onChange={(e) => setTableKey(e.target.value as DtpAttackTableKey)}
+                onChange={(e) => handleSelectTable(e.target.value as DtpAttackTableKey)}
                 className="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-[11px] text-white focus:outline-none focus:border-sky-500"
               >
                 {ATTACK_KEYS.map((k) => (

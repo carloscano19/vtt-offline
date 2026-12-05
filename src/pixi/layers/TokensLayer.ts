@@ -96,6 +96,32 @@ export class TokensLayer extends Container {
   private tokenNameVisibility: TokenNameVisibility = 'master_only';
   private tokenStatusPosition: TokenStatusPosition = 'center';
   private deathFadeMap = new Map<string, number>();
+  private hoveredEntityId: string | null = null;
+  private lastEntityMap = new Map<string, Entity>();
+  private lastSelectedIdSet = new Set<string>();
+  private lastIsPlayerPreview = false;
+
+  public setHoveredEntityId(id: string | null) {
+    const nextId = this.isMaster ? id : null;
+    if (this.hoveredEntityId === nextId) return;
+    const prevId = this.hoveredEntityId;
+    this.hoveredEntityId = nextId;
+
+    // Redibujar únicamente el token que perdió y el que ganó el resaltado (sin recalcular visión/niebla)
+    for (const targetId of [prevId, nextId]) {
+      if (!targetId) continue;
+      const container = this.containerMap.get(targetId);
+      const entity = this.lastEntityMap.get(targetId);
+      if (container && !container.destroyed && entity) {
+        this.updateEntityVisuals(
+          container,
+          entity,
+          this.lastSelectedIdSet.has(targetId),
+          this.lastIsPlayerPreview
+        );
+      }
+    }
+  }
 
   public applyDeathFade(entityId: string, alphaMult: number) {
     const clamped = Math.max(0, Math.min(1, alphaMult));
@@ -198,7 +224,13 @@ export class TokensLayer extends Container {
   ) {
     this.gridSize = gridSize > 0 ? gridSize : 70;
     this.cameraZoom = cameraZoom > 0 ? cameraZoom : 1.0;
+    this.lastSelectedIdSet = new Set(selectedIds);
+    this.lastIsPlayerPreview = isPlayerPreview;
     const tokenEntities = entities.filter((e) => e.type === 'token' || e.type === 'object');
+    this.lastEntityMap.clear();
+    for (const ent of tokenEntities) {
+      this.lastEntityMap.set(ent.id, ent);
+    }
     const currentIds = new Set<string>();
     this.currentEntityIds = currentIds;
 
@@ -481,6 +513,17 @@ export class TokensLayer extends Container {
         ring.circle(0, 0, radius + sideOffset);
         ring.stroke({ width: sideStroke, color: sideColor, alpha: 0.9 });
       }
+    }
+
+    // 2.b. Resaltado en el mapa al pasar el ratón por su tarjeta en el panel DTP (solo máster)
+    if (this.isMaster && !isPlayerPreview && this.hoveredEntityId === entity.id) {
+      const outerStroke = Math.max(4, (10 / cameraZoom) * invSx);
+      const innerStroke = Math.max(2, (4 / cameraZoom) * invSx);
+      const hoverOffset = (6 / cameraZoom) * invSx;
+      ring.circle(0, 0, radius + hoverOffset);
+      ring.stroke({ width: outerStroke, color: 0xfbbf24, alpha: 0.38 });
+      ring.circle(0, 0, radius + hoverOffset);
+      ring.stroke({ width: innerStroke, color: 0xfef08a, alpha: 1.0 });
     }
 
     // 3. Gestión de estados para tokens (borde rojo sutil y badges apilados)

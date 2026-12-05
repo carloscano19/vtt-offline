@@ -95,6 +95,7 @@ interface UIStoreState {
   dtpFocusNonce: number;
   dtpBestiaryLinkerTokenId: string | null;
   dtpBestiaryPrompt: DtpBestiaryPrompt | null;
+  hoveredDtpEntityId: string | null;
 
   // Acciones
   setActiveTool: (tool: ActiveTool) => void;
@@ -144,6 +145,7 @@ interface UIStoreState {
   closeDtpBestiaryLinker: () => void;
   setDtpBestiaryPrompt: (prompt: DtpBestiaryPrompt | null) => void;
   dismissDtpBestiaryPrompt: () => void;
+  setHoveredDtpEntityId: (id: string | null) => void;
 }
 
 export const useUIStore = create<UIStoreState>((set) => ({
@@ -171,6 +173,7 @@ export const useUIStore = create<UIStoreState>((set) => ({
   dtpFocusNonce: 0,
   dtpBestiaryLinkerTokenId: null,
   dtpBestiaryPrompt: null,
+  hoveredDtpEntityId: null,
 
   ruler: {
     active: false,
@@ -373,5 +376,6 @@ export const useUIStore = create<UIStoreState>((set) => ({
   openDtpBestiaryLinker: (tokenId) => set({ dtpBestiaryLinkerTokenId: tokenId }),
   closeDtpBestiaryLinker: () => set({ dtpBestiaryLinkerTokenId: null }),
   setDtpBestiaryPrompt: (prompt) => set({ dtpBestiaryPrompt: prompt }),
-  dismissDtpBestiaryPrompt: () => set({ dtpBestiaryPrompt: null })
+  dismissDtpBestiaryPrompt: () => set({ dtpBestiaryPrompt: null }),
+  setHoveredDtpEntityId: (id) => set({ hoveredDtpEntityId: id })
 }));
