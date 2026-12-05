@@ -1,7 +1,7 @@
 import { Container, Graphics, Renderer, Sprite } from 'pixi.js';
 import { ExploredMultiPolygon } from '../../types/game';
-import { TokenVisibility } from '../../modules/vision/visibilityPolygon';
-import { exploredSignature, simplifyMulti } from '../../modules/vision/fogMemory';
+import { TokenVisibility, getApothemRadius } from '../../modules/vision/visibilityPolygon';
+import { exploredSignature, simplifyMulti, REALTIME_MASK_SIMPLIFY_TOLERANCE } from '../../modules/vision/fogMemory';
 import { safeClip } from '../../modules/vision/safeClip';
 import { computeFogRegions } from '../../modules/vision/fogRegions';
 import { getDimRadialGradientTexture, getTintRadialGradientTexture, getConeTintGradientTexture } from '../utils/gradientTextures';
@@ -144,7 +144,7 @@ export class FogLayer extends Container {
     this.dimMaskGfx.clear();
 
     const maskMulti = revealed && revealed.length > 0
-      ? simplifyMulti(safeClip.difference(regions.visible, revealed))
+      ? simplifyMulti(safeClip.difference(regions.visible, revealed), REALTIME_MASK_SIMPLIFY_TOLERANCE)
       : regions.visible;
 
     if (maskMulti.length > 0) {
@@ -202,7 +202,8 @@ export class FogLayer extends Container {
         }
         sprite.visible = true;
 
-        const ratio = rTotal > 0 ? rBright / rTotal : 1.0;
+        const effectiveR = getApothemRadius(rTotal);
+        const ratio = effectiveR > 0 ? Math.min(1.0, rBright / effectiveR) : 1.0;
         const isCone = src.shape === 'cone';
         const coneAngle = src.coneAngle ?? 60;
         const totalAngleRad = (src.rotation || 0) + ((src.directionOffset || 0) * Math.PI) / 180;
@@ -225,8 +226,8 @@ export class FogLayer extends Container {
 
         sprite.position.set(src.center.x, src.center.y);
         sprite.rotation = isCone ? totalAngleRad : 0;
-        sprite.width = rTotal * 2;
-        sprite.height = rTotal * 2;
+        sprite.width = effectiveR * 2;
+        sprite.height = effectiveR * 2;
         spriteIdx++;
       }
 

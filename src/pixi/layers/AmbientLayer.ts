@@ -1,8 +1,8 @@
 import { Container, Graphics, Sprite } from 'pixi.js';
 import { AmbientConfig, ExploredMultiPolygon } from '../../types/game';
 import { LightVisibility } from '../../modules/lights/lightManager';
-import { TokenVisibility } from '../../modules/vision/visibilityPolygon';
-import { visionToMulti, simplifyMulti } from '../../modules/vision/fogMemory';
+import { TokenVisibility, getApothemRadius } from '../../modules/vision/visibilityPolygon';
+import { visionToMulti, simplifyMulti, REALTIME_MASK_SIMPLIFY_TOLERANCE } from '../../modules/vision/fogMemory';
 import { safeClip } from '../../modules/vision/safeClip';
 import { parseColor, rgbComponents } from '../../utils/color';
 import { getDimRadialGradientTexture, getTintRadialGradientTexture, getConeTintGradientTexture } from '../utils/gradientTextures';
@@ -219,8 +219,11 @@ export class AmbientLayer extends Container {
       let outsideMulti: ExploredMultiPolygon = worldBoxMulti;
 
       if (totalPolys.length > 0) {
-        totalMulti = simplifyMulti(safeClip.union(visionToMulti(totalPolys)));
-        outsideMulti = simplifyMulti(safeClip.difference(worldBoxMulti, totalMulti));
+        totalMulti = simplifyMulti(
+          safeClip.union(visionToMulti(totalPolys, REALTIME_MASK_SIMPLIFY_TOLERANCE)),
+          REALTIME_MASK_SIMPLIFY_TOLERANCE
+        );
+        outsideMulti = simplifyMulti(safeClip.difference(worldBoxMulti, totalMulti), REALTIME_MASK_SIMPLIFY_TOLERANCE);
       }
 
       this.cachedRegions = { outsideMulti, totalMulti };
@@ -267,7 +270,8 @@ export class AmbientLayer extends Container {
             (mask as any)._polygon = light.totalPolygon;
           }
 
-          const ratio = rTotal > 0 ? rBright / rTotal : 1.0;
+          const effectiveR = getApothemRadius(rTotal);
+          const ratio = effectiveR > 0 ? Math.min(1.0, rBright / effectiveR) : 1.0;
           const isCone = light.shape === 'cone';
           const coneAngle = light.coneAngle ?? 60;
           const totalAngleRad = (light.rotation || 0) + ((light.directionOffset || 0) * Math.PI) / 180;
@@ -285,8 +289,8 @@ export class AmbientLayer extends Container {
           }
           sprite.position.set(light.center.x, light.center.y);
           sprite.rotation = isCone ? totalAngleRad : 0;
-          sprite.width = rTotal * 2;
-          sprite.height = rTotal * 2;
+          sprite.width = effectiveR * 2;
+          sprite.height = effectiveR * 2;
           sprite.visible = true;
           group.visible = true;
           darkSpriteIdx++;
@@ -322,7 +326,8 @@ export class AmbientLayer extends Container {
             (mask as any)._polygon = token.totalPolygon;
           }
 
-          const ratio = rTotal > 0 ? rBright / rTotal : 1.0;
+          const effectiveR = getApothemRadius(rTotal);
+          const ratio = effectiveR > 0 ? Math.min(1.0, rBright / effectiveR) : 1.0;
           const isCone = token.shape === 'cone';
           const coneAngle = token.coneAngle ?? 60;
           const totalAngleRad = (token.rotation || 0) + ((token.directionOffset || 0) * Math.PI) / 180;
@@ -340,8 +345,8 @@ export class AmbientLayer extends Container {
           }
           sprite.position.set(token.center.x, token.center.y);
           sprite.rotation = isCone ? totalAngleRad : 0;
-          sprite.width = rTotal * 2;
-          sprite.height = rTotal * 2;
+          sprite.width = effectiveR * 2;
+          sprite.height = effectiveR * 2;
           sprite.visible = true;
           group.visible = true;
           darkSpriteIdx++;
@@ -385,7 +390,8 @@ export class AmbientLayer extends Container {
             (mask as any)._polygon = light.totalPolygon;
 
             sprite.blendMode = 'screen';
-            const ratio = rTotal > 0 ? rBright / rTotal : 1.0;
+            const effectiveR = getApothemRadius(rTotal);
+            const ratio = effectiveR > 0 ? Math.min(1.0, rBright / effectiveR) : 1.0;
             const isCone = light.shape === 'cone';
             const coneAngle = light.coneAngle ?? 60;
             const totalAngleRad = (light.rotation || 0) + ((light.directionOffset || 0) * Math.PI) / 180;
@@ -395,8 +401,8 @@ export class AmbientLayer extends Container {
               : getTintRadialGradientTexture(ratio);
             sprite.position.set(light.center.x, light.center.y);
             sprite.rotation = isCone ? totalAngleRad : 0;
-            sprite.width = rTotal * 2;
-            sprite.height = rTotal * 2;
+            sprite.width = effectiveR * 2;
+            sprite.height = effectiveR * 2;
             sprite.visible = true;
             group.visible = true;
             tintSpriteIdx++;

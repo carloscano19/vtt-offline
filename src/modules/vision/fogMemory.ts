@@ -4,7 +4,8 @@ import { safeClip, sanitizeRing, ringArea } from './safeClip';
 
 type Ring = [number, number][];
 
-const SIMPLIFY_TOLERANCE = 1.5; // px del mundo
+const SIMPLIFY_TOLERANCE = 1.5; // px del mundo (para memoria persistente fog.explored)
+export const REALTIME_MASK_SIMPLIFY_TOLERANCE = 0.05; // px del mundo (solo colineales; preserva arcos curvos en luces y visión)
 const MIN_RING_AREA = 4; // px^2
 
 export { ringArea };
@@ -51,14 +52,17 @@ function simplifyRing(ring: Ring, tol = SIMPLIFY_TOLERANCE): Ring | null {
   return closed;
 }
 
-export function simplifyMulti(multi: ExploredMultiPolygon): ExploredMultiPolygon {
+export function simplifyMulti(
+  multi: ExploredMultiPolygon,
+  tol = SIMPLIFY_TOLERANCE
+): ExploredMultiPolygon {
   const out: ExploredMultiPolygon = [];
   for (const poly of multi) {
-    const outer = simplifyRing(poly[0] as Ring);
+    const outer = simplifyRing(poly[0] as Ring, tol);
     if (!outer) continue; // anillo exterior degenerado: descartar polígono
     const rings: Ring[] = [outer];
     for (let i = 1; i < poly.length; i++) {
-      const hole = simplifyRing(poly[i] as Ring);
+      const hole = simplifyRing(poly[i] as Ring, tol);
       if (hole) rings.push(hole);
     }
     out.push(rings);
@@ -83,11 +87,14 @@ export function toRing(points: Point2D[]): Ring {
 }
 
 /** Convierte polígonos de visión (listas de puntos) en un multipolígono simplificado. */
-export function visionToMulti(polygons: Point2D[][]): ExploredMultiPolygon {
+export function visionToMulti(
+  polygons: Point2D[][],
+  tol = SIMPLIFY_TOLERANCE
+): ExploredMultiPolygon {
   const multi: ExploredMultiPolygon = [];
   for (const poly of polygons) {
     if (poly.length < 3) continue;
-    const s = simplifyRing(toRing(poly));
+    const s = simplifyRing(toRing(poly), tol);
     if (s) multi.push([s]);
   }
   return multi;

@@ -1,6 +1,6 @@
 import { Point2D } from '../../types/entity';
 import { ExploredMultiPolygon } from '../../types/game';
-import { simplifyMulti, visionToMulti, ringArea } from './fogMemory';
+import { simplifyMulti, visionToMulti, ringArea, REALTIME_MASK_SIMPLIFY_TOLERANCE } from './fogMemory';
 import { safeClip, sanitizeMultiPolygon } from './safeClip';
 
 export interface FogRegions {
@@ -74,17 +74,18 @@ export function computeFogRegions(
     }
   }
 
-  const brightRings = visionToMulti(brightPolysList);
-  const totalRings = visionToMulti(totalPolysList);
+  const maskTol = REALTIME_MASK_SIMPLIFY_TOLERANCE;
+  const brightRings = visionToMulti(brightPolysList, maskTol);
+  const totalRings = visionToMulti(totalPolysList, maskTol);
 
   let tokenVisionBright: ExploredMultiPolygon = [];
   if (brightRings.length > 0) {
-    tokenVisionBright = simplifyMulti(safeClip.union(brightRings));
+    tokenVisionBright = simplifyMulti(safeClip.union(brightRings), maskTol);
   }
 
   let tokenVisionTotal: ExploredMultiPolygon = [];
   if (totalRings.length > 0) {
-    tokenVisionTotal = simplifyMulti(safeClip.union(totalRings));
+    tokenVisionTotal = simplifyMulti(safeClip.union(totalRings), maskTol);
   }
 
   // Integración de luces dinámicas con línea de visión ilimitada de tokens (solo si showFarLightsInLoS está activo)
@@ -93,27 +94,27 @@ export function computeFogRegions(
     const lightTotalPolys = lights.map((l) => l.totalPolygon).filter((p) => p && p.length >= 3);
 
     if (lightTotalPolys.length > 0) {
-      const lightsTotalMulti = safeClip.union(visionToMulti(lightTotalPolys));
-      const playerLoSMulti = safeClip.union(visionToMulti(losPolysList));
+      const lightsTotalMulti = safeClip.union(visionToMulti(lightTotalPolys, maskTol));
+      const playerLoSMulti = safeClip.union(visionToMulti(losPolysList, maskTol));
 
       // Zonas iluminadas que están en línea de visión directa de algún token jugador
       const litSeenTotal = safeClip.intersection(lightsTotalMulti, playerLoSMulti);
 
       if (litSeenTotal && litSeenTotal.length > 0) {
         if (tokenVisionTotal.length > 0) {
-          tokenVisionTotal = simplifyMulti(safeClip.union(tokenVisionTotal, litSeenTotal));
+          tokenVisionTotal = simplifyMulti(safeClip.union(tokenVisionTotal, litSeenTotal), maskTol);
         } else {
-          tokenVisionTotal = simplifyMulti(litSeenTotal);
+          tokenVisionTotal = simplifyMulti(litSeenTotal, maskTol);
         }
 
         if (lightBrightPolys.length > 0) {
-          const lightsBrightMulti = safeClip.union(visionToMulti(lightBrightPolys));
+          const lightsBrightMulti = safeClip.union(visionToMulti(lightBrightPolys, maskTol));
           const litSeenBright = safeClip.intersection(lightsBrightMulti, playerLoSMulti);
           if (litSeenBright && litSeenBright.length > 0) {
             if (tokenVisionBright.length > 0) {
-              tokenVisionBright = simplifyMulti(safeClip.union(tokenVisionBright, litSeenBright));
+              tokenVisionBright = simplifyMulti(safeClip.union(tokenVisionBright, litSeenBright), maskTol);
             } else {
-              tokenVisionBright = simplifyMulti(litSeenBright);
+              tokenVisionBright = simplifyMulti(litSeenBright, maskTol);
             }
           }
         }
@@ -124,7 +125,7 @@ export function computeFogRegions(
   // 1. visibleBright para el MAPA = tokenVisionBright U cleanRevealed
   let visibleBright: ExploredMultiPolygon = [];
   if (tokenVisionBright.length > 0 && cleanRevealed.length > 0) {
-    visibleBright = simplifyMulti(safeClip.union(tokenVisionBright, cleanRevealed));
+    visibleBright = simplifyMulti(safeClip.union(tokenVisionBright, cleanRevealed), maskTol);
   } else if (tokenVisionBright.length > 0) {
     visibleBright = tokenVisionBright;
   } else if (cleanRevealed.length > 0) {
@@ -137,14 +138,14 @@ export function computeFogRegions(
     if (visibleBright.length === 0) {
       visibleDim = tokenVisionTotal;
     } else {
-      visibleDim = simplifyMulti(safeClip.difference(tokenVisionTotal, visibleBright));
+      visibleDim = simplifyMulti(safeClip.difference(tokenVisionTotal, visibleBright), maskTol);
     }
   }
 
   // 3. Mapa visible total = union(visibleBright, visibleDim)
   let mapVisibleTotal: ExploredMultiPolygon = [];
   if (visibleBright.length > 0 && visibleDim.length > 0) {
-    mapVisibleTotal = simplifyMulti(safeClip.union(visibleBright, visibleDim));
+    mapVisibleTotal = simplifyMulti(safeClip.union(visibleBright, visibleDim), maskTol);
   } else if (visibleBright.length > 0) {
     mapVisibleTotal = visibleBright;
   } else if (visibleDim.length > 0) {
@@ -157,7 +158,7 @@ export function computeFogRegions(
     if (mapVisibleTotal.length === 0) {
       exploradoNoVisible = cleanExplored;
     } else {
-      exploradoNoVisible = simplifyMulti(safeClip.difference(cleanExplored, mapVisibleTotal));
+      exploradoNoVisible = simplifyMulti(safeClip.difference(cleanExplored, mapVisibleTotal), maskTol);
     }
   }
 
@@ -185,7 +186,7 @@ export function computeFogRegions(
   if (knownTotal.length === 0) {
     noExplorado = boundsPoly;
   } else {
-    noExplorado = simplifyMulti(safeClip.difference(boundsPoly, knownTotal));
+    noExplorado = simplifyMulti(safeClip.difference(boundsPoly, knownTotal), maskTol);
   }
 
   return {
