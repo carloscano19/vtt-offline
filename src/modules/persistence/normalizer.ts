@@ -1,5 +1,6 @@
 import { Entity, getDefaultSnapToGrid } from '../../types/entity';
 import { GameState, TokenSpotlightState, DeathAnimationEvent, DeathCinematicType } from '../../types/game';
+import { normalizeTokenDtp } from '../dtp/tokenDtpHelpers';
 import { safeClip } from '../vision/safeClip';
 import { parseColor, colorToHex } from '../../utils/color';
 import { fitMapInViewport, isPlayerCameraOutOfBounds } from '../camera/cameraUtils';
@@ -120,6 +121,16 @@ export function normalizeEntity(entity: Entity): Entity {
       ...entity,
       statuses
     };
+
+    if (entity.dtp !== undefined) {
+      const normalizedDtp = normalizeTokenDtp(entity.dtp);
+      if (normalizedDtp) {
+        entity = { ...entity, dtp: normalizedDtp };
+      } else {
+        const { dtp: _removed, ...withoutDtp } = entity;
+        entity = withoutDtp;
+      }
+    }
 
     if (!entity.light) {
       entity = {

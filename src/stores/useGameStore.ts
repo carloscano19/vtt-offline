@@ -16,7 +16,13 @@ import {
   DeathCinematicType,
   DeathAnimationEvent
 } from '../types/game';
-import { Entity, recalculateDoorEndpoints, TokenStatus } from '../types/entity';
+import { Entity, recalculateDoorEndpoints, TokenStatus, TokenDtpStats } from '../types/entity';
+import type { DtpMonster } from '../modules/dtp/dtpTables';
+import {
+  createDefaultTokenDtp,
+  createTokenDtpFromMonster,
+  normalizeTokenDtp
+} from '../modules/dtp/tokenDtpHelpers';
 import {
   DEATH_CINEMATIC_MAP,
   createDeathDecalEntity,
@@ -208,6 +214,18 @@ interface GameStoreState {
   removeTokenStatus: (tokenId: string, statusId: string) => void;
   updateTokenStatus: (tokenId: string, statusId: string, updates: Partial<TokenStatus>) => void;
   duplicateEntity: (id: string) => string | undefined;
+
+  // Ficha DTP en tokens (solo máster; filtrada en TV y jugadores remotos)
+  setTokenDtp: (entityId: string, dtp: TokenDtpStats | undefined) => void;
+  patchTokenDtp: (entityId: string, partial: Partial<TokenDtpStats>) => void;
+  adjustTokenPv: (entityId: string, delta: number) => void;
+  adjustTokenPp: (entityId: string, delta: number) => void;
+  linkTokenToBestiaryMonster: (
+    entityId: string,
+    monster: DtpMonster,
+    levelRatio?: number,
+    options?: { syncMovementBudget?: boolean }
+  ) => void;
 
   // Jugadores remotos y movimiento limitado
   setRemotePlayersFrozen: (frozen: boolean) => void;
@@ -1437,6 +1455,155 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           ...state.game,
           deathAnimations: active
         }
+      };
+    });
+  },
+
+  setTokenDtp: (entityId, dtp) => {
+    set((state) => {
+      const target = state.game.entities.find((e) => e.id === entityId);
+      if (!target || target.type !== 'token') return state;
+      const normalized = dtp ? normalizeTokenDtp(dtp) : undefined;
+      const past = [...state.past, createHistorySnapshot(state.game)];
+      const entities = state.game.entities.map((e) => {
+        if (e.id !== entityId) return e;
+        if (normalized) {
+          return { ...e, dtp: normalized };
+        }
+        const { dtp: _removed, ...rest } = e;
+        return rest;
+      });
+      return {
+        game: {
+          ...state.game,
+          entities,
+          updatedAt: Date.now()
+        },
+        past,
+        future: []
+      };
+    });
+  },
+
+  patchTokenDtp: (entityId, partial) => {
+    set((state) => {
+      const target = state.game.entities.find((e) => e.id === entityId);
+      if (!target || target.type !== 'token') return state;
+      const base = target.dtp || createDefaultTokenDtp(target.side || 'enemigo');
+      const normalized = normalizeTokenDtp({ ...base, ...partial });
+      if (!normalized) return state;
+      const past = [...state.past, createHistorySnapshot(state.game)];
+      const entities = state.game.entities.map((e) =>
+        e.id === entityId ? { ...e, dtp: normalized } : e
+      );
+      return {
+        game: {
+          ...state.game,
+          entities,
+          updatedAt: Date.now()
+        },
+        past,
+        future: []
+      };
+    });
+  },
+
+  adjustTokenPv: (entityId, delta) => {
+    if (!Number.isFinite(delta) || delta === 0) return;
+    set((state) => {
+      const target = state.game.entities.find((e) => e.id === entityId);
+      if (!target || target.type !== 'token') return state;
+      const base = target.dtp || createDefaultTokenDtp(target.side || 'enemigo');
+      const nextCurrent = Math.max(0, Math.min(base.pvMax, Math.round(base.pvCurrent + delta)));
+      if (nextCurrent === base.pvCurrent && target.dtp) return state;
+      const past = [...state.past, createHistorySnapshot(state.game)];
+      const entities = state.game.entities.map((e) =>
+        e.id === entityId
+          ? {
+              ...e,
+              dtp: {
+                ...base,
+                pvCurrent: nextCurrent
+              }
+            }
+          : e
+      );
+      return {
+        game: {
+          ...state.game,
+          entities,
+          updatedAt: Date.now()
+        },
+        past,
+        future: []
+      };
+    });
+  },
+
+  adjustTokenPp: (entityId, delta) => {
+    if (!Number.isFinite(delta) || delta === 0) return;
+    set((state) => {
+      const target = state.game.entities.find((e) => e.id === entityId);
+      if (!target || target.type !== 'token') return state;
+      const base = target.dtp || createDefaultTokenDtp(target.side || 'jugador');
+      const ppMax = typeof base.ppMax === 'number' ? base.ppMax : Math.max(0, base.ppCurrent ?? 0);
+      const curr = typeof base.ppCurrent === 'number' ? base.ppCurrent : ppMax;
+      const nextCurrent =
+        ppMax > 0
+          ? Math.max(0, Math.min(ppMax, Math.round(curr + delta)))
+          : Math.max(0, Math.round(curr + delta));
+      if (nextCurrent === base.ppCurrent && target.dtp) return state;
+      const past = [...state.past, createHistorySnapshot(state.game)];
+      const entities = state.game.entities.map((e) =>
+        e.id === entityId
+          ? {
+              ...e,
+              dtp: {
+                ...base,
+                ppMax,
+                ppCurrent: nextCurrent
+              }
+            }
+          : e
+      );
+      return {
+        game: {
+          ...state.game,
+          entities,
+          updatedAt: Date.now()
+        },
+        past,
+        future: []
+      };
+    });
+  },
+
+  linkTokenToBestiaryMonster: (entityId, monster, levelRatio = 0.4, options) => {
+    set((state) => {
+      const target = state.game.entities.find((e) => e.id === entityId);
+      if (!target || target.type !== 'token') return state;
+      const { dtp, movementSquares } = createTokenDtpFromMonster(monster, levelRatio, target.dtp);
+      const syncMovementBudget = options?.syncMovementBudget !== false;
+      const past = [...state.past, createHistorySnapshot(state.game)];
+      const entities = state.game.entities.map((e) => {
+        if (e.id !== entityId) return e;
+        const nextEntity: Entity = {
+          ...e,
+          dtp
+        };
+        if (syncMovementBudget && movementSquares !== null && movementSquares >= 0) {
+          nextEntity.movementBudget = movementSquares;
+        }
+        return nextEntity;
+      });
+      return {
+        game: {
+          ...state.game,
+          entities,
+          updatedAt: Date.now()
+        },
+        past,
+        future: []
       };
     });
   },

@@ -26,10 +26,19 @@ const CHANNEL_NAME = 'vtt_offline_sync_channel';
 /**
  * Filtra el estado antes de enviarlo a la pantalla de jugadores (TV):
  * - Si la vista ampliada (spotlight) solo está abierta en el máster, no se envía a la TV.
+ * - Elimina `entity.dtp` de todas las entidades (estadísticas DTP son exclusivas del máster).
+ * - Filtra animaciones de muerte de tokens ocultos.
  */
 export function filterStateForPlayers(state: GameState): GameState {
+  const sanitizedEntities = (state.entities || []).map((ent) => {
+    if (!('dtp' in ent)) return ent;
+    const { dtp: _dtp, ...rest } = ent;
+    return rest;
+  });
+
   return {
     ...state,
+    entities: sanitizedEntities,
     spotlight: state.spotlight?.showOnPlayers ? { ...state.spotlight } : null,
     deathAnimations: Array.isArray(state.deathAnimations)
       ? state.deathAnimations.filter((ev) => ev.visibleToPlayers !== false)

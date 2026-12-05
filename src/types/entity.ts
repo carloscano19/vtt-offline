@@ -1,3 +1,5 @@
+import type { DtpArmorKey, DtpAttackTableKey } from '../modules/dtp/dtpTables';
+
 export type EntityType = 'map' | 'token' | 'object' | 'door' | 'light' | 'wall' | 'effect';
 
 export type TokenSide = 'jugador' | 'enemigo' | 'neutral';
@@ -292,6 +294,29 @@ export interface TokenHp {
   visibleToPlayers: boolean;
 }
 
+export interface TokenDtpStats {
+  monsterId?: string;
+  levelRatio?: number; // 0 (min/débil) a 1 (max/demasiado fuerte)
+  pvCurrent: number;
+  pvMax: number;
+  ppCurrent?: number;
+  ppMax?: number;
+  BO: number;
+  BD: number;
+  BL: number;
+  BM: number;
+  BDM: number;
+  MM: number;
+  INI: number;
+  armor: DtpArmorKey;
+  defaultAttackType?: DtpAttackTableKey;
+  actions?: string[];
+  specials?: string[];
+  resistanceLabel?: string;
+  isIndestructible?: boolean;
+  notes?: string;
+}
+
 export type EffectPresetId =
   | 'torch'
   | 'campfire'
@@ -400,6 +425,8 @@ export interface Entity {
   highlightInDarkness?: boolean; // Si la entidad se dibuja por encima de la oscuridad ambiental
   statuses?: TokenStatus[];
   hp?: TokenHp;
+  /** Ficha de combate DTP (solo máster; se filtra antes de enviar a TV y jugadores remotos). */
+  dtp?: TokenDtpStats;
 
   // Control de jugador remoto y movimiento limitado
   controlledBy?: string;

@@ -104,13 +104,14 @@ export async function decompressString(base64Str: string): Promise<string> {
  * - Omite cualquier entidad con visibleToPlayers === false.
  * - Enmascara puertas con llave como puertas normales cerradas.
  * - Filtra estados de tokens no visibles.
+ * - Elimina `entity.dtp` de todas las entidades (ficha DTP es exclusiva del máster).
  * - Elimina masterCamera, historial (past, future).
  */
 export function filterStateForRemote(game: GameState): GameState {
   const filteredEntities = (game.entities || [])
     .filter((ent) => ent.visibleToPlayers !== false)
     .map((ent) => {
-      const copy = { ...ent };
+      const { dtp: _dtp, ...copy } = ent;
       if (copy.type === 'door' && copy.door) {
         copy.door = {
           ...copy.door,
