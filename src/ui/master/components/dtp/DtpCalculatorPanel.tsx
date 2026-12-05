@@ -66,7 +66,11 @@ function parseOptInt(raw: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-export const DtpCalculatorPanel: React.FC = () => {
+interface DtpCalculatorPanelProps {
+  largeMode?: boolean;
+}
+
+export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMode = false }) => {
   const entities = useGameStore((s) => s.game.entities);
   const gridSize = useGameStore((s) => s.game.grid.size || 70);
   const masterCamera = useGameStore((s) => s.game.masterCamera);
@@ -488,15 +492,15 @@ export const DtpCalculatorPanel: React.FC = () => {
   const defenderPv = defender?.dtp?.pvCurrent ?? null;
 
   return (
-    <div className="space-y-2.5 text-xs">
+    <div className={largeMode ? 'space-y-4 text-sm' : 'space-y-3 text-xs'}>
       {/* Cabecera de subpestañas */}
-      <div className="grid grid-cols-5 gap-1 bg-slate-950/80 p-1 rounded-lg border border-slate-800">
+      <div className={`grid grid-cols-5 gap-1.5 bg-slate-950/80 p-1.5 rounded-lg border border-slate-800`}>
         {TABS.map((t) => (
           <button
             key={t.id}
             type="button"
             onClick={() => setDtpToolTab(t.id)}
-            className={`px-1 py-1.5 rounded text-[10px] font-semibold transition-colors truncate cursor-pointer ${
+            className={`px-1.5 ${largeMode ? 'py-2.5 text-sm' : 'py-2 text-xs'} rounded-md font-semibold transition-colors truncate cursor-pointer ${
               dtpToolTab === t.id
                 ? 'bg-sky-600 text-white shadow'
                 : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/80'
@@ -1422,7 +1426,9 @@ export const DtpCalculatorPanel: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
-                      linkTokenToBestiaryMonster(selectedToken.id, activeMonster, levelRatio);
+                      linkTokenToBestiaryMonster(selectedToken.id, activeMonster, levelRatio, {
+                        makeEnemy: selectedToken.side !== 'jugador'
+                      });
                       addToast(
                         `Ficha de ${activeMonster.name} aplicada a ${selectedToken.name}`,
                         'success',

@@ -224,7 +224,7 @@ interface GameStoreState {
     entityId: string,
     monster: DtpMonster,
     levelRatio?: number,
-    options?: { syncMovementBudget?: boolean }
+    options?: { syncMovementBudget?: boolean; makeEnemy?: boolean }
   ) => void;
 
   // Jugadores remotos y movimiento limitado
@@ -1589,7 +1589,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         if (e.id !== entityId) return e;
         const nextEntity: Entity = {
           ...e,
-          dtp
+          dtp,
+          ...(options?.makeEnemy ? { side: 'enemigo' as const, showRing: true } : {})
         };
         if (syncMovementBudget && movementSquares !== null && movementSquares >= 0) {
           nextEntity.movementBudget = movementSquares;

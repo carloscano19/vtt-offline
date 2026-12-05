@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { Point2D } from '../types/entity';
 import { DiagonalRule, RulerMode, RulerState } from '../types/game';
+import type { DtpMonster } from '../modules/dtp/dtpTables';
 
 export type ActiveTool = 'select' | 'pan' | 'ruler' | 'wall' | 'door' | 'fogReveal' | 'fogHide' | 'light';
 export type WallDrawMode = 'line' | 'rectangle';
@@ -8,6 +9,19 @@ export type SidebarTab = 'properties' | 'layers' | 'library' | 'effects' | 'musi
 export type DtpToolTab = 'attack' | 'bestiary' | 'crits' | 'maneuvers' | 'fumbles';
 
 const DTP_PANEL_STORAGE_KEY = 'vtt_dtp_panel_open_v1';
+export const DTP_PANEL_WIDTH_STORAGE_KEY = 'vtt_dtp_panel_width_v1';
+export const DEFAULT_DTP_PANEL_WIDTH = 420;
+export const MIN_DTP_PANEL_WIDTH = 340;
+export const MAX_DTP_PANEL_WIDTH = 760;
+
+export function clampDtpPanelWidth(width: number): number {
+  if (!Number.isFinite(width)) return DEFAULT_DTP_PANEL_WIDTH;
+  const maxAllowed =
+    typeof window !== 'undefined' && window.innerWidth > 0
+      ? Math.max(MIN_DTP_PANEL_WIDTH, Math.min(MAX_DTP_PANEL_WIDTH, window.innerWidth - 380))
+      : MAX_DTP_PANEL_WIDTH;
+  return Math.max(MIN_DTP_PANEL_WIDTH, Math.min(maxAllowed, Math.round(width)));
+}
 
 function readInitialDtpPanelOpen(): boolean {
   if (typeof window === 'undefined' || !window.localStorage) return false;
@@ -16,6 +30,24 @@ function readInitialDtpPanelOpen(): boolean {
   } catch {
     return false;
   }
+}
+
+export function readInitialDtpPanelWidth(): number {
+  if (typeof window === 'undefined' || !window.localStorage) return DEFAULT_DTP_PANEL_WIDTH;
+  try {
+    const raw = window.localStorage.getItem(DTP_PANEL_WIDTH_STORAGE_KEY);
+    if (!raw) return DEFAULT_DTP_PANEL_WIDTH;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? clampDtpPanelWidth(parsed) : DEFAULT_DTP_PANEL_WIDTH;
+  } catch {
+    return DEFAULT_DTP_PANEL_WIDTH;
+  }
+}
+
+export interface DtpBestiaryPrompt {
+  entityId: string;
+  entityName: string;
+  monster: DtpMonster;
 }
 
 export interface ToastNotification {
@@ -53,12 +85,16 @@ interface UIStoreState {
 
   // Panel lateral izquierdo DTP (solo máster)
   dtpPanelOpen: boolean;
+  dtpPanelWidth: number;
   dtpCalculatorOpen: boolean;
+  dtpCalculatorModalOpen: boolean;
   dtpToolTab: DtpToolTab;
   dtpAttackerId: string | null;
   dtpDefenderId: string | null;
   dtpTargetingAttackerId: string | null;
   dtpFocusNonce: number;
+  dtpBestiaryLinkerTokenId: string | null;
+  dtpBestiaryPrompt: DtpBestiaryPrompt | null;
 
   // Acciones
   setActiveTool: (tool: ActiveTool) => void;
@@ -95,13 +131,19 @@ interface UIStoreState {
 
   // Acciones DTP (solo máster)
   setDtpPanelOpen: (open: boolean) => void;
+  setDtpPanelWidth: (width: number) => void;
   setDtpCalculatorOpen: (open: boolean) => void;
+  setDtpCalculatorModalOpen: (open: boolean) => void;
   setDtpToolTab: (tab: DtpToolTab) => void;
   setDtpAttackerId: (id: string | null) => void;
   setDtpDefenderId: (id: string | null) => void;
   startDtpAttackTargeting: (attackerId: string) => void;
   cancelDtpAttackTargeting: () => void;
   selectDtpCombatPair: (attackerId: string, defenderId: string) => void;
+  openDtpBestiaryLinker: (tokenId: string) => void;
+  closeDtpBestiaryLinker: () => void;
+  setDtpBestiaryPrompt: (prompt: DtpBestiaryPrompt | null) => void;
+  dismissDtpBestiaryPrompt: () => void;
 }
 
 export const useUIStore = create<UIStoreState>((set) => ({
@@ -119,12 +161,16 @@ export const useUIStore = create<UIStoreState>((set) => ({
   toasts: [],
 
   dtpPanelOpen: readInitialDtpPanelOpen(),
+  dtpPanelWidth: readInitialDtpPanelWidth(),
   dtpCalculatorOpen: true,
+  dtpCalculatorModalOpen: false,
   dtpToolTab: 'attack',
   dtpAttackerId: null,
   dtpDefenderId: null,
   dtpTargetingAttackerId: null,
   dtpFocusNonce: 0,
+  dtpBestiaryLinkerTokenId: null,
+  dtpBestiaryPrompt: null,
 
   ruler: {
     active: false,
@@ -268,7 +314,20 @@ export const useUIStore = create<UIStoreState>((set) => ({
     set({ dtpPanelOpen: open });
   },
 
+  setDtpPanelWidth: (width) => {
+    const clamped = clampDtpPanelWidth(width);
+    if (typeof window !== 'undefined' && window.localStorage) {
+      try {
+        window.localStorage.setItem(DTP_PANEL_WIDTH_STORAGE_KEY, String(clamped));
+      } catch {
+        // ignore
+      }
+    }
+    set({ dtpPanelWidth: clamped });
+  },
+
   setDtpCalculatorOpen: (open) => set({ dtpCalculatorOpen: open }),
+  setDtpCalculatorModalOpen: (open) => set({ dtpCalculatorModalOpen: open }),
   setDtpToolTab: (tab) => set({ dtpToolTab: tab, dtpCalculatorOpen: true }),
   setDtpAttackerId: (id) =>
     set((state) => ({
@@ -310,5 +369,9 @@ export const useUIStore = create<UIStoreState>((set) => ({
       dtpToolTab: 'attack',
       dtpFocusNonce: state.dtpFocusNonce + 1
     }));
-  }
+  },
+  openDtpBestiaryLinker: (tokenId) => set({ dtpBestiaryLinkerTokenId: tokenId }),
+  closeDtpBestiaryLinker: () => set({ dtpBestiaryLinkerTokenId: null }),
+  setDtpBestiaryPrompt: (prompt) => set({ dtpBestiaryPrompt: prompt }),
+  dismissDtpBestiaryPrompt: () => set({ dtpBestiaryPrompt: null })
 }));

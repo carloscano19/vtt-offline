@@ -213,6 +213,136 @@ function normalizeSearchText(str: string): string {
     .replace(/[\u0300-\u036f]/g, '');
 }
 
+const MATCH_STOPWORDS = new Set([
+  'el',
+  'la',
+  'los',
+  'las',
+  'de',
+  'del',
+  'un',
+  'una',
+  'unos',
+  'unas',
+  'con',
+  'sin',
+  'por',
+  'para',
+  'en',
+  'al',
+  'token',
+  'enemigo',
+  'monstruo',
+  'criatura',
+  'jefe',
+  'grande',
+  'pequeno',
+  'pequena',
+  'gigante',
+  'negro',
+  'negra',
+  'rojo',
+  'roja',
+  'azul',
+  'verde',
+  'blanco',
+  'blanca',
+  'oscuro',
+  'oscura'
+]);
+
+function singularizeEs(word: string): string {
+  if (word.length <= 3) return word;
+  if (word.endsWith('es') && word.length > 4) {
+    // ej. dragones -> dragon, trolls -> troll, espectros -> espectro
+    const stem = word.slice(0, -2);
+    if (/[lnrdz]$/.test(stem)) return stem;
+  }
+  if (word.endsWith('s')) {
+    return word.slice(0, -1);
+  }
+  return word;
+}
+
+function tokenizeForMatch(str: string): string[] {
+  return normalizeSearchText(str)
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .map((w) => w.trim())
+    .filter((w) => w.length >= 3 && !/^\d+$/.test(w) && !MATCH_STOPWORDS.has(w))
+    .map(singularizeEs);
+}
+
+/**
+ * Busca la criatura del bestiario cuyo nombre mejor coincide con el nombre de un token
+ * (insensible a acentos, mayúsculas, plurales simples y numeración final).
+ * Devuelve `null` si no hay una coincidencia clara.
+ */
+export function findBestiaryMatchForTokenName(
+  tokenName: string,
+  monsters: readonly DtpMonster[]
+): DtpMonster | null {
+  if (!tokenName || !monsters || monsters.length === 0) return null;
+
+  const cleanedRaw = normalizeSearchText(tokenName)
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\b\d+\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (cleanedRaw.length < 3) return null;
+
+  const tokenWords = tokenizeForMatch(cleanedRaw);
+  const cleanedSingular = singularizeEs(cleanedRaw);
+
+  let bestMonster: DtpMonster | null = null;
+  let bestScore = 0;
+
+  for (const monster of monsters) {
+    const monsterNorm = normalizeSearchText(monster.name)
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!monsterNorm) continue;
+
+    const monsterSingular = singularizeEs(monsterNorm);
+    const monsterWords = tokenizeForMatch(monsterNorm);
+
+    let score = 0;
+
+    // 1. Coincidencia exacta (o singular/plural exacto)
+    if (cleanedRaw === monsterNorm || cleanedSingular === monsterSingular) {
+      score = 1000;
+    } else if (
+      monsterNorm.length >= 3 &&
+      (cleanedRaw.includes(monsterNorm) || cleanedRaw.includes(monsterSingular))
+    ) {
+      // El nombre del token contiene el nombre completo del monstruo (ej: "Trasgo arquero" -> "Trasgo")
+      score = 700 + monsterNorm.length;
+    } else if (
+      cleanedRaw.length >= 3 &&
+      (monsterNorm.includes(cleanedRaw) || monsterNorm.includes(cleanedSingular))
+    ) {
+      // El nombre del monstruo contiene el nombre del token (ej: "Araña" -> "Araña Gigante")
+      score = 650 - Math.abs(monsterNorm.length - cleanedRaw.length);
+    } else if (tokenWords.length > 0 && monsterWords.length > 0) {
+      // Coincidencia por palabras clave significativas (ignorando stopwords)
+      const monsterWordSet = new Set(monsterWords);
+      const shared = tokenWords.filter((w) => monsterWordSet.has(w));
+      if (shared.length > 0) {
+        score = 400 + shared.length * 100 - Math.abs(monsterWords.length - tokenWords.length) * 10;
+      }
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestMonster = monster;
+    }
+  }
+
+  return bestScore > 0 ? bestMonster : null;
+}
+
 /**
  * Filtra monstruos por nombre, descripción o acciones (insensible a acentos y mayúsculas).
  */

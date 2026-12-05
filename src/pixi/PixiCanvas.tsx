@@ -17,6 +17,7 @@ import { unionExplored } from '../modules/vision/fogMemory';
 import { visionManager } from '../modules/vision/visionManager';
 import { getMediaDimensions, persistAssetDimensions } from '../utils/mediaDimensions';
 import { cleanTokenName } from '../utils/tokenName';
+import { findBestiaryMatchForTokenName, loadBestiary } from '../modules/dtp/bestiaryService';
 import { FastActionBar } from '../ui/master/components/FastActionBar';
 import {
   selectEntitiesInMarquee,
@@ -2079,6 +2080,22 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
 
       addEntity(newEntity);
       selectEntity(newEntity.id);
+
+      // Si el token soltado desde la Biblioteca coincide con una criatura del bestiario, sugerir vinculación
+      if (isMaster && entityType === 'token') {
+        loadBestiary()
+          .then((res) => {
+            const match = findBestiaryMatchForTokenName(newEntity.name, res.monsters);
+            if (match) {
+              useUIStore.getState().setDtpBestiaryPrompt({
+                entityId: newEntity.id,
+                entityName: newEntity.name,
+                monster: match
+              });
+            }
+          })
+          .catch(() => {});
+      }
     } catch (err) {
       console.error('Error al soltar asset en el tablero:', err);
     }

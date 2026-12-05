@@ -2,9 +2,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { useGameStore } from '../src/stores/useGameStore';
-import { useUIStore } from '../src/stores/useUIStore';
+import {
+  useUIStore,
+  DEFAULT_DTP_PANEL_WIDTH,
+  DTP_PANEL_WIDTH_STORAGE_KEY,
+  clampDtpPanelWidth,
+  readInitialDtpPanelWidth
+} from '../src/stores/useUIStore';
 import { Entity } from '../src/types/entity';
-import { INITIAL_BESTIARY } from '../src/modules/dtp/dtpTables';
+import { INITIAL_BESTIARY, DtpMonster } from '../src/modules/dtp/dtpTables';
+import { findBestiaryMatchForTokenName } from '../src/modules/dtp/bestiaryService';
 import { resolveAttack, resolveCritical, resolveFumble } from '../src/modules/dtp/dtpCalculator';
 import { createTokenDtpFromMonster } from '../src/modules/dtp/tokenDtpHelpers';
 import { PixiRenderer } from '../src/pixi/PixiRenderer';
@@ -418,5 +425,164 @@ describe('Bloque 8.3 — Panel lateral DTP, flujo de ataque y aislamiento Máste
     expect(calcSrc).toContain('1. Elige quién ataca');
     expect(calcSrc).toContain('2. Elige el objetivo');
     expect(calcSrc).toContain('3. Teclea el dado');
+  });
+
+  it('8. Coincidencia automática con el bestiario y vinculación de neutrales/enemigos rellenando todos los stats y pasando a Enemigo', () => {
+    const spiderMonster: DtpMonster = {
+      id: 'arana_gigante',
+      name: 'Araña Gigante',
+      min: {
+        BO: 35,
+        BD: 25,
+        BL: 20,
+        BM: 0,
+        BDM: 15,
+        MM: 25,
+        BE: null,
+        BI: null,
+        pvMin: 2,
+        pvMax: 2,
+        INI: 10
+      },
+      max: {
+        BO: 75,
+        BD: 55,
+        BL: 40,
+        BM: 10,
+        BDM: 35,
+        MM: 45,
+        BE: null,
+        BI: null,
+        pvMin: 4,
+        pvMax: 4,
+        INI: 25
+      },
+      actions: ['Mordisco venenoso (d100 veneno)', 'Telaraña inmovilizadora']
+    };
+    const monsters = [...INITIAL_BESTIARY, spiderMonster];
+
+    // Coincidencias por nombre de token (insensible a acentos, plurales, numeración)
+    expect(findBestiaryMatchForTokenName('araña', monsters)?.id).toBe('arana_gigante');
+    expect(findBestiaryMatchForTokenName('Araña 2', monsters)?.id).toBe('arana_gigante');
+    expect(findBestiaryMatchForTokenName('trasgo arquero', monsters)?.id).toBe('trasgo');
+    expect(findBestiaryMatchForTokenName('Guardia desconocido', monsters)).toBeNull();
+
+    // Token neutral sin ficha vinculado al bestiario -> rellena BO/BD/BL/BM/BDM/MM/PV/armadura/acciones y pasa a Enemigo
+    const neutralTok = makeToken({
+      id: 'tok_arana',
+      name: 'araña',
+      side: 'neutral',
+      dtp: undefined
+    });
+    useGameStore.getState().addEntity(neutralTok);
+    useGameStore.setState({ past: [], future: [] });
+
+    useGameStore.getState().linkTokenToBestiaryMonster('tok_arana', spiderMonster, 0.5, {
+      makeEnemy: true,
+      syncMovementBudget: true
+    });
+
+    const linked = useGameStore.getState().game.entities.find((e) => e.id === 'tok_arana')!;
+    expect(linked.side).toBe('enemigo');
+    expect(linked.dtp).toBeDefined();
+    expect(linked.dtp?.BO).toBe(55);
+    expect(linked.dtp?.BD).toBe(40);
+    expect(linked.dtp?.BL).toBe(30);
+    expect(linked.dtp?.BM).toBe(5);
+    expect(linked.dtp?.BDM).toBe(25);
+    expect(linked.dtp?.MM).toBe(35);
+    expect(linked.dtp?.pvMax).toBe(60);
+    expect(linked.dtp?.pvCurrent).toBe(60);
+    expect(linked.dtp?.armor).toBe('cuero');
+    expect(linked.dtp?.actions).toEqual(['Mordisco venenoso (d100 veneno)', 'Telaraña inmovilizadora']);
+
+    // Un solo paso de Deshacer revierte tanto la ficha como el cambio de bando
+    useGameStore.getState().undo();
+    const reverted = useGameStore.getState().game.entities.find((e) => e.id === 'tok_arana')!;
+    expect(reverted.side).toBe('neutral');
+    expect(reverted.dtp).toBeUndefined();
+  });
+
+  it('9. Ancho del panel DTP (420 px por defecto, redimensionable con persistencia en localStorage)', () => {
+    expect(DEFAULT_DTP_PANEL_WIDTH).toBe(420);
+    expect(clampDtpPanelWidth(200)).toBe(340);
+    expect(clampDtpPanelWidth(9999)).toBeLessThanOrEqual(760);
+
+    // Simular localStorage en entorno Node
+    const storageMap = new Map<string, string>();
+    const prevWindow = (globalThis as any).window;
+    (globalThis as any).window = {
+      innerWidth: 1600,
+      localStorage: {
+        getItem: (k: string) => storageMap.get(k) ?? null,
+        setItem: (k: string, v: string) => storageMap.set(k, v),
+        removeItem: (k: string) => storageMap.delete(k)
+      }
+    };
+
+    try {
+      expect(readInitialDtpPanelWidth()).toBe(420);
+      useUIStore.getState().setDtpPanelWidth(510);
+      expect(useUIStore.getState().dtpPanelWidth).toBe(510);
+      expect(storageMap.get(DTP_PANEL_WIDTH_STORAGE_KEY)).toBe('510');
+      expect(readInitialDtpPanelWidth()).toBe(510);
+    } finally {
+      (globalThis as any).window = prevWindow;
+    }
+  });
+
+  it('10. Bestiario visible arriba del panel, buscador prefiltrado, aviso al soltar desde Biblioteca y calculadora en grande (solo Máster)', () => {
+    const root = process.cwd();
+    const sidebarSrc = fs.readFileSync(
+      path.join(root, 'src/ui/master/components/dtp/DtpCombatSidebar.tsx'),
+      'utf8'
+    );
+    const linkerSrc = fs.readFileSync(
+      path.join(root, 'src/ui/master/components/dtp/DtpBestiaryLinkerModal.tsx'),
+      'utf8'
+    );
+    const promptSrc = fs.readFileSync(
+      path.join(root, 'src/ui/master/components/dtp/DtpBestiaryPromptBanner.tsx'),
+      'utf8'
+    );
+    const modalSrc = fs.readFileSync(
+      path.join(root, 'src/ui/master/components/dtp/DtpCalculatorModal.tsx'),
+      'utf8'
+    );
+    const librarySrc = fs.readFileSync(
+      path.join(root, 'src/ui/master/components/LibraryTab.tsx'),
+      'utf8'
+    );
+    const canvasSrc = fs.readFileSync(path.join(root, 'src/pixi/PixiCanvas.tsx'), 'utf8');
+    const playersSrc = fs.readFileSync(path.join(root, 'src/ui/players/PlayersApp.tsx'), 'utf8');
+    const remoteSrc = fs.readFileSync(path.join(root, 'src/ui/remote/RemotePlayerApp.tsx'), 'utf8');
+
+    // Indicador de origen del bestiario arriba del panel
+    expect(sidebarSrc).toContain('Bestiario: Supabase (');
+    expect(sidebarSrc).toContain('no se pudo leer Supabase');
+
+    // Tamaño del panel, tirador de redimensionado, letra 15-16 px y botón calculadora en grande
+    expect(sidebarSrc).toContain('cursor-col-resize');
+    expect(sidebarSrc).toContain('text-[16px]');
+    expect(sidebarSrc).toContain('text-[15px]');
+    expect(sidebarSrc).toContain('Abrir calculadora en grande');
+
+    // Buscador de criaturas prefiltrado con deslizador de nivel
+    expect(linkerSrc).toContain('setQuery(initialQuery)');
+    expect(linkerSrc).toContain('makeEnemy: true');
+    expect(linkerSrc).toContain('type="range"');
+
+    // Aviso Sí/No al soltar o añadir desde la Biblioteca
+    expect(promptSrc).toContain('¿Vincular con «');
+    expect(promptSrc).toContain('del bestiario?');
+    expect(librarySrc).toContain('findBestiaryMatchForTokenName');
+    expect(canvasSrc).toContain('findBestiaryMatchForTokenName');
+
+    // Ventana flotante amplia con botón de cerrar y aislamiento de TV / Remotos
+    expect(modalSrc).toContain('Cerrar');
+    expect(playersSrc).not.toContain('DtpCalculatorModal');
+    expect(playersSrc).not.toContain('DtpBestiaryLinkerModal');
+    expect(remoteSrc).not.toContain('DtpCalculatorModal');
+    expect(remoteSrc).not.toContain('DtpBestiaryLinkerModal');
   });
 });

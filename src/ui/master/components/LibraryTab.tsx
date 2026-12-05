@@ -12,6 +12,8 @@ import { AuthModal } from './AuthModal';
 import { StorageIndicator } from './StorageIndicator';
 import { getMediaDimensions, persistAssetDimensions } from '../../../utils/mediaDimensions';
 import { cleanTokenName } from '../../../utils/tokenName';
+import { findBestiaryMatchForTokenName, loadBestiary } from '../../../modules/dtp/bestiaryService';
+import { useUIStore } from '../../../stores/useUIStore';
 import { shouldTrimAsset, trimTokenImage } from '../../../utils/tokenImageTrimmer';
 
 export const LibraryTab: React.FC = () => {
@@ -168,6 +170,22 @@ export const LibraryTab: React.FC = () => {
     };
 
     addEntity(newEntity);
+
+    // Si el token añadido desde la Biblioteca coincide con una criatura del bestiario, sugerir vinculación
+    if (!isMap) {
+      loadBestiary()
+        .then((res) => {
+          const match = findBestiaryMatchForTokenName(newEntity.name, res.monsters);
+          if (match) {
+            useUIStore.getState().setDtpBestiaryPrompt({
+              entityId: newEntity.id,
+              entityName: newEntity.name,
+              monster: match
+            });
+          }
+        })
+        .catch(() => {});
+    }
 
     // Convertir portales UVTT en puertas interactivas
     if (isMap && asset.mapData?.portals && asset.mapData.portals.length > 0) {

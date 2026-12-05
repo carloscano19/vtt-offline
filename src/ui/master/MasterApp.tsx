@@ -4,6 +4,9 @@ import { useUIStore } from '../../stores/useUIStore';
 import { TopToolbar } from './components/TopToolbar';
 import { Sidebar } from './components/Sidebar';
 import { DtpCombatSidebar } from './components/dtp/DtpCombatSidebar';
+import { DtpBestiaryLinkerModal } from './components/dtp/DtpBestiaryLinkerModal';
+import { DtpCalculatorModal } from './components/dtp/DtpCalculatorModal';
+import { DtpBestiaryPromptBanner } from './components/dtp/DtpBestiaryPromptBanner';
 import { PixiCanvas } from '../../pixi/PixiCanvas';
 import { CanvasErrorBoundary } from '../common/CanvasErrorBoundary';
 import { GridModal } from './components/GridModal';
@@ -284,6 +287,9 @@ export const MasterApp: React.FC = () => {
       <ToastContainer />
       <DiceRollOverlay />
       <TokenSpotlightModal isMaster={true} />
+      <DtpBestiaryLinkerModal />
+      <DtpCalculatorModal />
+      <DtpBestiaryPromptBanner />
 
       {/* Contador de FPS activado con tecla F */}
       {showFps && <FpsCounter />}
