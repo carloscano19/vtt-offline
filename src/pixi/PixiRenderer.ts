@@ -30,6 +30,7 @@ export class PixiRenderer {
   public debugVttLayer!: DebugVttLayer;
   public gridLayer!: GridLayer;
   public doorsLayer!: DoorsLayer;
+  public playfieldLayer!: Container;
   public tokensLayer!: TokensLayer;
   public ambientLayer!: AmbientLayer;
   public highlightLayer!: Container;
@@ -141,14 +142,22 @@ export class PixiRenderer {
       this.doorsLayer.label = 'DoorsLayer';
       this.worldContainer.addChild(this.doorsLayer);
 
-      // 5. Capa de Tokens y Objetos
+      // 5. Capa compartida de tablero (Tokens, Objetos, Efectos y Trampas ordenados por zIndex real)
+      this.playfieldLayer = new Container();
+      this.playfieldLayer.label = 'PlayfieldLayer';
+      this.playfieldLayer.sortableChildren = true;
+      this.worldContainer.addChild(this.playfieldLayer);
+
+      // 5a. Gestor de Tokens y Objetos (sus nodos viven en playfieldLayer o highlightLayer)
       this.tokensLayer = new TokensLayer(this.isMaster);
       this.tokensLayer.label = 'TokensLayer';
+      this.tokensLayer.setPlayfieldLayer(this.playfieldLayer);
       this.worldContainer.addChild(this.tokensLayer);
 
-      // 5b. Capa de Efectos Procedurales Animados
+      // 5b. Gestor de Efectos Procedurales Animados y Trampas (sus nodos viven en playfieldLayer o highlightLayer)
       this.effectsLayer = new EffectsLayer(this.isMaster);
       this.effectsLayer.label = 'EffectsLayer';
+      this.effectsLayer.setPlayfieldLayer(this.playfieldLayer);
       this.worldContainer.addChild(this.effectsLayer);
 
       // 5c. Capa de Camino de Movimiento y Presupuesto por Turno
@@ -164,6 +173,7 @@ export class PixiRenderer {
       // 6b. Capa de Entidades Resaltadas en la Oscuridad (por encima de AmbientLayer, bajo FogLayer)
       this.highlightLayer = new Container();
       this.highlightLayer.label = 'HighlightLayer';
+      this.highlightLayer.sortableChildren = true;
       this.worldContainer.addChild(this.highlightLayer);
 
       this.tokensLayer.setHighlightLayer(this.highlightLayer);

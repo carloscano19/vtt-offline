@@ -128,11 +128,33 @@ export function isEntityHit(
   return dist <= effectiveRadius;
 }
 
+const PLAYFIELD_TYPES = new Set(['token', 'object', 'effect']);
+
+function getEffectiveZIndex(ent: Entity): number {
+  if (typeof ent.zIndex === 'number' && Number.isFinite(ent.zIndex)) {
+    return ent.zIndex;
+  }
+  if (ent.type === 'effect') return 25;
+  if (ent.type === 'token' || ent.type === 'object') return 10;
+  return 0;
+}
+
 function sortByPriorityAndZ(list: Entity[]): Entity[] {
   return list.slice().sort((a, b) => {
+    const aIsPlayfield = PLAYFIELD_TYPES.has(a.type);
+    const bIsPlayfield = PLAYFIELD_TYPES.has(b.type);
+
+    // Dentro de las entidades que comparten playfieldLayer (tokens, objetos, efectos/trampas),
+    // manda el zIndex visual real; en caso de empate desempata TYPE_PRIORITY.
+    if (aIsPlayfield && bIsPlayfield) {
+      const zDiff = getEffectiveZIndex(b) - getEffectiveZIndex(a);
+      if (zDiff !== 0) return zDiff;
+      return (TYPE_PRIORITY[b.type] ?? 0) - (TYPE_PRIORITY[a.type] ?? 0);
+    }
+
     const pDiff = (TYPE_PRIORITY[b.type] ?? 0) - (TYPE_PRIORITY[a.type] ?? 0);
     if (pDiff !== 0) return pDiff;
-    return (b.zIndex ?? 0) - (a.zIndex ?? 0);
+    return getEffectiveZIndex(b) - getEffectiveZIndex(a);
   });
 }
 

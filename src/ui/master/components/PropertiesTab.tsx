@@ -27,7 +27,9 @@ import {
   Check,
   RefreshCw,
   Sun,
-  UserCheck
+  UserCheck,
+  ArrowUpToLine,
+  ArrowDownToLine
 } from 'lucide-react';
 import { TokenSide, recalculateDoorEndpoints, getDefaultSnapToGrid, ShowAnimationType, DoorType, SlidingMaterial } from '../../../types/entity';
 import { onlineRoomManager, RemoteUser } from '../../../modules/online/onlineRoomManager';
@@ -403,6 +405,38 @@ export const PropertiesTab: React.FC = () => {
               className="w-4 h-4 accent-sky-500 cursor-pointer ml-3 shrink-0"
             />
           </label>
+        </div>
+      )}
+
+      {/* Orden de capa (Traer arriba / Enviar abajo) para tokens, objetos y efectos/trampas */}
+      {(selectedEntity.type === 'token' || selectedEntity.type === 'object' || selectedEntity.type === 'effect') && (
+        <div className="bg-slate-800/60 p-2.5 rounded border border-slate-700 space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-slate-300 font-medium">Orden de capa</span>
+            <span className="text-[11px] font-mono text-slate-400">
+              z: {selectedEntity.zIndex ?? (selectedEntity.type === 'effect' ? 25 : 10)}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => useGameStore.getState().bringEntityToFront(selectedEntity.id)}
+              className="py-1.5 px-2 bg-slate-800 hover:bg-slate-700 border border-slate-600/80 text-slate-200 rounded text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+              title="Poner encima de otros tokens, objetos y trampas"
+            >
+              <ArrowUpToLine className="w-3.5 h-3.5 text-sky-400" />
+              <span>Traer arriba</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => useGameStore.getState().sendEntityToBack(selectedEntity.id)}
+              className="py-1.5 px-2 bg-slate-800 hover:bg-slate-700 border border-slate-600/80 text-slate-200 rounded text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+              title="Poner debajo de otros tokens, objetos y trampas"
+            >
+              <ArrowDownToLine className="w-3.5 h-3.5 text-sky-400" />
+              <span>Enviar abajo</span>
+            </button>
+          </div>
         </div>
       )}
 

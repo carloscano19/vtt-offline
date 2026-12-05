@@ -178,6 +178,8 @@ interface GameStoreState {
   toggleEntityLock: (id: string) => void;
   toggleEntityVisibility: (id: string) => void;
   reorderEntity: (id: string, toIndex: number) => void;
+  bringEntityToFront: (id: string) => void;
+  sendEntityToBack: (id: string) => void;
   flipEntitiesHorizontal: (ids: string[]) => void;
   flipEntitiesVertical: (ids: string[]) => void;
 
@@ -544,6 +546,72 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
       return {
         game: { ...state.game, entities: newEntities, updatedAt: Date.now() },
+        past: [...state.past, createHistorySnapshot(state.game)],
+        future: []
+      };
+    });
+  },
+
+  bringEntityToFront: (id) => {
+    set((state) => {
+      const target = state.game.entities.find((e) => e.id === id);
+      if (!target || target.type === 'map' || target.type === 'wall') return state;
+
+      const getEffZ = (e: Entity) =>
+        typeof e.zIndex === 'number' && Number.isFinite(e.zIndex)
+          ? e.zIndex
+          : e.type === 'effect'
+          ? 25
+          : 10;
+
+      const others = state.game.entities.filter(
+        (e) => e.id !== id && (e.type === 'token' || e.type === 'object' || e.type === 'effect')
+      );
+      const maxOtherZ = others.reduce((max, e) => Math.max(max, getEffZ(e)), 0);
+      const currentZ = getEffZ(target);
+      const nextZ = Math.max(currentZ, maxOtherZ) + 1;
+
+      const entities = state.game.entities.map((e) =>
+        e.id === id ? { ...e, zIndex: nextZ } : e
+      );
+      return {
+        game: { ...state.game, entities, updatedAt: Date.now() },
+        past: [...state.past, createHistorySnapshot(state.game)],
+        future: []
+      };
+    });
+  },
+
+  sendEntityToBack: (id) => {
+    set((state) => {
+      const target = state.game.entities.find((e) => e.id === id);
+      if (!target || target.type === 'map' || target.type === 'wall') return state;
+
+      const getEffZ = (e: Entity) =>
+        typeof e.zIndex === 'number' && Number.isFinite(e.zIndex)
+          ? e.zIndex
+          : e.type === 'effect'
+          ? 25
+          : 10;
+
+      const others = state.game.entities.filter(
+        (e) => e.id !== id && (e.type === 'token' || e.type === 'object' || e.type === 'effect')
+      );
+      const minOtherZ = others.length > 0 ? others.reduce((min, e) => Math.min(min, getEffZ(e)), Infinity) : 10;
+
+      const needShift = minOtherZ <= 1;
+      const entities = state.game.entities.map((e) => {
+        if (e.id === id) {
+          return { ...e, zIndex: needShift ? 1 : minOtherZ - 1 };
+        }
+        if (needShift && (e.type === 'token' || e.type === 'object' || e.type === 'effect')) {
+          return { ...e, zIndex: getEffZ(e) + 1 };
+        }
+        return e;
+      });
+
+      return {
+        game: { ...state.game, entities, updatedAt: Date.now() },
         past: [...state.past, createHistorySnapshot(state.game)],
         future: []
       };

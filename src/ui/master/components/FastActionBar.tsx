@@ -1,5 +1,5 @@
 import React from 'react';
-import { Eye, EyeOff, Lock, Unlock, Copy, Trash2, Sparkles, FlipHorizontal, FlipVertical, RotateCcw, Play, Pause, Volume2, VolumeX } from 'lucide-react';
+import { Eye, EyeOff, Lock, Unlock, Copy, Trash2, Sparkles, FlipHorizontal, FlipVertical, RotateCcw, Play, Pause, Volume2, VolumeX, ArrowUpToLine, ArrowDownToLine } from 'lucide-react';
 import { useGameStore } from '../../../stores/useGameStore';
 import { useUIStore } from '../../../stores/useUIStore';
 import { worldToScreen, localToWorld } from '../../../pixi/utils/coordinates';
@@ -31,6 +31,8 @@ export const FastActionBar: React.FC<FastActionBarProps> = ({
   const removeEntities = useGameStore((s) => s.removeEntities);
   const resetTokenMovement = useGameStore((s) => s.resetTokenMovement);
   const adjustTokenMovement = useGameStore((s) => s.adjustTokenMovement);
+  const bringEntityToFront = useGameStore((s) => s.bringEntityToFront);
+  const sendEntityToBack = useGameStore((s) => s.sendEntityToBack);
   const setEditingTokenStatusesId = useUIStore((s) => s.setEditingTokenStatusesId);
   const addToast = useUIStore((s) => s.addToast);
 
@@ -268,6 +270,35 @@ export const FastActionBar: React.FC<FastActionBarProps> = ({
       >
         <FlipVertical className="w-4 h-4" />
       </button>
+
+      {/* Botones de orden de capa (Traer arriba / Enviar abajo) para tokens, objetos y efectos/trampas */}
+      {(entity.type === 'token' || entity.type === 'object' || entity.type === 'effect') && (
+        <>
+          <div className="w-[1px] h-4 bg-slate-700/80 mx-0.5" />
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              bringEntityToFront(entity.id);
+            }}
+            className="p-1.5 rounded-md text-slate-300 hover:text-sky-300 hover:bg-slate-800 transition-colors"
+            title="Traer arriba (poner encima de otros tokens/trampas)"
+          >
+            <ArrowUpToLine className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              sendEntityToBack(entity.id);
+            }}
+            className="p-1.5 rounded-md text-slate-300 hover:text-sky-300 hover:bg-slate-800 transition-colors"
+            title="Enviar abajo (poner debajo de otros tokens/trampas)"
+          >
+            <ArrowDownToLine className="w-4 h-4" />
+          </button>
+        </>
+      )}
 
       {/* Botón Borrar */}
       <button

@@ -89,6 +89,7 @@ export class TokensLayer extends Container {
   private animTime = 0;
   private gridSize = 70;
   private cameraZoom = 1.0;
+  private playfieldLayer: Container | null = null;
   private highlightLayer: Container | null = null;
   private showAnimCtrl = new ShowAnimationController();
   private prevVisibleMap = new Map<string, boolean>();
@@ -116,6 +117,10 @@ export class TokensLayer extends Container {
         }
       });
     }
+  }
+
+  public setPlayfieldLayer(layer: Container) {
+    this.playfieldLayer = layer;
   }
 
   public setHighlightLayer(layer: Container) {
@@ -214,7 +219,8 @@ export class TokensLayer extends Container {
         entityContainer = new Container();
         entityContainer.label = entity.id;
         this.containerMap.set(entity.id, entityContainer);
-        const targetParent = (entity.highlightInDarkness && this.highlightLayer) ? this.highlightLayer : this;
+        const defaultParent = this.playfieldLayer || this;
+        const targetParent = (entity.highlightInDarkness && this.highlightLayer) ? this.highlightLayer : defaultParent;
         targetParent.addChild(entityContainer);
 
         const ck = entity.chromaKey;
@@ -336,7 +342,8 @@ export class TokensLayer extends Container {
       }
 
       // Si cambia el ajuste highlightInDarkness, mover el contenedor a la capa adecuada
-      const targetParent = (entity.highlightInDarkness && this.highlightLayer) ? this.highlightLayer : this;
+      const defaultParent = this.playfieldLayer || this;
+      const targetParent = (entity.highlightInDarkness && this.highlightLayer) ? this.highlightLayer : defaultParent;
       if (entityContainer.parent !== targetParent) {
         if (entityContainer.parent) {
           entityContainer.parent.removeChild(entityContainer);

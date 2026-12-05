@@ -1398,6 +1398,7 @@ class ProceduralEffectNode extends Container {
 export class EffectsLayer extends Container {
   private isMaster: boolean;
   private effectNodes: Map<string, ProceduralEffectNode> = new Map();
+  private playfieldLayer: Container | null = null;
   private highlightLayer: Container | null = null;
 
   constructor(isMaster: boolean) {
@@ -1421,6 +1422,10 @@ export class EffectsLayer extends Container {
         }
       });
     }
+  }
+
+  public setPlayfieldLayer(layer: Container) {
+    this.playfieldLayer = layer;
   }
 
   public setHighlightLayer(layer: Container) {
@@ -1465,15 +1470,16 @@ export class EffectsLayer extends Container {
     for (const ent of effectEntities) {
       currentIds.add(ent.id);
       let node = this.effectNodes.get(ent.id);
+      const defaultParent = this.playfieldLayer || this;
+      const targetParent = (ent.highlightInDarkness && this.highlightLayer) ? this.highlightLayer : defaultParent;
+
       if (!node) {
         node = new ProceduralEffectNode(ent.id);
         this.effectNodes.set(ent.id, node);
-        const targetParent = (ent.highlightInDarkness && this.highlightLayer) ? this.highlightLayer : this;
         targetParent.addChild(node);
       }
 
       // Si cambia el ajuste highlightInDarkness, mover el nodo a la capa correspondiente
-      const targetParent = (ent.highlightInDarkness && this.highlightLayer) ? this.highlightLayer : this;
       if (node.parent !== targetParent) {
         if (node.parent) {
           node.parent.removeChild(node);
