@@ -429,7 +429,6 @@ export class TokensLayer extends Container {
         ring.stroke({ width: redStroke, color: 0xef4444, alpha: 0.9 });
       }
 
-      statusesContainer.removeChildren();
       if (visibleStatuses.length > 0) {
         statusesContainer.visible = true;
         statusesContainer.rotation = -entity.rotation;
@@ -445,11 +444,15 @@ export class TokensLayer extends Container {
         statusesContainer.x = (-worldDy * sinR) / entity.scaleX;
         statusesContainer.y = (-worldDy * cosR) / entity.scaleY;
 
-        // Altura de texto: ~0.11 * gridSize (la mitad del anterior, mínimo 7 px en pantalla)
+        // Altura de texto: ~0.11 * gridSize (mínimo 7 px en pantalla)
         const targetTextHeight = Math.max(7 / cameraZoom, 0.11 * gridSize);
         const fontSize = Math.round(targetTextHeight);
         const pillH = Math.round(fontSize * 1.35);
         const pillPadX = Math.round(fontSize * 0.4);
+        const badgeAlpha =
+          this.isMaster && !isPlayerPreview && visibleStatuses.every((s) => !s.visibleToPlayers)
+            ? 0.55
+            : 1.0;
 
         const compactLabel = visibleStatuses
           .map((s) => {
@@ -459,45 +462,63 @@ export class TokensLayer extends Container {
           })
           .join(' · ');
 
-        const t = new Text({
-          text: compactLabel,
-          style: new TextStyle({
-            fontFamily: 'system-ui, -apple-system, sans-serif',
-            fontSize,
-            fontWeight: 'bold',
-            fill: '#ffffff'
-          })
-        });
+        const strokeW = Math.max(1, Math.round((1 / cameraZoom) * 10) / 10);
+        const statusKey = `${compactLabel}|${fontSize}|${strokeW}|${badgeAlpha}`;
 
-        const measuredW = typeof document !== 'undefined' ? t.width : compactLabel.length * (fontSize * 0.6);
-        const measuredH = typeof document !== 'undefined' ? t.height : fontSize * 1.2;
-        const pillW = Math.round(measuredW + pillPadX * 2);
-        const bg = new Graphics();
-        const cornerRadius = Math.max(3, Math.round(fontSize * 0.3));
-        bg.roundRect(0, 0, pillW, pillH, cornerRadius);
-        bg.fill({ color: 0xdc2626, alpha: 0.9 });
-        bg.stroke({ width: Math.max(1, 1 / cameraZoom), color: 0xffffff, alpha: 0.4 });
+        let badgeCache = (statusesContainer as any)._badgeCache as
+          | { badgeItem: Container; bg: Graphics; text: Text; lastKey: string }
+          | undefined;
 
-        const badgeItem = new Container();
-        badgeItem.addChild(bg);
-        t.x = pillPadX;
-        t.y = Math.round((pillH - measuredH) / 2);
-        badgeItem.addChild(t);
-
-        // Centrado horizontalmente y colocado encima del token
-        badgeItem.x = -Math.round(pillW / 2);
-        badgeItem.y = -pillH;
-
-        if (this.isMaster && !isPlayerPreview && visibleStatuses.every((s) => !s.visibleToPlayers)) {
-          badgeItem.alpha = 0.55;
+        if (!badgeCache) {
+          const badgeItem = new Container();
+          const bg = new Graphics();
+          const text = new Text({
+            text: compactLabel,
+            style: new TextStyle({
+              fontFamily: 'system-ui, -apple-system, sans-serif',
+              fontSize,
+              fontWeight: 'bold',
+              fill: '#ffffff'
+            })
+          });
+          badgeItem.addChild(bg);
+          badgeItem.addChild(text);
+          statusesContainer.addChild(badgeItem);
+          badgeCache = { badgeItem, bg, text, lastKey: '' };
+          (statusesContainer as any)._badgeCache = badgeCache;
         }
 
-        statusesContainer.addChild(badgeItem);
+        if (badgeCache.lastKey !== statusKey) {
+          badgeCache.lastKey = statusKey;
+          if (badgeCache.text.text !== compactLabel) {
+            badgeCache.text.text = compactLabel;
+          }
+          if (badgeCache.text.style.fontSize !== fontSize) {
+            badgeCache.text.style.fontSize = fontSize;
+          }
+
+          const measuredW = typeof document !== 'undefined' ? badgeCache.text.width : compactLabel.length * (fontSize * 0.6);
+          const measuredH = typeof document !== 'undefined' ? badgeCache.text.height : fontSize * 1.2;
+          const pillW = Math.round(measuredW + pillPadX * 2);
+          const cornerRadius = Math.max(3, Math.round(fontSize * 0.3));
+
+          badgeCache.bg.clear();
+          badgeCache.bg.roundRect(0, 0, pillW, pillH, cornerRadius);
+          badgeCache.bg.fill({ color: 0xdc2626, alpha: 0.9 });
+          badgeCache.bg.stroke({ width: strokeW, color: 0xffffff, alpha: 0.4 });
+
+          badgeCache.text.x = pillPadX;
+          badgeCache.text.y = Math.round((pillH - measuredH) / 2);
+
+          // Centrado horizontalmente y colocado encima del token
+          badgeCache.badgeItem.x = -Math.round(pillW / 2);
+          badgeCache.badgeItem.y = -pillH;
+          badgeCache.badgeItem.alpha = badgeAlpha;
+        }
       } else {
         statusesContainer.visible = false;
       }
     } else {
-      statusesContainer.removeChildren();
       statusesContainer.visible = false;
     }
 
@@ -532,7 +553,9 @@ export class TokensLayer extends Container {
     }
 
     if (nameText) {
-      nameText.text = entity.name;
+      if (nameText.text !== entity.name) {
+        nameText.text = entity.name;
+      }
       let showName = entity.type === 'token';
       if (entity.hideName) {
         showName = false;
@@ -545,22 +568,30 @@ export class TokensLayer extends Container {
       }
       nameText.visible = showName;
 
-      nameText.rotation = -entity.rotation;
-      nameText.scale.x = (entity.scaleX < 0 ? -1 : 1) * invSx;
-      nameText.scale.y = (entity.scaleY < 0 ? -1 : 1) * invSy;
+      if (showName) {
+        nameText.rotation = -entity.rotation;
+        nameText.scale.x = (entity.scaleX < 0 ? -1 : 1) * invSx;
+        nameText.scale.y = (entity.scaleY < 0 ? -1 : 1) * invSy;
 
-      // Situar el nombre debajo del token en el espacio del mundo
-      const nameGap = Math.max(5, 6 / cameraZoom);
-      const worldDy = worldRadius + nameGap;
-      const rot = entity.rotation;
-      const cosR = Math.cos(rot);
-      const sinR = Math.sin(rot);
-      nameText.x = (worldDy * sinR) / entity.scaleX;
-      nameText.y = (worldDy * cosR) / entity.scaleY;
+        // Situar el nombre debajo del token en el espacio del mundo
+        const nameGap = Math.max(5, 6 / cameraZoom);
+        const worldDy = worldRadius + nameGap;
+        const rot = entity.rotation;
+        const cosR = Math.cos(rot);
+        const sinR = Math.sin(rot);
+        nameText.x = (worldDy * sinR) / entity.scaleX;
+        nameText.y = (worldDy * cosR) / entity.scaleY;
 
-      const nameFontSize = Math.max(11 / cameraZoom, 0.18 * gridSize);
-      nameText.style.fontSize = Math.round(nameFontSize);
-      nameText.style.stroke = { color: '#000000', width: Math.max(2, 3 / cameraZoom) };
+        const roundedNameFontSize = Math.round(Math.max(11 / cameraZoom, 0.18 * gridSize));
+        const strokeWidth = Math.round(Math.max(2, 3 / cameraZoom) * 10) / 10;
+        if (nameText.style.fontSize !== roundedNameFontSize) {
+          nameText.style.fontSize = roundedNameFontSize;
+        }
+        if ((nameText as any)._lastStrokeWidth !== strokeWidth) {
+          (nameText as any)._lastStrokeWidth = strokeWidth;
+          nameText.style.stroke = { color: '#000000', width: strokeWidth };
+        }
+      }
     }
   }
 

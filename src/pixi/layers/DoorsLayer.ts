@@ -7,6 +7,7 @@ export class DoorsLayer extends Container {
   private graphics: Graphics;
   private isMaster: boolean;
   private doorFadeMap = new Map<string, { current: number; target: number }>();
+  private lastDrawKey = '';
 
   constructor(isMaster: boolean) {
     super();
@@ -16,18 +17,27 @@ export class DoorsLayer extends Container {
   }
 
   public update(entities: Entity[], selectedIds: string[] = [], gridSize: number = 70, deltaSeconds: number = 0.016) {
-    this.graphics.clear();
-
     const gSize = Math.max(20, gridSize || 70);
     const mapEntitiesById = new Map<string, Entity>();
+    const doorEntities: Entity[] = [];
     for (const ent of entities) {
       if (ent.type === 'map') {
         mapEntitiesById.set(ent.id, ent);
+      } else if (ent.type === 'door' && ent.door) {
+        doorEntities.push(ent);
       }
     }
 
-    const doorEntities = entities.filter((e) => e.type === 'door' && e.door);
     const activeDoorIds = new Set<string>();
+    const preparedDoors: Array<{
+      ent: Entity;
+      p1: Point2D;
+      p2: Point2D;
+      progress: number;
+      fadeFactor: number;
+      isSelected: boolean;
+    }> = [];
+    const keyParts: string[] = [`${gSize}`];
 
     for (const ent of doorEntities) {
       activeDoorIds.add(ent.id);
@@ -47,6 +57,7 @@ export class DoorsLayer extends Container {
         }
         fadeFactor = fade.current;
         if (fadeFactor <= 0.001) {
+          keyParts.push(`${ent.id}:hidden`);
           continue;
         }
       } else if (ent.visibleToPlayers === false) {
@@ -55,7 +66,6 @@ export class DoorsLayer extends Container {
 
       const door = ent.door!;
       const isSelected = selectedIds.includes(ent.id);
-
       const parentMap = ent.mapId ? mapEntitiesById.get(ent.mapId) : undefined;
       const transformPoint = (p: Point2D): Point2D => {
         if (parentMap) {
@@ -67,12 +77,35 @@ export class DoorsLayer extends Container {
 
       const p1 = transformPoint(door.p1);
       const p2 = transformPoint(door.p2);
+      const progress = doorAnimationManager.update(ent.id, door.isOpen, deltaSeconds);
+
+      preparedDoors.push({ ent, p1, p2, progress, fadeFactor, isSelected });
+      keyParts.push(
+        `${ent.id}:${p1.x.toFixed(1)},${p1.y.toFixed(1)},${p2.x.toFixed(1)},${p2.y.toFixed(1)}:${door.isOpen ? 1 : 0}:${door.isLocked ? 1 : 0}:${door.type || 'normal'}:${door.slidingMaterial || ''}:${progress.toFixed(4)}:${fadeFactor.toFixed(3)}:${ent.opacity ?? 1}:${isSelected ? 1 : 0}`
+      );
+    }
+
+    doorAnimationManager.clean(activeDoorIds);
+    for (const id of Array.from(this.doorFadeMap.keys())) {
+      if (!activeDoorIds.has(id)) {
+        this.doorFadeMap.delete(id);
+      }
+    }
+
+    const drawKey = keyParts.join('|');
+    if (drawKey === this.lastDrawKey) {
+      return;
+    }
+    this.lastDrawKey = drawKey;
+
+    this.graphics.clear();
+
+    for (const item of preparedDoors) {
+      const { ent, p1, p2, progress, fadeFactor, isSelected } = item;
+      const door = ent.door!;
 
       const doorLength = Math.max(10, Math.hypot(p2.x - p1.x, p2.y - p1.y));
       const closedAngle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
-
-      // Progreso fluido de apertura (0.0 = cerrado, 1.0 = completamente abierto en ~0.5s)
-      const progress = doorAnimationManager.update(ent.id, door.isOpen, deltaSeconds);
 
       // Grosor proporcional a grid.size (mínimo 6 px)
       const thickness = Math.max(6, 0.18 * gSize);
@@ -333,7 +366,5 @@ export class DoorsLayer extends Container {
         this.graphics.stroke({ width: 1.5, color: 0xffffff, alpha: 1 });
       }
     }
-
-    doorAnimationManager.clean(activeDoorIds);
   }
 }

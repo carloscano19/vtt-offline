@@ -48,6 +48,11 @@ class ProceduralEffectNode extends Container {
   private spikesLandedHoles = new Set<string>();
   public showAnimCtrl = new ShowAnimationController();
   private prevVisibleToPlayers?: boolean;
+  private visCacheX = NaN;
+  private visCacheY = NaN;
+  private visCacheFog = false;
+  private visCacheRegion: ExploredMultiPolygon | undefined = undefined;
+  private visCacheInside = true;
 
   constructor(entityId: string) {
     super();
@@ -118,11 +123,22 @@ class ProceduralEffectNode extends Container {
     } else {
       let target = entity.visibleToPlayers ? 1.0 : 0.0;
       if (fogEnabled && target > 0) {
-        const pt = { x: entity.x, y: entity.y };
-        const isInside = totalVisibleRegion && totalVisibleRegion.length > 0
-          ? isPointInMultiPolygon(pt, totalVisibleRegion)
-          : false;
-        if (!isInside) {
+        if (
+          this.visCacheX !== entity.x ||
+          this.visCacheY !== entity.y ||
+          this.visCacheFog !== fogEnabled ||
+          this.visCacheRegion !== totalVisibleRegion
+        ) {
+          this.visCacheX = entity.x;
+          this.visCacheY = entity.y;
+          this.visCacheFog = fogEnabled;
+          this.visCacheRegion = totalVisibleRegion;
+          this.visCacheInside =
+            totalVisibleRegion && totalVisibleRegion.length > 0
+              ? isPointInMultiPolygon({ x: entity.x, y: entity.y }, totalVisibleRegion)
+              : false;
+        }
+        if (!this.visCacheInside) {
           target = 0.0;
         }
       }
@@ -1421,9 +1437,17 @@ export class EffectsLayer extends Container {
     fogEnabled = true,
     totalVisibleRegion?: ExploredMultiPolygon
   ) {
-    const effectEntities = entities.filter(
-      (e) => e.type === 'effect' && ((this.isMaster && !isPlayerPreview) || e.visibleToPlayers !== false)
-    );
+    const effectEntities: Entity[] = [];
+    for (let i = 0; i < entities.length; i++) {
+      const e = entities[i];
+      if (e.type === 'effect' && ((this.isMaster && !isPlayerPreview) || e.visibleToPlayers !== false)) {
+        effectEntities.push(e);
+      }
+    }
+
+    if (effectEntities.length === 0 && this.effectNodes.size === 0) {
+      return;
+    }
 
     const currentIds = new Set<string>();
 

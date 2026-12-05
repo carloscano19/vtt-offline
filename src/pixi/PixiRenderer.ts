@@ -69,6 +69,24 @@ export class PixiRenderer {
   private lastShowFarLightsInLoS = false;
   private lastShowDebugOverlay = true;
 
+  // Referencias del último sync completo para activar fast-path cuando solo cambia la cámara
+  private hasCompletedFirstSync = false;
+  private lastSyncEntitiesRef: any = null;
+  private lastSyncFogRef: any = null;
+  private lastSyncAmbientRef: any = null;
+  private lastSyncGridRef: any = null;
+  private lastSyncWeatherRef: any = null;
+  private lastSyncRulerRef: any = null;
+  private lastSyncSelectedIdsRef: any = null;
+  private lastSyncDraftWallPointsRef: any = null;
+  private lastSyncShowPlayerFrame = true;
+  private lastSyncActiveTool = 'select';
+  private lastSyncFogDragRectRef: any = null;
+  private lastSyncTokenNameVis: any = null;
+  private lastSyncOnlineRoomOpen = false;
+  private lastSyncScreenW = 0;
+  private lastSyncScreenH = 0;
+
   constructor(isMaster: boolean) {
     this.isMaster = isMaster;
   }
@@ -214,24 +232,22 @@ export class PixiRenderer {
         }
 
         if (this.lastWeather && this.lastCamera) {
-          this.weatherLayer?.update(
-            this.lastWeather,
-            this.lastCamera,
-            this.app.screen.width,
-            this.app.screen.height,
-            deltaSec
-          );
+          const hasActiveWeather =
+            (this.lastWeather.rain?.enabled && this.lastWeather.rain.intensity > 0) ||
+            (this.lastWeather.snow?.enabled && this.lastWeather.snow.intensity > 0) ||
+            (this.lastWeather.wind?.enabled && this.lastWeather.wind.intensity > 0);
+          if (hasActiveWeather) {
+            this.weatherLayer?.update(
+              this.lastWeather,
+              this.lastCamera,
+              this.app.screen.width,
+              this.app.screen.height,
+              deltaSec
+            );
+          }
         }
 
-        if (this.lastAmbient && this.lastLights && this.lastWorldBounds) {
-          this.ambientLayer?.update(
-            this.lastAmbient,
-            this.lastLights,
-            this.lastWorldBounds,
-            deltaSec,
-            this.lastVisibilities || []
-          );
-        }
+        this.ambientLayer?.tick(deltaSec);
 
         if (this.lastEntities && this.lastGridSize) {
           this.doorsLayer?.update(
@@ -331,10 +347,68 @@ export class PixiRenderer {
       : game.playerCamera;
 
     // Actualizar transformaciones de la cámara en el contenedor del mundo
+    const prevCamera = this.lastCamera;
     const zoom = Math.max(0.05, camera.zoom);
     this.worldContainer.scale.set(zoom);
     this.worldContainer.x = width / 2 - camera.x * zoom;
     this.worldContainer.y = height / 2 - camera.y * zoom;
+
+    const isRoomOpen = Boolean(
+      game.onlineRoomOpen ||
+      (typeof window !== 'undefined' && window.location.search.includes('play='))
+    );
+    const tokenNameVis = game.tokenNameVisibility || 'master_only';
+
+    // Fast-path de cámara: si únicamente cambió la cámara (pan/zoom o marco de TV) sin cambios en
+    // entidades, niebla, luces, herramientas ni selección, evitamos recomputar visión/luces/niebla.
+    const isCameraOnlyChange =
+      this.hasCompletedFirstSync &&
+      game.entities === this.lastSyncEntitiesRef &&
+      game.fog === this.lastSyncFogRef &&
+      game.ambient === this.lastSyncAmbientRef &&
+      game.grid === this.lastSyncGridRef &&
+      game.weather === this.lastSyncWeatherRef &&
+      ruler === this.lastSyncRulerRef &&
+      selectedIds === this.lastSyncSelectedIdsRef &&
+      showDebugOverlay === this.lastShowDebugOverlay &&
+      activeDraftWallPoints === this.lastSyncDraftWallPointsRef &&
+      isPlayerPreview === this.lastIsPlayerPreview &&
+      showPlayerFrame === this.lastSyncShowPlayerFrame &&
+      activeTool === this.lastSyncActiveTool &&
+      fogDragRect === this.lastSyncFogDragRectRef &&
+      tokenNameVis === this.lastSyncTokenNameVis &&
+      isRoomOpen === this.lastSyncOnlineRoomOpen &&
+      width === this.lastSyncScreenW &&
+      height === this.lastSyncScreenH;
+
+    if (isCameraOnlyChange) {
+      const prevZoom = prevCamera ? Math.max(0.05, prevCamera.zoom) : zoom;
+      const zoomChanged = Math.abs(zoom - prevZoom) > 1e-6;
+      const gridSize = this.lastGridSize || game.grid.size || 70;
+      const clipGrid = (!this.isMaster || isPlayerPreview) && game.fog.enabled;
+
+      this.lastCamera = camera;
+      this.gridLayer.update(game.grid, camera, width, height, clipGrid ? this.lastWorldBounds ?? undefined : undefined);
+      this.playerFrameLayout.update(game.playerCamera, game.playerViewport, showPlayerFrame && !isPlayerPreview);
+
+      if (zoomChanged) {
+        this.tokensLayer.syncEntities(
+          game.entities,
+          selectedIds,
+          this.lastVisibilities || [],
+          isPlayerPreview,
+          game.fog.enabled,
+          gridSize,
+          camera.zoom,
+          this.fogLayer.getVisibleRegion()
+        );
+        this.movementPathLayer.update(game.entities, game.grid.size, camera.zoom, isRoomOpen);
+        this.rulerLayer.update(ruler, game.grid.size, camera.zoom);
+        const selectedEntities = game.entities.filter((e) => selectedIds.includes(e.id));
+        this.gizmoLayer.update(isPlayerPreview ? [] : selectedEntities, game.entities, camera.zoom, gridSize);
+      }
+      return;
+    }
 
     // 1. Calcular o recuperar polígonos de visión de tokens de jugador
     const gridSize = game.grid.size || 70;
@@ -429,10 +503,6 @@ export class PixiRenderer {
     );
     this.ambientLayer.update(game.ambient, lights, worldBounds, 0.016, visibilities);
     this.weatherLayer.update(game.weather, camera, width, height, 0.016);
-    const isRoomOpen = Boolean(
-      game.onlineRoomOpen ||
-      (typeof window !== 'undefined' && window.location.search.includes('play='))
-    );
     this.movementPathLayer.update(game.entities, game.grid.size, camera.zoom, isRoomOpen);
     this.lightsLayer.update(game.entities, selectedIds, isPlayerPreview);
     this.wallsLayer.update(game.entities, selectedIds, activeDraftWallPoints);
@@ -446,6 +516,24 @@ export class PixiRenderer {
 
     // Capa de herramientas de niebla (solo Máster)
     this.fogToolLayer.update(activeTool, game.fog.revealed ?? [], fogDragRect, isPlayerPreview);
+
+    // Guardar referencias del último sync completo para habilitar fast-path de cámara
+    this.hasCompletedFirstSync = true;
+    this.lastSyncEntitiesRef = game.entities;
+    this.lastSyncFogRef = game.fog;
+    this.lastSyncAmbientRef = game.ambient;
+    this.lastSyncGridRef = game.grid;
+    this.lastSyncWeatherRef = game.weather;
+    this.lastSyncRulerRef = ruler;
+    this.lastSyncSelectedIdsRef = selectedIds;
+    this.lastSyncDraftWallPointsRef = activeDraftWallPoints;
+    this.lastSyncShowPlayerFrame = showPlayerFrame;
+    this.lastSyncActiveTool = activeTool;
+    this.lastSyncFogDragRectRef = fogDragRect;
+    this.lastSyncTokenNameVis = tokenNameVis;
+    this.lastSyncOnlineRoomOpen = isRoomOpen;
+    this.lastSyncScreenW = width;
+    this.lastSyncScreenH = height;
   }
 
   public async destroy() {

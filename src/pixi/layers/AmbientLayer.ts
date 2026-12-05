@@ -71,6 +71,13 @@ export class AmbientLayer extends Container {
   // Mapa de transición suave de visibilidad (0.6s) para cada luz en la tele
   private lightFadeMap = new Map<string, { current: number; target: number }>();
 
+  // Cache ligera para tick() a 60 fps sin recomputar claves ni hashes de polígonos
+  private lastTransitionDuration = 2.0;
+  private lastLights: LightVisibility[] = [];
+  private lastIlluminatingTokens: TokenVisibility[] = [];
+  private hasFlickeringLights = false;
+  private hasInitializedUpdate = false;
+
   private timeSec = 0;
 
   constructor(isMaster: boolean) {
@@ -157,11 +164,13 @@ export class AmbientLayer extends Container {
 
     // 2. Interpolar suavemente (2s para presets, 0.2s para ajustes manuales en custom)
     const transitionDuration = preset === 'custom' ? 0.2 : 2.0;
-    const factor = Math.min(1.0, deltaSeconds / transitionDuration);
-    this.currentR += (this.targetR - this.currentR) * factor;
-    this.currentG += (this.targetG - this.currentG) * factor;
-    this.currentB += (this.targetB - this.currentB) * factor;
-    this.currentDarkness += (this.targetDarkness - this.currentDarkness) * factor;
+    this.lastTransitionDuration = transitionDuration;
+    this.lastLights = lights;
+    this.lastIlluminatingTokens = illuminatingTokens;
+    this.hasFlickeringLights = lights.some((l) => Boolean(l.flicker));
+    this.hasInitializedUpdate = true;
+
+    this.stepColorTransition(deltaSeconds, transitionDuration);
 
     // 3. Clave para invalidar cálculo de polígonos (solo si cambian luces, tokens con visión o bounds)
     const bx = Number.isFinite(bounds.x) ? Math.round(bounds.x) : -2000;
@@ -400,6 +409,64 @@ export class AmbientLayer extends Container {
     }
 
     // 6. Animación ligera por fotograma: alfas, tintes suaves y parpadeo (sin tocar geometría ni máscaras)
+    this.applyDynamicVisuals(lights, illuminatingTokens, deltaSeconds);
+  }
+
+  private stepColorTransition(deltaSeconds: number, transitionDuration: number) {
+    const factor = Math.min(1.0, deltaSeconds / transitionDuration);
+    this.currentR += (this.targetR - this.currentR) * factor;
+    this.currentG += (this.targetG - this.currentG) * factor;
+    this.currentB += (this.targetB - this.currentB) * factor;
+    this.currentDarkness += (this.targetDarkness - this.currentDarkness) * factor;
+
+    // Snap limpio al objetivo para evitar trabajo infinito en el ticker cuando ya convergió
+    if (Math.abs(this.targetR - this.currentR) < 0.25) this.currentR = this.targetR;
+    if (Math.abs(this.targetG - this.currentG) < 0.25) this.currentG = this.targetG;
+    if (Math.abs(this.targetB - this.currentB) < 0.25) this.currentB = this.targetB;
+    if (Math.abs(this.targetDarkness - this.currentDarkness) < 0.0005) this.currentDarkness = this.targetDarkness;
+  }
+
+  /**
+   * Actualización ligera para el ticker de 60 fps:
+   * solo corre si hay transición de oscuridad, parpadeo (flicker) o fade de visibilidad en curso.
+   * No recalcula claves ni hashes de polígonos.
+   */
+  public tick(deltaSeconds: number = 0.016): boolean {
+    if (!this.hasInitializedUpdate) return false;
+
+    const isTransitioning =
+      this.currentR !== this.targetR ||
+      this.currentG !== this.targetG ||
+      this.currentB !== this.targetB ||
+      this.currentDarkness !== this.targetDarkness;
+
+    let isFading = false;
+    if (!this.isMaster) {
+      for (const fade of this.lightFadeMap.values()) {
+        if (Math.abs(fade.target - fade.current) > 0.0005) {
+          isFading = true;
+          break;
+        }
+      }
+    }
+
+    if (!isTransitioning && !isFading && !this.hasFlickeringLights) {
+      return false;
+    }
+
+    this.timeSec += deltaSeconds;
+    if (isTransitioning) {
+      this.stepColorTransition(deltaSeconds, this.lastTransitionDuration);
+    }
+    this.applyDynamicVisuals(this.lastLights, this.lastIlluminatingTokens, deltaSeconds);
+    return true;
+  }
+
+  private applyDynamicVisuals(
+    lights: LightVisibility[],
+    illuminatingTokens: TokenVisibility[],
+    deltaSeconds: number
+  ) {
     const tintR = Math.round(this.currentR * 0.22);
     const tintG = Math.round(this.currentG * 0.22);
     const tintB = Math.round(this.currentB * 0.22);
