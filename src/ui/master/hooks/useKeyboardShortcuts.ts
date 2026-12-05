@@ -23,7 +23,16 @@ export function useKeyboardShortcuts() {
       if ((e.key === 'Delete' || e.key === 'Backspace') && !isInput) {
         if (selectedEntityIds.length > 0) {
           e.preventDefault();
-          removeEntities(selectedEntityIds);
+          const idsToRemove =
+            selectedEntityIds.length > 1
+              ? selectedEntityIds.filter((id) => {
+                  const ent = game.entities.find((item) => item.id === id);
+                  return ent && !ent.locked;
+                })
+              : selectedEntityIds;
+          if (idsToRemove.length > 0) {
+            removeEntities(idsToRemove);
+          }
           clearSelection();
         }
         return;

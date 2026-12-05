@@ -169,6 +169,11 @@ interface GameStoreState {
   // Entidades
   addEntity: (entity: Entity) => void;
   updateEntity: (id: string, partial: Partial<Entity>, recordHistory?: boolean) => void;
+  updateEntitiesBatch: (
+    updates: Array<{ id: string; partial: Partial<Entity> }>,
+    recordHistory?: boolean,
+    historyEntitiesOverride?: Entity[]
+  ) => void;
   removeEntities: (ids: string[]) => void;
   toggleEntityLock: (id: string) => void;
   toggleEntityVisibility: (id: string) => void;
@@ -412,6 +417,45 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         }
         return updated;
       });
+
+      return {
+        game: {
+          ...state.game,
+          entities,
+          updatedAt: Date.now()
+        },
+        past,
+        future: recordHistory ? [] : state.future
+      };
+    });
+  },
+
+  updateEntitiesBatch: (updates, recordHistory = false, historyEntitiesOverride) => {
+    if (!updates || updates.length === 0) return;
+    set((state) => {
+      const updateMap = new Map<string, Partial<Entity>>();
+      for (const u of updates) {
+        updateMap.set(u.id, u.partial);
+      }
+
+      const past = recordHistory
+        ? [
+            ...state.past,
+            historyEntitiesOverride
+              ? { entities: historyEntitiesOverride, fog: { ...state.game.fog } }
+              : createHistorySnapshot(state.game)
+          ]
+        : state.past;
+
+      let changed = false;
+      const entities = state.game.entities.map((ent) => {
+        const partial = updateMap.get(ent.id);
+        if (!partial) return ent;
+        changed = true;
+        return { ...ent, ...partial };
+      });
+
+      if (!changed) return state;
 
       return {
         game: {

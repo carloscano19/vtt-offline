@@ -111,11 +111,22 @@ export const PlayersApp: React.FC = () => {
       }
     });
 
-    // 1b. Recibir sincronización ligera de movimiento durante arrastre
+    // 1b. Recibir sincronización ligera de movimiento durante arrastre (individual y en grupo)
     const cleanupEntityPos = syncChannel.onEntityPos(({ id, x, y }) => {
       const exists = useGameStore.getState().game.entities.some((ent) => ent.id === id);
       if (!exists) return;
       useGameStore.getState().updateEntity(id, { x, y }, false);
+    });
+
+    const cleanupEntitiesPos = syncChannel.onEntitiesPos((positions) => {
+      if (!positions || positions.length === 0) return;
+      const entityIds = new Set(useGameStore.getState().game.entities.map((ent) => ent.id));
+      const updates = positions
+        .filter((p) => entityIds.has(p.id))
+        .map((p) => ({ id: p.id, partial: { x: p.x, y: p.y } }));
+      if (updates.length > 0) {
+        useGameStore.getState().updateEntitiesBatch(updates, false);
+      }
     });
 
     // 2. Recibir sincronización de regla desde el máster
@@ -162,6 +173,7 @@ export const PlayersApp: React.FC = () => {
     return () => {
       cleanupState();
       cleanupEntityPos();
+      cleanupEntitiesPos();
       cleanupRuler();
       cleanupCamera();
       cleanupAsset();
