@@ -59,6 +59,7 @@ import { shouldTrimAsset, trimTokenImage } from '../../../utils/tokenImageTrimme
 import { getMediaDimensions } from '../../../utils/mediaDimensions';
 import { cleanTokenName, resolveTokenDisplayName } from '../../../utils/tokenName';
 import { getAllAssets } from '../../../db/dexie';
+import { privateMessagingManager } from '../../../modules/online/privateMessagingManager';
 import { syncChannel } from '../../../modules/sync/syncChannel';
 import { EyeDropperButton } from '../../common/EyeDropperButton';
 
@@ -87,6 +88,16 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
   const setShowPlayerFrame = useUIStore((s) => s.setShowPlayerFrame);
   const showResetFogConfirm = useUIStore((s) => s.showResetFogConfirm);
   const setShowResetFogConfirm = useUIStore((s) => s.setShowResetFogConfirm);
+  const openPrivateMessagesModal = useUIStore((s) => s.openPrivateMessagesModal);
+  const [privateUnreadCount, setPrivateUnreadCount] = useState(
+    () => privateMessagingManager.getMasterSnapshot().totalUnread
+  );
+
+  useEffect(() => {
+    return privateMessagingManager.onMasterUpdate((snap) => {
+      setPrivateUnreadCount(snap.totalUnread);
+    });
+  }, []);
 
   const [isCloudConnected, setIsCloudConnected] = useState(authManager.isAuthenticated());
   useEffect(() => {
@@ -746,6 +757,26 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
         >
           {game.remotePlayersFrozen ? <Play className="w-4 h-4 text-rose-300" /> : <Pause className="w-4 h-4 text-slate-400" />}
           <span className="hidden md:inline">{game.remotePlayersFrozen ? 'Pausado' : 'Pausa'}</span>
+        </button>
+
+        {/* Botón Mensaje privado a jugador */}
+        <button
+          type="button"
+          onClick={() => openPrivateMessagesModal(null)}
+          className={`relative px-2.5 py-1.5 rounded text-xs font-semibold flex items-center gap-1.5 border transition-all active:scale-95 cursor-pointer ${
+            privateUnreadCount > 0
+              ? 'bg-indigo-600/80 hover:bg-indigo-500 text-white border-indigo-400 shadow-sm'
+              : 'bg-slate-800 hover:bg-slate-700 text-indigo-300 border-slate-700'
+          }`}
+          title="Enviar un mensaje privado a un jugador (solo lo recibe su móvil, nunca la tele ni otros jugadores)"
+        >
+          <span aria-hidden="true">✉</span>
+          <span className="hidden md:inline">Mensaje</span>
+          {privateUnreadCount > 0 && (
+            <span className="px-1.5 py-0.2 rounded-full bg-emerald-400 text-slate-950 text-[10px] font-extrabold leading-tight">
+              {privateUnreadCount}
+            </span>
+          )}
         </button>
 
         <div className="w-[1px] h-6 bg-slate-700/80 mx-0.5" />

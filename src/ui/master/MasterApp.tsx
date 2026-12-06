@@ -7,6 +7,11 @@ import { DtpCombatSidebar } from './components/dtp/DtpCombatSidebar';
 import { DtpBestiaryLinkerModal } from './components/dtp/DtpBestiaryLinkerModal';
 import { DtpCalculatorModal } from './components/dtp/DtpCalculatorModal';
 import { DtpBestiaryPromptBanner } from './components/dtp/DtpBestiaryPromptBanner';
+import { PrivateMessagesModal } from './components/PrivateMessagesModal';
+import { PlayerLinkQrModal } from './components/PlayerLinkQrModal';
+import { onlineRoomManager } from '../../modules/online/onlineRoomManager';
+import { privateMessagingManager } from '../../modules/online/privateMessagingManager';
+import { resolveTokenDisplayName } from '../../utils/tokenName';
 import { PixiCanvas } from '../../pixi/PixiCanvas';
 import { CanvasErrorBoundary } from '../common/CanvasErrorBoundary';
 import { GridModal } from './components/GridModal';
@@ -59,6 +64,42 @@ export const MasterApp: React.FC = () => {
       setIsAuthReady(true);
     });
   }, []);
+
+  // Sincronizar canales privados por jugador cuando la Sala Online está abierta
+  useEffect(() => {
+    const syncChannels = () => {
+      const code = onlineRoomManager.getRoomCode();
+      if (!code) {
+        privateMessagingManager.syncMasterChannels(null, []);
+        return;
+      }
+      const players: Array<{ playerName: string; tokenName?: string }> = [];
+      for (const ent of game.entities) {
+        if (ent.type === 'token' && ent.controlledBy && ent.controlledBy.trim()) {
+          players.push({
+            playerName: ent.controlledBy.trim(),
+            tokenName: resolveTokenDisplayName(ent.name)
+          });
+        }
+      }
+      privateMessagingManager.syncMasterChannels(code, players);
+    };
+
+    syncChannels();
+    const unsubStatus = onlineRoomManager.onConnectionStatus(() => syncChannels());
+    const unsubReply = privateMessagingManager.onMasterIncomingReply((msg) => {
+      if (!useUIStore.getState().showPrivateMessagesModal) {
+        useUIStore
+          .getState()
+          .addToast(`✉ Respuesta privada de ${msg.senderName}: ${msg.text.slice(0, 60)}`, 'info', 5000);
+      }
+    });
+
+    return () => {
+      unsubStatus();
+      unsubReply();
+    };
+  }, [game.entities, game.onlineRoomOpen]);
 
   // Detección de máster único por BroadcastChannel
   useEffect(() => {
@@ -290,6 +331,8 @@ export const MasterApp: React.FC = () => {
       <DtpBestiaryLinkerModal />
       <DtpCalculatorModal />
       <DtpBestiaryPromptBanner />
+      <PrivateMessagesModal />
+      <PlayerLinkQrModal />
 
       {/* Contador de FPS activado con tecla F */}
       {showFps && <FpsCounter />}

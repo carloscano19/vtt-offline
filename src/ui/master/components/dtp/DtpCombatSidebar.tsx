@@ -8,9 +8,11 @@ import {
   Database,
   Edit3,
   HelpCircle,
+  Mail,
   Maximize2,
   PanelLeftClose,
   PanelLeftOpen,
+  QrCode,
   RefreshCw,
   Skull,
   Swords,
@@ -22,6 +24,10 @@ import { getAsset } from '../../../../db/dexie';
 import { ARMOR_NAMES } from '../../../../modules/dtp/dtpTables';
 import { BestiaryLoadResult, loadBestiary } from '../../../../modules/dtp/bestiaryService';
 import { resolveTokenDisplayName } from '../../../../utils/tokenName';
+import {
+  normalizePlayerKey,
+  privateMessagingManager
+} from '../../../../modules/online/privateMessagingManager';
 import { DtpTokenSheetEditor } from './DtpTokenSheetEditor';
 import { DtpCalculatorPanel } from './DtpCalculatorPanel';
 import { DeathCinematicPopover } from '../DeathCinematicPopover';
@@ -133,6 +139,22 @@ export const DtpCombatSidebar: React.FC = () => {
   const selectEntity = useUIStore((s) => s.selectEntity);
   const selectedEntityIds = useUIStore((s) => s.selectedEntityIds);
   const setHoveredDtpEntityId = useUIStore((s) => s.setHoveredDtpEntityId);
+  const openPrivateMessagesModal = useUIStore((s) => s.openPrivateMessagesModal);
+  const openPlayerLinkModal = useUIStore((s) => s.openPlayerLinkModal);
+
+  const [pmConnectedKeys, setPmConnectedKeys] = useState<string[]>(
+    () => privateMessagingManager.getMasterSnapshot().connectedPlayerKeys
+  );
+  const [pmUnreadByPlayer, setPmUnreadByPlayer] = useState<Record<string, number>>(
+    () => privateMessagingManager.getMasterSnapshot().unreadByPlayer
+  );
+
+  useEffect(() => {
+    return privateMessagingManager.onMasterUpdate((snap) => {
+      setPmConnectedKeys(snap.connectedPlayerKeys);
+      setPmUnreadByPlayer(snap.unreadByPlayer);
+    });
+  }, []);
 
   const [pjsOpen, setPjsOpen] = useState(true);
   const [enemiesOpen, setEnemiesOpen] = useState(true);
@@ -516,6 +538,22 @@ export const DtpCombatSidebar: React.FC = () => {
                           <div className="text-[16px] font-bold text-white truncate leading-tight">
                             {displayName}
                           </div>
+                          {pj.controlledBy && pj.controlledBy.trim() && (() => {
+                            const ctrlName = pj.controlledBy.trim();
+                            const ctrlKey = normalizePlayerKey(ctrlName);
+                            const isOnline = pmConnectedKeys.includes(ctrlKey);
+                            return (
+                              <div className="flex items-center gap-1.5 mt-0.5 text-[11px] text-slate-400">
+                                <span
+                                  className={`w-2 h-2 rounded-full shrink-0 ${
+                                    isOnline ? 'bg-emerald-400' : 'bg-slate-600'
+                                  }`}
+                                  title={isOnline ? 'Móvil conectado en privado' : 'Móvil desconectado'}
+                                />
+                                <span className="truncate">{ctrlName}</span>
+                              </div>
+                            );
+                          })()}
                         </div>
                       </div>
 
@@ -563,6 +601,49 @@ export const DtpCombatSidebar: React.FC = () => {
                           >
                             <Swords className="w-4 h-4" />
                           </button>
+                          {(() => {
+                            const ctrlName = pj.controlledBy?.trim() || '';
+                            const ctrlKey = normalizePlayerKey(ctrlName);
+                            const unread = ctrlKey ? pmUnreadByPlayer[ctrlKey] || 0 : 0;
+                            return (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openPrivateMessagesModal(ctrlName || displayName)}
+                                  className={`relative h-9 w-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                                    unread > 0
+                                      ? 'bg-indigo-600 text-white ring-1 ring-emerald-400'
+                                      : 'bg-slate-800 hover:bg-indigo-700/70 text-indigo-300'
+                                  }`}
+                                  title={
+                                    ctrlName
+                                      ? `Enviar mensaje privado a ${ctrlName}`
+                                      : `Enviar mensaje privado (${displayName})`
+                                  }
+                                  aria-label="Enviar mensaje privado"
+                                >
+                                  <Mail className="w-4 h-4" />
+                                  {unread > 0 && (
+                                    <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-emerald-400 text-slate-950 text-[9px] font-extrabold flex items-center justify-center">
+                                      {unread}
+                                    </span>
+                                  )}
+                                </button>
+                                {ctrlName && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openPlayerLinkModal(ctrlName, displayName)}
+                                    className="h-9 px-2 rounded-lg flex items-center gap-1 bg-slate-800 hover:bg-sky-700/70 text-sky-300 hover:text-white text-[11px] font-semibold cursor-pointer"
+                                    title={`Enlace del jugador y código QR personal de ${ctrlName}`}
+                                    aria-label={`Enlace del jugador de ${ctrlName}`}
+                                  >
+                                    <QrCode className="w-3.5 h-3.5 shrink-0" />
+                                    <span className="hidden sm:inline">Enlace</span>
+                                  </button>
+                                )}
+                              </>
+                            );
+                          })()}
                           <button
                             type="button"
                             onClick={() =>

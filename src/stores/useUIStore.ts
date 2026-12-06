@@ -97,6 +97,11 @@ interface UIStoreState {
   dtpBestiaryPrompt: DtpBestiaryPrompt | null;
   hoveredDtpEntityId: string | null;
 
+  // Mensajes privados y enlace QR personal por jugador (solo máster)
+  showPrivateMessagesModal: boolean;
+  privateMessageTargetPlayer: string | null;
+  playerLinkModalTarget: { playerName: string; tokenName?: string } | null;
+
   // Acciones
   setActiveTool: (tool: ActiveTool) => void;
   setSelectedEntityIds: (ids: string[]) => void;
@@ -146,6 +151,10 @@ interface UIStoreState {
   setDtpBestiaryPrompt: (prompt: DtpBestiaryPrompt | null) => void;
   dismissDtpBestiaryPrompt: () => void;
   setHoveredDtpEntityId: (id: string | null) => void;
+  openPrivateMessagesModal: (playerName?: string | null) => void;
+  closePrivateMessagesModal: () => void;
+  openPlayerLinkModal: (playerName: string, tokenName?: string) => void;
+  closePlayerLinkModal: () => void;
 }
 
 export const useUIStore = create<UIStoreState>((set) => ({
@@ -174,6 +183,9 @@ export const useUIStore = create<UIStoreState>((set) => ({
   dtpBestiaryLinkerTokenId: null,
   dtpBestiaryPrompt: null,
   hoveredDtpEntityId: null,
+  showPrivateMessagesModal: false,
+  privateMessageTargetPlayer: null,
+  playerLinkModalTarget: null,
 
   ruler: {
     active: false,
@@ -377,5 +389,16 @@ export const useUIStore = create<UIStoreState>((set) => ({
   closeDtpBestiaryLinker: () => set({ dtpBestiaryLinkerTokenId: null }),
   setDtpBestiaryPrompt: (prompt) => set({ dtpBestiaryPrompt: prompt }),
   dismissDtpBestiaryPrompt: () => set({ dtpBestiaryPrompt: null }),
-  setHoveredDtpEntityId: (id) => set({ hoveredDtpEntityId: id })
+  setHoveredDtpEntityId: (id) => set({ hoveredDtpEntityId: id }),
+  openPrivateMessagesModal: (playerName = null) =>
+    set({
+      showPrivateMessagesModal: true,
+      privateMessageTargetPlayer: playerName
+    }),
+  closePrivateMessagesModal: () => set({ showPrivateMessagesModal: false }),
+  openPlayerLinkModal: (playerName, tokenName) =>
+    set({
+      playerLinkModalTarget: { playerName, tokenName }
+    }),
+  closePlayerLinkModal: () => set({ playerLinkModalTarget: null })
 }));

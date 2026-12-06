@@ -1,5 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { onlineRoomManager, RemoteUser } from '../../../modules/online/onlineRoomManager';
+import {
+  getSavedMasterRoomCode,
+  privateMessagingManager,
+  saveMasterRoomCode
+} from '../../../modules/online/privateMessagingManager';
 import { useGameStore } from '../../../stores/useGameStore';
 import { Globe, Copy, Check, Users, X, AlertTriangle, ShieldCheck, DoorClosed } from 'lucide-react';
 
@@ -36,11 +41,13 @@ export const OnlineRoomModal: React.FC<OnlineRoomModalProps> = ({ isOpen, onClos
   const origin = typeof window !== 'undefined' ? window.location.origin : 'https://vtt-offline.vercel.app';
   const shareableUrl = roomCode ? `${origin}/?play=${roomCode}` : '';
 
-  const handleCreateRoom = async () => {
+  const handleCreateRoom = async (forceNewCode = false) => {
     setIsCreating(true);
     setWarning(null);
     try {
-      const code = await onlineRoomManager.openRoom();
+      const savedCode = forceNewCode ? undefined : getSavedMasterRoomCode() || undefined;
+      const code = await onlineRoomManager.openRoom(savedCode);
+      saveMasterRoomCode(code);
       setRoomCode(code);
       useGameStore.getState().setOnlineRoomOpen(true);
       // Emitir estado actual
@@ -55,6 +62,7 @@ export const OnlineRoomModal: React.FC<OnlineRoomModalProps> = ({ isOpen, onClos
   };
 
   const handleCloseRoom = async () => {
+    privateMessagingManager.closeAllMasterChannels();
     await onlineRoomManager.closeRoom();
     useGameStore.getState().setOnlineRoomOpen(false);
     setRoomCode(null);
@@ -119,7 +127,7 @@ export const OnlineRoomModal: React.FC<OnlineRoomModalProps> = ({ isOpen, onClos
             <div className="pt-2">
               <button
                 type="button"
-                onClick={handleCreateRoom}
+                onClick={() => handleCreateRoom(false)}
                 disabled={isCreating}
                 className="w-full py-2.5 px-4 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-semibold text-sm shadow-lg transition-all active:scale-98 cursor-pointer flex items-center justify-center gap-2"
               >

@@ -31,7 +31,8 @@ import {
   ArrowUpToLine,
   ArrowDownToLine,
   ZoomIn,
-  Skull
+  Skull,
+  QrCode
 } from 'lucide-react';
 import { TokenSide, recalculateDoorEndpoints, getDefaultSnapToGrid, ShowAnimationType, DoorType, SlidingMaterial } from '../../../types/entity';
 import { onlineRoomManager, RemoteUser } from '../../../modules/online/onlineRoomManager';
@@ -660,47 +661,63 @@ export const PropertiesTab: React.FC = () => {
           </div>
 
           {Boolean(selectedEntity.controlledBy && selectedEntity.controlledBy.trim()) && (
-            <div className="grid grid-cols-2 gap-2 pt-1">
-              <div>
-                <label className="text-slate-400 text-xs font-medium block mb-1">Casillas / turno</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={99}
-                  value={selectedEntity.movementBudget ?? 7}
-                  onChange={(e) => {
-                    const num = Math.max(1, parseInt(e.target.value, 10) || 7);
-                    handleUpdate({
-                      movementBudget: num,
-                      movementState: {
-                        remaining: num,
-                        path: []
-                      }
-                    });
-                  }}
-                  className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-xs text-slate-200 focus:outline-none focus:border-sky-500 font-mono"
-                />
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  useUIStore
+                    .getState()
+                    .openPlayerLinkModal(selectedEntity.controlledBy!.trim(), selectedEntity.name)
+                }
+                className="w-full py-2 px-3 rounded-lg bg-sky-950/70 hover:bg-sky-900/80 border border-sky-600/60 text-sky-200 hover:text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                title="Mostrar código QR y enlace personal de este jugador para su móvil"
+              >
+                <QrCode className="w-4 h-4 text-sky-400" />
+                <span>Enlace del jugador</span>
+              </button>
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <div>
+                  <label className="text-slate-400 text-xs font-medium block mb-1">Casillas / turno</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={99}
+                    value={selectedEntity.movementBudget ?? 7}
+                    onChange={(e) => {
+                      const num = Math.max(1, parseInt(e.target.value, 10) || 7);
+                      handleUpdate({
+                        movementBudget: num,
+                        movementState: {
+                          remaining: num,
+                          path: []
+                        }
+                      });
+                    }}
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-xs text-slate-200 focus:outline-none focus:border-sky-500 font-mono"
+                  />
+                </div>
+                <div className="flex flex-col justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const budget = selectedEntity.movementBudget ?? 7;
+                      handleUpdate({
+                        movementState: {
+                          remaining: budget,
+                          path: []
+                        }
+                      });
+                    }}
+                    className="w-full py-1.5 px-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded text-xs font-medium flex items-center justify-center gap-1 transition-colors"
+                    title="Restablece el presupuesto y borra el camino verde de este token"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Reiniciar</span>
+                  </button>
+                </div>
               </div>
-              <div className="flex flex-col justify-end">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const budget = selectedEntity.movementBudget ?? 7;
-                    handleUpdate({
-                      movementState: {
-                        remaining: budget,
-                        path: []
-                      }
-                    });
-                  }}
-                  className="w-full py-1.5 px-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded text-xs font-medium flex items-center justify-center gap-1 transition-colors"
-                  title="Restablece el presupuesto y borra el camino verde de este token"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Reiniciar</span>
-                </button>
-              </div>
-            </div>
+            </>
           )}
         </div>
       )}
