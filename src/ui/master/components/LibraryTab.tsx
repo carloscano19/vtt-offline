@@ -7,6 +7,7 @@ import { parseUVTT } from '../../../modules/import/uvttParser';
 import { Entity } from '../../../types/entity';
 import { parseColor, colorToHex } from '../../../utils/color';
 import { cloudSync, SyncStatus } from '../../../modules/sync/cloudSync';
+import { onCloudStorageChanged } from '../../../modules/sync/cloudStorageCleanup';
 import { authManager } from '../../../modules/auth/authManager';
 import { AuthModal } from './AuthModal';
 import { StorageIndicator } from './StorageIndicator';
@@ -53,9 +54,13 @@ export const LibraryTab: React.FC = () => {
       setCurrentUser(user);
       loadAssets();
     });
+    const unbindStorage = onCloudStorageChanged(() => {
+      loadAssets();
+    });
     return () => {
       unbindSync();
       unbindAuth();
+      unbindStorage();
     };
   }, []);
 

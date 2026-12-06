@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { cloudSync, formatStorageBytes, SyncStatus } from '../../../modules/sync/cloudSync';
+import { onCloudStorageChanged } from '../../../modules/sync/cloudStorageCleanup';
 import { authManager } from '../../../modules/auth/authManager';
 import { HardDrive, AlertCircle } from 'lucide-react';
+import { CloudStorageCleanupModal } from './CloudStorageCleanupModal';
 
 interface StorageIndicatorProps {
   compact?: boolean;
@@ -10,6 +12,7 @@ interface StorageIndicatorProps {
 export const StorageIndicator: React.FC<StorageIndicatorProps> = ({ compact = false }) => {
   const [currentUser, setCurrentUser] = useState(authManager.getUser());
   const [syncStatus, setSyncStatus] = useState<SyncStatus>(cloudSync.getStatus());
+  const [cleanupOpen, setCleanupOpen] = useState(false);
   const [usage, setUsage] = useState({
     usedBytes: 0,
     totalBytes: 1024 * 1024 * 1024,
@@ -30,9 +33,13 @@ export const StorageIndicator: React.FC<StorageIndicatorProps> = ({ compact = fa
       setSyncStatus(status);
       updateUsage();
     });
+    const unbindCleanup = onCloudStorageChanged(() => {
+      updateUsage();
+    });
     return () => {
       unbindAuth();
       unbindSync();
+      unbindCleanup();
     };
   }, []);
 
@@ -74,11 +81,20 @@ export const StorageIndicator: React.FC<StorageIndicatorProps> = ({ compact = fa
 
   return (
     <div className="p-2 bg-slate-800/60 border border-slate-700/60 rounded-lg space-y-1.5 select-none text-[11px]">
-      <div className="flex items-center justify-between text-slate-300">
-        <span className="flex items-center gap-1.5 text-slate-400">
-          <HardDrive className="w-3.5 h-3.5 text-sky-400" />
-          <span>Almacenamiento nube</span>
+      <div className="flex items-center justify-between gap-1.5 text-slate-300">
+        <span className="flex items-center gap-1.5 text-slate-400 min-w-0">
+          <HardDrive className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          <span className="truncate">Almacenamiento nube</span>
         </span>
+        <button
+          type="button"
+          onClick={() => setCleanupOpen(true)}
+          className="px-1.5 py-0.5 rounded bg-slate-700/80 hover:bg-sky-700 text-sky-200 hover:text-white text-[10px] font-semibold transition-colors shrink-0 cursor-pointer"
+        >
+          Ver qué ocupa
+        </button>
+      </div>
+      <div className="flex items-center justify-between text-[10px]">
         <span className="font-semibold text-slate-200">
           {formatStorageBytes(usage.usedBytes)} / {formatStorageBytes(usage.totalBytes)} ({usage.percentage}%)
         </span>
@@ -100,6 +116,11 @@ export const StorageIndicator: React.FC<StorageIndicatorProps> = ({ compact = fa
           <span className="truncate">{syncStatus.message}</span>
         </div>
       )}
+      <CloudStorageCleanupModal
+        isOpen={cleanupOpen}
+        onClose={() => setCleanupOpen(false)}
+        onDeleted={updateUsage}
+      />
     </div>
   );
 };

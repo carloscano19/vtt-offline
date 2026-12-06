@@ -21,8 +21,12 @@ import {
 import { useGameStore } from '../../../../stores/useGameStore';
 import { useUIStore } from '../../../../stores/useUIStore';
 import { getAsset } from '../../../../db/dexie';
-import { ARMOR_NAMES } from '../../../../modules/dtp/dtpTables';
+import { ARMOR_NAMES, INITIAL_BESTIARY } from '../../../../modules/dtp/dtpTables';
 import { BestiaryLoadResult, loadBestiary } from '../../../../modules/dtp/bestiaryService';
+import {
+  getBestiaryLevelLabel,
+  stepBestiaryLevelRatio
+} from '../../../../modules/dtp/tokenDtpHelpers';
 import { resolveTokenDisplayName } from '../../../../utils/tokenName';
 import {
   normalizePlayerKey,
@@ -120,6 +124,7 @@ export const DtpCombatSidebar: React.FC = () => {
   const adjustTokenPv = useGameStore((s) => s.adjustTokenPv);
   const adjustTokenPp = useGameStore((s) => s.adjustTokenPp);
   const patchTokenDtp = useGameStore((s) => s.patchTokenDtp);
+  const setTokenBestiaryLevel = useGameStore((s) => s.setTokenBestiaryLevel);
   const updateEntity = useGameStore((s) => s.updateEntity);
   const setMasterCamera = useGameStore((s) => s.setMasterCamera);
 
@@ -141,6 +146,7 @@ export const DtpCombatSidebar: React.FC = () => {
   const setHoveredDtpEntityId = useUIStore((s) => s.setHoveredDtpEntityId);
   const openPrivateMessagesModal = useUIStore((s) => s.openPrivateMessagesModal);
   const openPlayerLinkModal = useUIStore((s) => s.openPlayerLinkModal);
+  const addToast = useUIStore((s) => s.addToast);
 
   const [pmConnectedKeys, setPmConnectedKeys] = useState<string[]>(
     () => privateMessagingManager.getMasterSnapshot().connectedPlayerKeys
@@ -302,6 +308,25 @@ export const DtpCombatSidebar: React.FC = () => {
   };
 
   const { pjs, enemies, others } = useMemo(() => partitionDtpTokens(entities), [entities]);
+
+  const bestiaryById = useMemo(() => {
+    const list = bestiaryState?.monsters || INITIAL_BESTIARY;
+    return new Map(list.map((m) => [m.id, m]));
+  }, [bestiaryState]);
+
+  const handleStepEnemyLevel = (enemy: Entity, direction: -1 | 1) => {
+    if (!enemy.dtp?.monsterId) return;
+    const monster = bestiaryById.get(enemy.dtp.monsterId);
+    if (!monster) return;
+    const nextRatio = stepBestiaryLevelRatio(enemy.dtp.levelRatio, direction);
+    if (nextRatio === null) return;
+    setTokenBestiaryLevel(enemy.id, monster, nextRatio);
+    addToast(
+      `Nivel de ${getDisplayName(enemy)}: ${getBestiaryLevelLabel(nextRatio)} (Ctrl+Z para deshacer)`,
+      'info',
+      2200
+    );
+  };
 
   const handleMakeEnemy = (tok: Entity) => {
     updateEntity(
@@ -910,10 +935,48 @@ export const DtpCombatSidebar: React.FC = () => {
                       )}
 
                       {/* Segunda línea: Resumen stats + iconos de acción */}
-                      <div className="flex items-center justify-between gap-2 mb-2.5">
+                      <div className="flex items-center justify-between gap-2 mb-2">
                         {dtp ? (
-                          <div className="text-xs text-slate-300 font-mono truncate">
-                            BO {dtp.BO} · BD {dtp.BD} · {ARMOR_NAMES[dtp.armor || 'cuero']}
+                          <div className="min-w-0 space-y-1">
+                            <div className="text-xs text-slate-300 font-mono truncate">
+                              BO {dtp.BO} · BD {dtp.BD} · {ARMOR_NAMES[dtp.armor || 'cuero']}
+                            </div>
+                            {dtp.monsterId && (() => {
+                              const linkedMonster = bestiaryById.get(dtp.monsterId);
+                              const canStepDown = Boolean(
+                                linkedMonster && stepBestiaryLevelRatio(dtp.levelRatio, -1) !== null
+                              );
+                              const canStepUp = Boolean(
+                                linkedMonster && stepBestiaryLevelRatio(dtp.levelRatio, 1) !== null
+                              );
+                              return (
+                                <div className="flex items-center gap-1.5 text-[11px]">
+                                  <span className="text-amber-300 font-semibold">
+                                    Nivel: {getBestiaryLevelLabel(dtp.levelRatio)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={!canStepDown}
+                                    onClick={() => handleStepEnemyLevel(enemy, -1)}
+                                    aria-label={`Bajar nivel de ${displayName}`}
+                                    title="Bajar un escalón de nivel"
+                                    className="w-6 h-6 rounded bg-slate-800 hover:bg-amber-700/70 disabled:opacity-35 disabled:cursor-not-allowed text-amber-200 font-bold text-xs flex items-center justify-center border border-slate-700 cursor-pointer"
+                                  >
+                                    −
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={!canStepUp}
+                                    onClick={() => handleStepEnemyLevel(enemy, 1)}
+                                    aria-label={`Subir nivel de ${displayName}`}
+                                    title="Subir un escalón de nivel"
+                                    className="w-6 h-6 rounded bg-slate-800 hover:bg-amber-700/70 disabled:opacity-35 disabled:cursor-not-allowed text-amber-200 font-bold text-xs flex items-center justify-center border border-slate-700 cursor-pointer"
+                                  >
+                                    +
+                                  </button>
+                                </div>
+                              );
+                            })()}
                           </div>
                         ) : (
                           <div className="text-xs text-amber-400 font-medium">
@@ -1124,6 +1187,7 @@ export const DtpCombatSidebar: React.FC = () => {
                         <DtpTokenSheetEditor
                           entity={enemy}
                           onClose={() => setEditingSheetId(null)}
+                          bestiaryMonsters={bestiaryState?.monsters}
                         />
                       )}
                     </div>

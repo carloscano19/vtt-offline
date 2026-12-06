@@ -21,7 +21,8 @@ import type { DtpMonster } from '../modules/dtp/dtpTables';
 import {
   createDefaultTokenDtp,
   createTokenDtpFromMonster,
-  normalizeTokenDtp
+  normalizeTokenDtp,
+  recalculateTokenDtpForMonsterLevel
 } from '../modules/dtp/tokenDtpHelpers';
 import {
   DEATH_CINEMATIC_MAP,
@@ -225,6 +226,12 @@ interface GameStoreState {
     monster: DtpMonster,
     levelRatio?: number,
     options?: { syncMovementBudget?: boolean; makeEnemy?: boolean }
+  ) => void;
+  setTokenBestiaryLevel: (
+    entityId: string,
+    monster: DtpMonster,
+    levelRatio: number,
+    options?: { syncMovementBudget?: boolean }
   ) => void;
 
   // Jugadores remotos y movimiento limitado
@@ -1602,6 +1609,40 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           ...e,
           dtp,
           ...(options?.makeEnemy ? { side: 'enemigo' as const, showRing: true } : {})
+        };
+        if (syncMovementBudget && movementSquares !== null && movementSquares >= 0) {
+          nextEntity.movementBudget = movementSquares;
+        }
+        return nextEntity;
+      });
+      return {
+        game: {
+          ...state.game,
+          entities,
+          updatedAt: Date.now()
+        },
+        past,
+        future: []
+      };
+    });
+  },
+
+  setTokenBestiaryLevel: (entityId, monster, levelRatio, options) => {
+    set((state) => {
+      const target = state.game.entities.find((e) => e.id === entityId);
+      if (!target || target.type !== 'token' || !target.dtp) return state;
+      const { dtp, movementSquares } = recalculateTokenDtpForMonsterLevel(
+        monster,
+        target.dtp,
+        levelRatio
+      );
+      const syncMovementBudget = options?.syncMovementBudget !== false;
+      const past = [...state.past, createHistorySnapshot(state.game)];
+      const entities = state.game.entities.map((e) => {
+        if (e.id !== entityId) return e;
+        const nextEntity: Entity = {
+          ...e,
+          dtp
         };
         if (syncMovementBudget && movementSquares !== null && movementSquares >= 0) {
           nextEntity.movementBudget = movementSquares;

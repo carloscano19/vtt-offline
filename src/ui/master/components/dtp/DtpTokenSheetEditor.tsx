@@ -1,26 +1,83 @@
-import React, { useState } from 'react';
-import { Check, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, Check, X } from 'lucide-react';
 import type { Entity } from '../../../../types/entity';
 import {
   ARMOR_NAMES,
+  BESTIARY_LEVEL_PRESETS,
   DtpArmorKey,
   DtpAttackTableKey,
+  DtpMonster,
+  INITIAL_BESTIARY,
   TABLE_META
 } from '../../../../modules/dtp/dtpTables';
+import { getCachedBestiary, loadBestiary } from '../../../../modules/dtp/bestiaryService';
+import {
+  getBestiaryLevelLabel,
+  getManualStatOverridesForMonster,
+  recalculateTokenDtpForMonsterLevel
+} from '../../../../modules/dtp/tokenDtpHelpers';
 import { useGameStore } from '../../../../stores/useGameStore';
+import { useUIStore } from '../../../../stores/useUIStore';
 
 interface DtpTokenSheetEditorProps {
   entity: Entity;
   onClose: () => void;
+  bestiaryMonsters?: readonly DtpMonster[];
 }
 
 const ARMOR_KEYS: DtpArmorKey[] = ['sa', 'cuero', 'cueroEnd', 'cmalla', 'coraza', 'pdur'];
 const ATTACK_KEYS: DtpAttackTableKey[] = ['wat1', 'wat2', 'wat3', 'wat4', 'wat5', 'wat6', 'wat7', 'wat8', 'wsd'];
 
-export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({ entity, onClose }) => {
+export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
+  entity,
+  onClose,
+  bestiaryMonsters
+}) => {
   const patchTokenDtp = useGameStore((s) => s.patchTokenDtp);
+  const setTokenBestiaryLevel = useGameStore((s) => s.setTokenBestiaryLevel);
+  const addToast = useUIStore((s) => s.addToast);
   const existing = entity.dtp;
   const isPj = entity.side === 'jugador';
+
+  const [loadedMonsters, setLoadedMonsters] = useState<readonly DtpMonster[]>(
+    () => bestiaryMonsters || getCachedBestiary()?.monsters || INITIAL_BESTIARY
+  );
+
+  useEffect(() => {
+    if (bestiaryMonsters && bestiaryMonsters.length > 0) {
+      setLoadedMonsters(bestiaryMonsters);
+    }
+  }, [bestiaryMonsters]);
+
+  useEffect(() => {
+    if (!existing?.monsterId) return;
+    if (loadedMonsters.some((m) => m.id === existing.monsterId)) return;
+    let cancelled = false;
+    loadBestiary()
+      .then((res) => {
+        if (!cancelled && res.monsters.length > 0) {
+          setLoadedMonsters(res.monsters);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [existing?.monsterId, loadedMonsters]);
+
+  const linkedMonster = useMemo<DtpMonster | null>(() => {
+    if (!existing?.monsterId) return null;
+    return loadedMonsters.find((m) => m.id === existing.monsterId) || null;
+  }, [existing?.monsterId, loadedMonsters]);
+
+  const currentLevelRatio = existing?.levelRatio ?? 0.4;
+  const [selectedLevelRatio, setSelectedLevelRatio] = useState<number>(currentLevelRatio);
+  const [manualOverrideWarning, setManualOverrideWarning] = useState<string[] | null>(null);
+
+  useEffect(() => {
+    setSelectedLevelRatio(existing?.levelRatio ?? 0.4);
+    setManualOverrideWarning(null);
+  }, [entity.id, existing?.levelRatio]);
 
   // No inventar valores cuando el token aún no tiene ficha
   const [pvCurrent, setPvCurrent] = useState(existing ? String(existing.pvCurrent) : '');
@@ -44,10 +101,58 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({ entity
   );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const levelPreview = useMemo(() => {
+    if (!linkedMonster || !existing) return null;
+    return recalculateTokenDtpForMonsterLevel(linkedMonster, existing, selectedLevelRatio).dtp;
+  }, [linkedMonster, existing, selectedLevelRatio]);
+
   const parseOptInt = (val: string): number | null => {
     if (val.trim() === '') return null;
     const n = parseInt(val, 10);
     return Number.isFinite(n) ? n : null;
+  };
+
+  const applyBestiaryLevel = (forceOverwrite: boolean) => {
+    if (!linkedMonster || !existing) return;
+
+    if (!forceOverwrite) {
+      const formStats = {
+        levelRatio: existing.levelRatio,
+        pvMax: parseOptInt(pvMax) ?? existing.pvMax,
+        BO: parseOptInt(BO) ?? existing.BO,
+        BD: parseOptInt(BD) ?? existing.BD,
+        BL: parseOptInt(BL) ?? existing.BL,
+        BM: parseOptInt(BM) ?? existing.BM,
+        BDM: parseOptInt(BDM) ?? existing.BDM,
+        MM: parseOptInt(MM) ?? existing.MM,
+        INI: parseOptInt(INI) ?? existing.INI
+      };
+      const modifiedStored = getManualStatOverridesForMonster(linkedMonster, existing);
+      const modifiedForm = getManualStatOverridesForMonster(linkedMonster, formStats);
+      const allModified = Array.from(new Set([...modifiedStored, ...modifiedForm]));
+      if (allModified.length > 0) {
+        setManualOverrideWarning(allModified);
+        return;
+      }
+    }
+
+    const preview = recalculateTokenDtpForMonsterLevel(linkedMonster, existing, selectedLevelRatio).dtp;
+    setTokenBestiaryLevel(entity.id, linkedMonster, selectedLevelRatio);
+    setPvCurrent(String(preview.pvCurrent));
+    setPvMax(String(preview.pvMax));
+    setBO(String(preview.BO));
+    setBD(String(preview.BD));
+    setBL(String(preview.BL));
+    setBM(String(preview.BM));
+    setBDM(String(preview.BDM));
+    setMM(String(preview.MM));
+    setINI(String(preview.INI));
+    setManualOverrideWarning(null);
+    addToast(
+      `Nivel de ${entity.name || linkedMonster.name}: ${getBestiaryLevelLabel(selectedLevelRatio)} (Ctrl+Z para deshacer)`,
+      'info',
+      2500
+    );
   };
 
   const handleSave = (e: React.FormEvent) => {
@@ -109,6 +214,126 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({ entity
           <X className="w-3.5 h-3.5" />
         </button>
       </div>
+
+      {/* Cambio rápido de nivel del bestiario en pleno combate */}
+      {linkedMonster && levelPreview && (
+        <div className="bg-slate-900/90 border border-amber-500/40 rounded-lg p-2 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-bold text-amber-300">
+              Nivel · {getBestiaryLevelLabel(selectedLevelRatio)}
+            </span>
+            <span className="text-[10px] font-mono text-slate-300">
+              {Math.round(selectedLevelRatio * 100)}%
+            </span>
+          </div>
+
+          <input
+            type="range"
+            aria-label="Nivel"
+            min={0}
+            max={1}
+            step={0.05}
+            value={selectedLevelRatio}
+            onChange={(e) => {
+              setSelectedLevelRatio(parseFloat(e.target.value));
+              setManualOverrideWarning(null);
+            }}
+            className="w-full accent-amber-400 cursor-pointer"
+          />
+
+          <div className="grid grid-cols-3 gap-1">
+            {BESTIARY_LEVEL_PRESETS.map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() => {
+                  setSelectedLevelRatio(p.factor);
+                  setManualOverrideWarning(null);
+                }}
+                className={`py-1 px-1 rounded text-[10px] font-semibold transition-colors cursor-pointer truncate ${
+                  Math.abs(selectedLevelRatio - p.factor) < 0.03
+                    ? 'bg-amber-600 text-white'
+                    : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                }`}
+                title={p.label}
+              >
+                {p.shortLabel}
+              </button>
+            ))}
+          </div>
+
+          {/* Vista previa de nuevos stats y PV conservando el daño recibido */}
+          <div className="grid grid-cols-4 gap-1 text-center font-mono text-[10px]">
+            <div className="bg-slate-950/90 border border-slate-800 rounded py-1 px-0.5">
+              <div className="text-[9px] text-emerald-300 font-sans">BO</div>
+              <div className="font-bold text-white">{levelPreview.BO}</div>
+            </div>
+            <div className="bg-slate-950/90 border border-slate-800 rounded py-1 px-0.5">
+              <div className="text-[9px] text-rose-300 font-sans">BD</div>
+              <div className="font-bold text-white">{levelPreview.BD}</div>
+            </div>
+            <div className="bg-slate-950/90 border border-slate-800 rounded py-1 px-0.5">
+              <div className="text-[9px] text-emerald-300 font-sans">BL</div>
+              <div className="font-bold text-white">{levelPreview.BL}</div>
+            </div>
+            <div className="bg-slate-950/90 border border-slate-800 rounded py-1 px-0.5">
+              <div className="text-[9px] text-purple-300 font-sans">BM</div>
+              <div className="font-bold text-white">{levelPreview.BM}</div>
+            </div>
+            <div className="bg-slate-950/90 border border-slate-800 rounded py-1 px-0.5">
+              <div className="text-[9px] text-rose-300 font-sans">BDM</div>
+              <div className="font-bold text-white">{levelPreview.BDM}</div>
+            </div>
+            <div className="bg-slate-950/90 border border-slate-800 rounded py-1 px-0.5">
+              <div className="text-[9px] text-amber-300 font-sans">MM</div>
+              <div className="font-bold text-white">{levelPreview.MM}</div>
+            </div>
+            <div className="col-span-2 bg-rose-950/50 border border-rose-700/50 rounded py-1 px-1">
+              <div className="text-[9px] text-rose-300 font-sans">PV (conserva daño)</div>
+              <div className="font-bold text-white">
+                {levelPreview.pvCurrent} / {levelPreview.pvMax}
+              </div>
+            </div>
+          </div>
+
+          {manualOverrideWarning ? (
+            <div className="rounded bg-amber-950/80 border border-amber-500/70 p-2 space-y-1.5 text-[10px] text-amber-100">
+              <div className="flex items-start gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                <span>
+                  Hay estadísticas cambiadas a mano ({manualOverrideWarning.join(', ')}). Si aplicas el nuevo nivel se sobrescribirán (conservando el daño recibido). ¿Seguro?
+                </span>
+              </div>
+              <div className="flex justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setManualOverrideWarning(null)}
+                  className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyBestiaryLevel(true)}
+                  className="px-2 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer"
+                >
+                  Sobrescribir y aplicar
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => applyBestiaryLevel(false)}
+                className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white font-semibold text-[11px] cursor-pointer"
+              >
+                Aplicar nivel
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Vida (PV) y Poder (PP) */}
       <div className="grid grid-cols-2 gap-1.5">
