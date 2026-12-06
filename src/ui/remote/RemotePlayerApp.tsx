@@ -44,17 +44,9 @@ export const RemotePlayerApp: React.FC<RemotePlayerAppProps> = ({ roomCode, init
     return null;
   });
 
-  const [messagesOnly, setMessagesOnly] = useState<boolean>(() => {
-    const saved = loadPersonalPlayerSession();
-    if (saved && typeof saved.messagesOnly === 'boolean') {
-      return saved.messagesOnly;
-    }
-    try {
-      return localStorage.getItem('vtt_remote_messages_only') === '1';
-    } catch {
-      return false;
-    }
-  });
+  // En RemotePlayerApp ("Jugador remoto (con mapa)"), la preferencia guardada es con mapa (messagesOnly: false)
+  // salvo que el usuario cambie explícitamente a solo mensajes desde dentro de la app.
+  const [messagesOnly, setMessagesOnly] = useState<boolean>(false);
 
   const [savedName, setSavedName] = useState<string>(() => {
     const saved = loadPersonalPlayerSession();

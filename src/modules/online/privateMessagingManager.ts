@@ -122,11 +122,84 @@ export function buildPrivateChannelName(roomCode: string, secret: string): strin
 
 /**
  * Construye el enlace personal del jugador para QR / compartir:
- * `?play=CÓDIGO&p=<secreto>`
+ * - Solo mensajes (por defecto): `?play=CÓDIGO&p=<secreto>&m=1`
+ * - Jugador remoto (con mapa):   `?play=CÓDIGO&p=<secreto>`
  */
-export function buildPersonalPlayerUrl(origin: string, roomCode: string, secret: string): string {
+export function buildPersonalPlayerUrl(
+  origin: string,
+  roomCode: string,
+  secret: string,
+  messagesOnly = true
+): string {
   const cleanOrigin = origin.replace(/\/+$/, '');
-  return `${cleanOrigin}/?play=${encodeURIComponent(roomCode)}&p=${encodeURIComponent(secret)}`;
+  const base = `${cleanOrigin}/?play=${encodeURIComponent(roomCode)}&p=${encodeURIComponent(secret)}`;
+  return messagesOnly ? `${base}&m=1` : base;
+}
+
+export type AppResolvedRoute =
+  | { mode: 'master' }
+  | { mode: 'tv' }
+  | { mode: 'messages_only'; roomCode: string; secret: string }
+  | { mode: 'remote_map'; roomCode: string; secret?: string };
+
+/**
+ * Resuelve qué aplicación montar según los parámetros de URL y la sesión personal guardada en localStorage.
+ * En modo `messages_only` (&m=1 o recordado en el móvil) NO se monta ni PixiJS ni el mapa.
+ */
+export function resolvePlayerRouteFromUrlAndStorage(
+  search: string,
+  savedSession: SavedPersonalPlayerSession | null
+): AppResolvedRoute {
+  const params = new URLSearchParams(search || '');
+  const windowType = params.get('window');
+  if (windowType === 'players') {
+    return { mode: 'tv' };
+  }
+
+  const playCode = params.get('play')?.trim() || '';
+  const secretParam = params.get('p')?.trim() || '';
+  const mParam = params.get('m')?.trim() || '';
+
+  if (playCode) {
+    const matchingSaved = savedSession && savedSession.roomCode === playCode ? savedSession : null;
+    const effectiveSecret = secretParam || matchingSaved?.secret || '';
+
+    // Si la URL trae &m=1 -> solo mensajes; si trae &p=... sin &m=1 -> jugador remoto con mapa;
+    // si solo trae ?play=CÓDIGO sin &p ni &m -> respeta la preferencia recordada si coincide la sala.
+    const wantMessagesOnly =
+      mParam === '1'
+        ? true
+        : mParam === '0' || Boolean(secretParam)
+        ? false
+        : Boolean(matchingSaved?.messagesOnly);
+
+    if (wantMessagesOnly && effectiveSecret) {
+      return { mode: 'messages_only', roomCode: playCode, secret: effectiveSecret };
+    }
+    return {
+      mode: 'remote_map',
+      roomCode: playCode,
+      secret: effectiveSecret || undefined
+    };
+  }
+
+  // Sin parámetros URL (p.ej. al reabrir la PWA desde la pantalla de inicio del móvil)
+  if (savedSession && savedSession.roomCode && savedSession.secret) {
+    if (savedSession.messagesOnly) {
+      return {
+        mode: 'messages_only',
+        roomCode: savedSession.roomCode,
+        secret: savedSession.secret
+      };
+    }
+    return {
+      mode: 'remote_map',
+      roomCode: savedSession.roomCode,
+      secret: savedSession.secret
+    };
+  }
+
+  return { mode: 'master' };
 }
 
 // ---------------------------------------------------------------------------
@@ -185,6 +258,56 @@ export function clearPersonalPlayerSession(): void {
 // ---------------------------------------------------------------------------
 // Sonido + vibración de aviso de mensaje privado (Web Audio procedural + navigator.vibrate)
 // ---------------------------------------------------------------------------
+let sharedAlertAudioCtx: AudioContext | null = null;
+
+function getOrCreateAlertAudioCtx(): AudioContext | null {
+  try {
+    const AudioCtx =
+      typeof window !== 'undefined'
+        ? (window.AudioContext || (window as any).webkitAudioContext)
+        : undefined;
+    if (!AudioCtx) return null;
+    if (!sharedAlertAudioCtx || sharedAlertAudioCtx.state === 'closed') {
+      sharedAlertAudioCtx = new AudioCtx();
+    }
+    if (sharedAlertAudioCtx.state === 'suspended') {
+      sharedAlertAudioCtx.resume().catch(() => {});
+    }
+    return sharedAlertAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Desbloquea el audio en navegadores móviles (iOS Safari / Android Chrome) tras pulsar "Activar sonido".
+ */
+export function unlockPrivateMessageAudio(): boolean {
+  const ctx = getOrCreateAlertAudioCtx();
+  if (!ctx) return false;
+  try {
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+    // Breve tono suave de confirmación para que el jugador sepa que el sonido quedó activo
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(660, now);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(0.07, now + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.18);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function playPrivateMessageAlert(options: { vibrate?: boolean; subtle?: boolean } = {}): void {
   const { vibrate = true, subtle = false } = options;
 
@@ -195,12 +318,8 @@ export function playPrivateMessageAlert(options: { vibrate?: boolean; subtle?: b
   }
 
   try {
-    const AudioCtx =
-      typeof window !== 'undefined'
-        ? (window.AudioContext || (window as any).webkitAudioContext)
-        : undefined;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    const ctx = getOrCreateAlertAudioCtx();
+    if (!ctx) return;
     const now = ctx.currentTime;
     const notes = subtle ? [587.33, 880] : [523.25, 659.25, 783.99];
     notes.forEach((freq, idx) => {
@@ -216,9 +335,6 @@ export function playPrivateMessageAlert(options: { vibrate?: boolean; subtle?: b
       osc.start(now + idx * 0.11);
       osc.stop(now + idx * 0.11 + 0.36);
     });
-    setTimeout(() => {
-      ctx.close().catch(() => {});
-    }, 900);
   } catch {}
 }
 

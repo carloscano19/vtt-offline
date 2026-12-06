@@ -71,6 +71,8 @@ import { DeathCinematicType } from '../src/types/game';
 import { DEATH_CINEMATICS, cancelAllPendingDeathFinalizers } from '../src/modules/combat/deathCinematics';
 import {
   DeathCinematicsLayer,
+  MAX_SCREEN_FLASH_ALPHA,
+  MAX_SCREEN_FLASH_DURATION_SEC,
   MAX_TOTAL_ACTIVE_PARTICLES,
   buildDeathParticles,
   computeCameraShakeOffset,
@@ -80,6 +82,7 @@ import {
   getLightningBoltFlashState,
   shouldEnableHeavyFilters
 } from '../src/pixi/layers/DeathCinematicsLayer';
+import { computeViewportWorldFilterArea } from '../src/pixi/PixiRenderer';
 import { TokensLayer } from '../src/pixi/layers/TokensLayer';
 import { filterStateForPlayers } from '../src/modules/sync/syncChannel';
 import { filterStateForRemote } from '../src/modules/online/onlineRoomManager';
@@ -594,5 +597,58 @@ describe('Bloque 7 — Cinemáticas de muerte y rastro en el suelo', () => {
     expect(f3Imp.flashNumber).toBe(3);
     // Tras 0.5 s del impacto el rayo ya se apaga
     expect(getLightningBoltFlashState(anticipationDuration + 0.55, dur).visible).toBe(false);
+  });
+
+  it('8. Shockwave cubre todo el viewport (sin apagar el mapa fuera del radio) y flash/viñeta suaves (<=0,15 alpha, <=150 ms) en máster y tele', () => {
+    // 1. Verificar que computeViewportWorldFilterArea cubre exactamente todo el viewport [0..screenW, 0..screenH]
+    const worldX = -250;
+    const worldY = 140;
+    const zoom = 1.6;
+    const screenW = 1440;
+    const screenH = 900;
+    const rect = computeViewportWorldFilterArea(worldX, worldY, zoom, screenW, screenH);
+    // Transformar esquinas de mundo a pantalla: screen = worldOffset + world * zoom
+    expect(worldX + rect.x * zoom).toBeCloseTo(0, 5);
+    expect(worldY + rect.y * zoom).toBeCloseTo(0, 5);
+    expect(worldX + (rect.x + rect.width) * zoom).toBeCloseTo(screenW, 5);
+    expect(worldY + (rect.y + rect.height) * zoom).toBeCloseTo(screenH, 5);
+
+    // 2. Verificar flash y viñeta suaves (alpha <= 0.15 y duración <= 150 ms) en máster y tele
+    for (const isMaster of [true, false]) {
+      const layer = new DeathCinematicsLayer(isMaster);
+      const now = Date.now();
+      const durMs = 2500;
+      const { anticipationDuration } = getDeathPhaseMetrics(0, durMs / 1000);
+      const impactStartMs = Math.round(anticipationDuration * 1000);
+
+      // Justo al impactar (+30 ms): flash suave <= 0.15
+      layer.sync(
+        [
+          {
+            id: `soft_flash_${isMaster ? 'm' : 'tv'}`,
+            entityId: 'enemy_1',
+            x: 500,
+            y: 400,
+            radius: 40,
+            type: 'lightning_strike',
+            startedAt: now - (impactStartMs + 30),
+            durationMs: durMs,
+            visibleToPlayers: true
+          }
+        ],
+        false
+      );
+      const flashStart = layer.getScreenFlashState();
+      expect(flashStart).not.toBeNull();
+      expect(flashStart!.flashAlpha).toBeLessThanOrEqual(MAX_SCREEN_FLASH_ALPHA);
+      expect(flashStart!.vignetteAlpha).toBeLessThanOrEqual(MAX_SCREEN_FLASH_ALPHA);
+      expect(MAX_SCREEN_FLASH_DURATION_SEC).toBeLessThanOrEqual(0.15);
+
+      // A los 170 ms tras el impacto (> 150 ms), el flash/viñeta ya desapareció por completo
+      layer.tick(0.07, null);
+      layer.tick(0.07, null);
+      expect(layer.getScreenFlashState()).toBeNull();
+      layer.clearAll();
+    }
   });
 });

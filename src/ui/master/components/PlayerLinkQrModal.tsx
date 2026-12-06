@@ -19,6 +19,7 @@ export const PlayerLinkQrModal: React.FC = () => {
 
   const [roomCode, setRoomCode] = useState<string | null>(onlineRoomManager.getRoomCode());
   const [secret, setSecret] = useState<string>('');
+  const [messagesOnly, setMessagesOnly] = useState<boolean>(true); // Por defecto: "Solo mensajes" (&m=1)
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [isConnected, setIsConnected] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -31,6 +32,7 @@ export const PlayerLinkQrModal: React.FC = () => {
     if (!target) return;
     setErrorMsg(null);
     setConfirmRegenerate(false);
+    setMessagesOnly(true);
     const activeCode = onlineRoomManager.getRoomCode();
     setRoomCode(activeCode);
 
@@ -63,7 +65,8 @@ export const PlayerLinkQrModal: React.FC = () => {
     typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
       : 'https://vtt-offline.vercel.app';
-  const personalUrl = roomCode && secret ? buildPersonalPlayerUrl(origin, roomCode, secret) : '';
+  const personalUrl =
+    roomCode && secret ? buildPersonalPlayerUrl(origin, roomCode, secret, messagesOnly) : '';
 
   useEffect(() => {
     if (!personalUrl) {
@@ -209,6 +212,40 @@ export const PlayerLinkQrModal: React.FC = () => {
           </div>
         ) : (
           <div className="space-y-4">
+            {/* Selector de tipo de enlace: Solo mensajes (por defecto, &m=1) o Jugador remoto (con mapa) */}
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-semibold text-slate-400">Tipo de enlace para el móvil:</label>
+              <div className="grid grid-cols-2 gap-1.5 bg-slate-950 p-1 rounded-lg border border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setMessagesOnly(true)}
+                  className={`py-2 px-2.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                    messagesOnly
+                      ? 'bg-indigo-600 text-white shadow'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
+                  }`}
+                >
+                  Solo mensajes
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMessagesOnly(false)}
+                  className={`py-2 px-2.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                    !messagesOnly
+                      ? 'bg-sky-600 text-white shadow'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900'
+                  }`}
+                >
+                  Jugador remoto (con mapa)
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-400">
+                {messagesOnly
+                  ? 'Enlace con &m=1: pantalla limpia tipo chat para móviles en la mesa, sin cargar el mapa.'
+                  : 'Vista completa con mapa interactivo, dados y mensajes privados.'}
+              </p>
+            </div>
+
             {/* Código QR */}
             <div className="flex flex-col items-center">
               <div className="bg-white p-3 rounded-xl shadow-lg">

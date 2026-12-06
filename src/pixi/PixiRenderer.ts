@@ -22,7 +22,28 @@ import { PlayerFrameLayout } from './layers/PlayerFrameLayout';
 import { visionManager } from '../modules/vision/visionManager';
 import { lightManager, LightVisibility } from '../modules/lights/lightManager';
 import { AmbientConfig, CameraState, WeatherConfig } from '../types/game';
-import { onTextureInvalidated } from './utils/textureCache';
+import { detectMaxTextureSize, onTextureInvalidated, setMaxTextureSize } from './utils/textureCache';
+
+/**
+ * Calcula el rectángulo de todo el viewport visible en coordenadas LOCALES de worldContainer (= mundo),
+ * de modo que al aplicar ShockwaveFilter sobre worldContainer se siga dibujando TODO el mapa
+ * sin recortar ni oscurecer nada fuera del radio de la onda.
+ */
+export function computeViewportWorldFilterArea(
+  worldX: number,
+  worldY: number,
+  zoom: number,
+  screenW: number,
+  screenH: number
+): Rectangle {
+  const safeZoom = Math.max(0.05, zoom);
+  return new Rectangle(
+    -worldX / safeZoom,
+    -worldY / safeZoom,
+    Math.max(1, screenW / safeZoom),
+    Math.max(1, screenH / safeZoom)
+  );
+}
 
 export class PixiRenderer {
   public app!: Application;
@@ -136,6 +157,9 @@ export class PixiRenderer {
       this.worldContainer = new Container();
       this.worldContainer.label = 'WorldContainer';
       this.app.stage.addChild(this.worldContainer);
+
+      // Detectar y registrar el límite MAX_TEXTURE_SIZE de este dispositivo (móvil, tele y máster)
+      setMaxTextureSize(detectMaxTextureSize(this.app.renderer));
 
       // 1. Capa de Mapas
       this.mapsLayer = new MapsLayer(this.isMaster);
@@ -331,26 +355,25 @@ export class PixiRenderer {
               const screenX = this.worldContainer.x + w.worldX * currentZoom;
               const screenY = this.worldContainer.y + w.worldY * currentZoom;
               const screenRadius = Math.max(60, w.worldRadius * currentZoom);
-              const worldPad = Math.max(60 / currentZoom, w.worldRadius * 1.15);
-              const padScreen = worldPad * currentZoom;
-              const x0 = Math.max(0, screenX - padScreen);
-              const y0 = Math.max(0, screenY - padScreen);
 
-              // ShockwaveFilter usa coordenadas relativas al origen de los bounds recortados al viewport
-              this.shockwaveFilter.center = { x: screenX - x0, y: screenY - y0 };
+              // filterArea cubre TODO el viewport visible (en coords locales de worldContainer)
+              // para que el resto del mapa jamás se oculte ni se oscurezca;
+              // el shader de ShockwaveFilter solo deforma dentro de `radius` alrededor de `center`
+              // y devuelve intactos todos los píxeles de fuera.
+              this.shockwaveFilter.center = { x: screenX, y: screenY };
               this.shockwaveFilter.time = w.time;
               this.shockwaveFilter.amplitude = w.amplitude * Math.min(1.5, currentZoom);
               this.shockwaveFilter.wavelength = Math.max(36, w.wavelength * currentZoom);
-              this.shockwaveFilter.brightness = w.brightness;
+              this.shockwaveFilter.brightness = 1.0 + Math.min(0.15, Math.max(0, w.brightness - 1));
               this.shockwaveFilter.speed = Math.max(120, w.speed * currentZoom);
               this.shockwaveFilter.radius = screenRadius;
 
-              // En PixiJS v8, filterArea es LOCAL al contenedor (para worldContainer = coordenadas de mundo)
-              this.worldContainer.filterArea = new Rectangle(
-                w.worldX - worldPad,
-                w.worldY - worldPad,
-                worldPad * 2,
-                worldPad * 2
+              this.worldContainer.filterArea = computeViewportWorldFilterArea(
+                this.worldContainer.x,
+                this.worldContainer.y,
+                currentZoom,
+                this.app.screen.width,
+                this.app.screen.height
               );
               if (!this.worldContainer.filters || this.worldContainer.filters.length === 0) {
                 this.worldContainer.filters = [this.shockwaveFilter];

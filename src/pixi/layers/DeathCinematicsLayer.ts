@@ -42,6 +42,8 @@ export interface ScreenFlashState {
 export const MAX_PARTICLES_PER_DEATH = 135;
 export const MAX_TOTAL_ACTIVE_PARTICLES = 240;
 export const HEAVY_FILTERS_MIN_FPS = 30;
+export const MAX_SCREEN_FLASH_DURATION_SEC = 0.15;
+export const MAX_SCREEN_FLASH_ALPHA = 0.15;
 
 interface Particle {
   x: number;
@@ -1249,7 +1251,7 @@ export class DeathCinematicsLayer extends Container {
   }
 
   /**
-   * Flash y viñeta sutil en pantalla durante el impacto (~0.36 s).
+   * Flash y viñeta muy suaves en pantalla durante el impacto (máx. 150 ms y alpha máx. 0,15).
    */
   public getScreenFlashState(): ScreenFlashState | null {
     if (this.instances.size === 0) return null;
@@ -1257,11 +1259,13 @@ export class DeathCinematicsLayer extends Container {
     for (const inst of this.instances.values()) {
       const metrics = getDeathPhaseMetrics(inst.elapsedSec, inst.durationSec);
       const tImp = metrics.impactElapsed;
-      if (tImp < 0 || tImp > 0.38) continue;
-      const decay = Math.pow(1 - tImp / 0.38, 1.8);
-      const flashAlpha =
-        (inst.event.type === 'lightning_strike' ? 0.22 : 0.13) * decay;
-      const vignetteAlpha = 0.28 * decay;
+      if (tImp < 0 || tImp > MAX_SCREEN_FLASH_DURATION_SEC) continue;
+      const decay = Math.pow(1 - tImp / MAX_SCREEN_FLASH_DURATION_SEC, 1.6);
+      const flashAlpha = Math.min(
+        MAX_SCREEN_FLASH_ALPHA,
+        (inst.event.type === 'lightning_strike' ? 0.12 : 0.08) * decay
+      );
+      const vignetteAlpha = Math.min(MAX_SCREEN_FLASH_ALPHA, 0.14 * decay);
       if (!best || vignetteAlpha > best.vignetteAlpha) {
         best = {
           color: ACCENT_COLORS[inst.event.type].main,

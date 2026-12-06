@@ -152,9 +152,12 @@ Object.defineProperty(globalThis, 'localStorage', {
   configurable: true
 });
 
+import fs from 'node:fs';
+import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import QRCode from 'qrcode';
+import { Sprite } from 'pixi.js';
 import { db } from '../src/db/dexie';
 import { useGameStore } from '../src/stores/useGameStore';
 import { useUIStore } from '../src/stores/useUIStore';
@@ -165,8 +168,14 @@ import {
   loadPersonalPlayerSession,
   normalizePlayerKey,
   privateMessagingManager,
+  resolvePlayerRouteFromUrlAndStorage,
   savePersonalPlayerSession
 } from '../src/modules/online/privateMessagingManager';
+import {
+  computeDownscaledTextureDimensions,
+  createTextureFromImageElement,
+  detectMaxTextureSize
+} from '../src/pixi/utils/textureCache';
 import { filterStateForRemote, onlineRoomManager } from '../src/modules/online/onlineRoomManager';
 import { filterStateForPlayers } from '../src/modules/sync/syncChannel';
 import { saveAutoSaveToDb, saveGameToDb } from '../src/modules/persistence/saveManager';
@@ -174,6 +183,7 @@ import { exportVttSave } from '../src/modules/persistence/exporter';
 import { TopToolbar } from '../src/ui/master/components/TopToolbar';
 import { DtpCombatSidebar } from '../src/ui/master/components/dtp/DtpCombatSidebar';
 import { RemotePrivateMessageLayer } from '../src/ui/remote/RemotePrivateMessageLayer';
+import { MessagesOnlyPlayerApp } from '../src/ui/remote/MessagesOnlyPlayerApp';
 import { PlayersApp } from '../src/ui/players/PlayersApp';
 
 describe('Parte B — Mensajes privados del máster a un jugador y enlaces personales QR', () => {
@@ -289,11 +299,14 @@ describe('Parte B — Mensajes privados del máster a un jugador y enlaces perso
     privateMessagingManager.syncMasterChannels(roomCode, [{ playerName: 'Clara', tokenName: 'Elara' }]);
 
     const oldRec = privateMessagingManager.getPlayerSecret('Clara')!;
-    const url = buildPersonalPlayerUrl('https://mi-vtt.example', roomCode, oldRec.secret);
-    expect(url).toBe(`https://mi-vtt.example/?play=${roomCode}&p=${oldRec.secret}`);
+    // Por defecto genera enlace "Solo mensajes" con &m=1; con false genera "Jugador remoto (con mapa)"
+    const urlMessagesOnly = buildPersonalPlayerUrl('https://mi-vtt.example', roomCode, oldRec.secret);
+    expect(urlMessagesOnly).toBe(`https://mi-vtt.example/?play=${roomCode}&p=${oldRec.secret}&m=1`);
+    const urlWithMap = buildPersonalPlayerUrl('https://mi-vtt.example', roomCode, oldRec.secret, false);
+    expect(urlWithMap).toBe(`https://mi-vtt.example/?play=${roomCode}&p=${oldRec.secret}`);
 
     // El QR se genera correctamente en formato DataURL PNG
-    const qrDataUrl = await QRCode.toDataURL(url);
+    const qrDataUrl = await QRCode.toDataURL(urlMessagesOnly);
     expect(qrDataUrl.startsWith('data:image/png;base64,')).toBe(true);
 
     // El móvil guarda sesión personal + modo solo mensajes en localStorage
@@ -465,5 +478,130 @@ describe('Parte B — Mensajes privados del máster a un jugador y enlaces perso
     expect(mobileHtml).toContain('Mensaje privado del Máster');
     expect(mobileHtml).toContain('Oyes pasos tras la puerta norte.');
     expect(mobileHtml).toContain('Entendido');
+  });
+
+  it('5. Modo "Solo mensajes" (&m=1) NO monta PixiJS ni el mapa ni botones de dados/cámara/centrar y el móvil recuerda el modo', () => {
+    // 1. Resolución de rutas: &m=1 -> messages_only; sin &m=1 -> remote_map; reabrir PWA sin URL recuerda messagesOnly
+    expect(resolvePlayerRouteFromUrlAndStorage('?play=SALA42&p=SECRET99&m=1', null)).toEqual({
+      mode: 'messages_only',
+      roomCode: 'SALA42',
+      secret: 'SECRET99'
+    });
+    expect(resolvePlayerRouteFromUrlAndStorage('?play=SALA42&p=SECRET99', null)).toEqual({
+      mode: 'remote_map',
+      roomCode: 'SALA42',
+      secret: 'SECRET99'
+    });
+    expect(
+      resolvePlayerRouteFromUrlAndStorage('', {
+        roomCode: 'SALA42',
+        secret: 'SECRET99',
+        playerName: 'Elena',
+        messagesOnly: true,
+        savedAt: Date.now()
+      })
+    ).toEqual({
+      mode: 'messages_only',
+      roomCode: 'SALA42',
+      secret: 'SECRET99'
+    });
+
+    // 2. Verificar que MessagesOnlyPlayerApp no importa ni PixiCanvas ni pixi.js ni DicePanel ni onlineRoomManager
+    const src = fs.readFileSync(
+      path.join(process.cwd(), 'src/ui/remote/MessagesOnlyPlayerApp.tsx'),
+      'utf8'
+    );
+    expect(src).not.toContain('PixiCanvas');
+    expect(src).not.toContain('pixi.js');
+    expect(src).not.toContain('DicePanel');
+    expect(src).not.toContain('onlineRoomManager');
+
+    // 3. Renderizado limpio tipo chat: nombre, punto de conectado, "🔔 Activar sonido", lista y campo de respuesta; SIN mapa/canvas/dados/centrar
+    const html = renderToStaticMarkup(
+      React.createElement(MessagesOnlyPlayerApp, { roomCode: 'SALA42', secret: 'SECRET99' })
+    );
+    expect(html).toContain('data-testid="messages-only-view"');
+    expect(html).toContain('🔔 Activar sonido');
+    expect(html).toContain('Responder en privado al máster...');
+    expect(html).not.toContain('<canvas');
+    expect(html).not.toContain('Centrar en mi ficha');
+    expect(html).not.toContain('Dados');
+    expect(html).not.toContain('Ver mapa');
+  });
+
+  it('6. Textura de mapa más grande que MAX_TEXTURE_SIZE se reduce al vuelo sin cambiar su escala en el mundo', () => {
+    // 1. Detección de MAX_TEXTURE_SIZE desde WebGL, WebGPU y fallback
+    expect(
+      detectMaxTextureSize({
+        gl: { MAX_TEXTURE_SIZE: 0x0d33, getParameter: (p: number) => (p === 0x0d33 ? 4096 : 0) }
+      })
+    ).toBe(4096);
+    expect(
+      detectMaxTextureSize({
+        gpu: { device: { limits: { maxTextureDimension2D: 8192 } } }
+      })
+    ).toBe(8192);
+    expect(detectMaxTextureSize(null)).toBe(4096);
+
+    // 2. Plan de reducción manteniendo proporción
+    const planNormal = computeDownscaledTextureDimensions(2048, 1536, 4096);
+    expect(planNormal).toEqual({
+      needsDownscale: false,
+      targetWidth: 2048,
+      targetHeight: 1536,
+      resolution: 1
+    });
+
+    const planBig = computeDownscaledTextureDimensions(8192, 6144, 4096);
+    expect(planBig.needsDownscale).toBe(true);
+    expect(planBig.targetWidth).toBe(4096);
+    expect(planBig.targetHeight).toBe(3072);
+    expect(planBig.resolution).toBeCloseTo(0.5, 6);
+
+    // 3. Crear textura PixiJS real (con canvas mock) para un mapa 6000x4500 en un móvil con límite 4096
+    const drawImageSpy = vi.fn();
+    const fakeCanvas = {
+      width: 0,
+      height: 0,
+      getContext: () => ({
+        imageSmoothingEnabled: true,
+        imageSmoothingQuality: 'high',
+        drawImage: drawImageSpy
+      })
+    };
+    const prevDocument = (globalThis as any).document;
+    (globalThis as any).document = {
+      createElement: (tag: string) => (tag === 'canvas' ? fakeCanvas : {})
+    };
+
+    try {
+      const texture = createTextureFromImageElement(
+        { naturalWidth: 6000, naturalHeight: 4500, width: 6000, height: 4500 },
+        undefined,
+        4096
+      );
+
+      // El tamaño real en GPU (pixelWidth / pixelHeight) no supera 4096
+      expect(drawImageSpy).toHaveBeenCalledTimes(1);
+      expect(texture.source.pixelWidth).toBe(4096);
+      expect(texture.source.pixelHeight).toBe(3072);
+      expect(texture.source.pixelWidth).toBeLessThanOrEqual(4096);
+      expect(texture.source.pixelHeight).toBeLessThanOrEqual(4096);
+
+      // Pero el tamaño lógico en el mundo sigue siendo exactamente 6000x4500 (sin mover paredes ni cuadrícula)
+      expect(texture.width).toBeCloseTo(6000, 1);
+      expect(texture.height).toBeCloseTo(4500, 1);
+
+      const mapSprite = new Sprite(texture);
+      mapSprite.scale.set(1, 1);
+      expect(mapSprite.width).toBeCloseTo(6000, 1);
+      expect(mapSprite.height).toBeCloseTo(4500, 1);
+    } finally {
+      if (prevDocument === undefined) {
+        delete (globalThis as any).document;
+      } else {
+        (globalThis as any).document = prevDocument;
+      }
+    }
   });
 });
