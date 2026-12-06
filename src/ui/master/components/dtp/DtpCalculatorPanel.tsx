@@ -55,7 +55,7 @@ import {
   searchBestiary
 } from '../../../../modules/dtp/bestiaryService';
 import { createTokenDtpFromMonster } from '../../../../modules/dtp/tokenDtpHelpers';
-import { resolveTokenDisplayName } from '../../../../utils/tokenName';
+import { cleanTokenName, resolveTokenDisplayName } from '../../../../utils/tokenName';
 import { getAllAssets } from '../../../../db/dexie';
 import { DeathCinematicPopover } from '../DeathCinematicPopover';
 import { DtpTokenSheetEditor } from './DtpTokenSheetEditor';
@@ -74,6 +74,122 @@ function parseOptInt(raw: string): number | null {
   if (raw.trim() === '') return null;
   const n = parseInt(raw, 10);
   return Number.isFinite(n) ? n : null;
+}
+
+const UNNAMED_TOKEN_FALLBACK = 'Token sin nombre';
+const UNNAMED_TOKEN_COPY_RE = /^Token sin nombre(?:\s*\(copia\))+$/i;
+
+export interface DtpCombatantOption {
+  id: string;
+  label: string;
+  entity: Entity;
+}
+
+export interface DtpCombatantOptionGroups {
+  pjs: DtpCombatantOption[];
+  enemies: DtpCombatantOption[];
+  others: DtpCombatantOption[];
+}
+
+function isUnnamedTokenLabel(label: string): boolean {
+  return label === UNNAMED_TOKEN_FALLBACK || UNNAMED_TOKEN_COPY_RE.test(label);
+}
+
+/**
+ * Resuelve y limpia el nombre visible de un token para mostrarlo en la calculadora DTP
+ * (sin modificar el nombre guardado en la entidad):
+ * 1. Usa resolveTokenDisplayName(entityName, assetName) como el panel DTP.
+ * 2. Aplica cleanTokenName para limpiar sufijos antiguos (p. ej. "-removebg-preview").
+ * 3. Si tras limpiar no queda nada útil, reintenta con el nombre del asset o devuelve "Token sin nombre".
+ */
+export function formatDtpCombatantDisplayName(
+  entityName?: string | null,
+  assetName?: string | null
+): string {
+  const resolved = resolveTokenDisplayName(entityName, assetName, UNNAMED_TOKEN_FALLBACK);
+  if (isUnnamedTokenLabel(resolved)) {
+    return resolved;
+  }
+
+  const cleaned = cleanTokenName(resolved);
+  if (cleaned && cleaned !== 'Token') {
+    return cleaned;
+  }
+  if (cleaned === 'Token' && /\btoken\b/i.test(resolved)) {
+    return 'Token';
+  }
+
+  const fromAsset = resolveTokenDisplayName('', assetName, UNNAMED_TOKEN_FALLBACK);
+  if (!isUnnamedTokenLabel(fromAsset)) {
+    return fromAsset;
+  }
+  return UNNAMED_TOKEN_FALLBACK;
+}
+
+/**
+ * Agrupa exclusivamente entidades de tipo 'token' para los desplegables Atacante y Objetivo:
+ * - Personajes (PJ)
+ * - Enemigos
+ * - Otros (sin bando)
+ * Ordena alfabéticamente dentro de cada grupo y numera "Token sin nombre 1", "2"… si hay varios.
+ */
+export function buildDtpCombatantOptions(
+  entities: readonly Entity[],
+  assetNamesById: Readonly<Record<string, string>> = {}
+): DtpCombatantOptionGroups {
+  type DraftOption = { id: string; baseLabel: string; unnamed: boolean; entity: Entity };
+  const pjs: DraftOption[] = [];
+  const enemies: DraftOption[] = [];
+  const others: DraftOption[] = [];
+
+  for (const e of entities) {
+    if (e.type !== 'token') continue;
+    const assetName = e.assetId ? assetNamesById[e.assetId] : undefined;
+    const baseLabel = formatDtpCombatantDisplayName(e.name, assetName);
+    const draft: DraftOption = {
+      id: e.id,
+      baseLabel,
+      unnamed: isUnnamedTokenLabel(baseLabel),
+      entity: e
+    };
+    if (e.side === 'jugador') {
+      pjs.push(draft);
+    } else if (e.side === 'enemigo') {
+      enemies.push(draft);
+    } else {
+      others.push(draft);
+    }
+  }
+
+  const sortAlpha = (a: DraftOption, b: DraftOption) =>
+    a.baseLabel.localeCompare(b.baseLabel, 'es', { sensitivity: 'base', numeric: true }) ||
+    a.id.localeCompare(b.id);
+
+  pjs.sort(sortAlpha);
+  enemies.sort(sortAlpha);
+  others.sort(sortAlpha);
+
+  const totalUnnamed =
+    pjs.filter((o) => o.unnamed).length +
+    enemies.filter((o) => o.unnamed).length +
+    others.filter((o) => o.unnamed).length;
+
+  let unnamedCounter = 0;
+  const finalize = (list: DraftOption[]): DtpCombatantOption[] =>
+    list.map((o) => {
+      let label = o.baseLabel;
+      if (o.unnamed && totalUnnamed > 1) {
+        unnamedCounter += 1;
+        label = `${UNNAMED_TOKEN_FALLBACK} ${unnamedCounter}`;
+      }
+      return { id: o.id, label, entity: o.entity };
+    });
+
+  return {
+    pjs: finalize(pjs),
+    enemies: finalize(enemies),
+    others: finalize(others)
+  };
 }
 
 interface DtpCalculatorPanelProps {
@@ -98,6 +214,7 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   const dtpFocusNonce = useUIStore((s) => s.dtpFocusNonce);
   const selectedEntityIds = useUIStore((s) => s.selectedEntityIds);
   const selectEntity = useUIStore((s) => s.selectEntity);
+  const setHoveredDtpEntityId = useUIStore((s) => s.setHoveredDtpEntityId);
   const addToast = useUIStore((s) => s.addToast);
 
   const tokens = useMemo(
@@ -177,8 +294,17 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     };
   }, [tokenAssetIdsKey]);
 
+  useEffect(() => {
+    return () => setHoveredDtpEntityId(null);
+  }, [setHoveredDtpEntityId]);
+
+  const combatantGroups = useMemo(
+    () => buildDtpCombatantOptions(entities, assetNamesById),
+    [entities, assetNamesById]
+  );
+
   const getTokenLabel = (t: Entity): string =>
-    resolveTokenDisplayName(t.name, t.assetId ? assetNamesById[t.assetId] : undefined);
+    formatDtpCombatantDisplayName(t.name, t.assetId ? assetNamesById[t.assetId] : undefined);
 
   const isPjAttacker = attacker?.side === 'jugador';
   const attackerDisplayName = attacker ? getTokenLabel(attacker) : '';
@@ -756,6 +882,60 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
           { num: 3, label: '3. Teclea el dado', done: Boolean(hasInputRoll) }
         ];
 
+        const renderCombatantOptions = () => (
+          <>
+            <option
+              value=""
+              onMouseEnter={() => setHoveredDtpEntityId(null)}
+              onFocus={() => setHoveredDtpEntityId(null)}
+            >
+              — Manual —
+            </option>
+            {combatantGroups.pjs.length > 0 && (
+              <optgroup label="Personajes (PJ)">
+                {combatantGroups.pjs.map((opt) => (
+                  <option
+                    key={opt.id}
+                    value={opt.id}
+                    onMouseEnter={() => setHoveredDtpEntityId(opt.id)}
+                    onFocus={() => setHoveredDtpEntityId(opt.id)}
+                  >
+                    🛡️ {opt.label}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {combatantGroups.enemies.length > 0 && (
+              <optgroup label="Enemigos">
+                {combatantGroups.enemies.map((opt) => (
+                  <option
+                    key={opt.id}
+                    value={opt.id}
+                    onMouseEnter={() => setHoveredDtpEntityId(opt.id)}
+                    onFocus={() => setHoveredDtpEntityId(opt.id)}
+                  >
+                    👹 {opt.label}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {combatantGroups.others.length > 0 && (
+              <optgroup label="Otros (sin bando)">
+                {combatantGroups.others.map((opt) => (
+                  <option
+                    key={opt.id}
+                    value={opt.id}
+                    onMouseEnter={() => setHoveredDtpEntityId(opt.id)}
+                    onFocus={() => setHoveredDtpEntityId(opt.id)}
+                  >
+                    • {opt.label}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+          </>
+        );
+
         return (
         <div className="space-y-2.5">
           {/* Guía de 3 pasos en la parte superior */}
@@ -797,18 +977,21 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
                 <select
                   aria-label="Atacante"
                   value={dtpAttackerId || ''}
-                  onChange={(e) => setDtpAttackerId(e.target.value || null)}
+                  onChange={(e) => {
+                    const nextId = e.target.value || null;
+                    setDtpAttackerId(nextId);
+                    setHoveredDtpEntityId(nextId);
+                  }}
+                  onMouseEnter={() => {
+                    if (dtpAttackerId) setHoveredDtpEntityId(dtpAttackerId);
+                  }}
+                  onMouseLeave={() => setHoveredDtpEntityId(null)}
+                  onBlur={() => setHoveredDtpEntityId(null)}
                   className={`w-full bg-slate-900 border rounded px-1.5 py-1 text-[11px] text-white focus:outline-none focus:border-emerald-400 ${
                     activeAttackStep === 1 ? 'border-amber-400 ring-1 ring-amber-400/50' : 'border-emerald-700/50'
                   }`}
                 >
-                  <option value="">— Manual —</option>
-                  {tokens.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.side === 'jugador' ? '🛡️ ' : t.side === 'enemigo' ? '👹 ' : '• '}
-                      {resolveTokenDisplayName(t.name)}
-                    </option>
-                  ))}
+                  {renderCombatantOptions()}
                 </select>
               </div>
 
@@ -828,18 +1011,21 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
                 <select
                   aria-label="Objetivo"
                   value={dtpDefenderId || ''}
-                  onChange={(e) => setDtpDefenderId(e.target.value || null)}
+                  onChange={(e) => {
+                    const nextId = e.target.value || null;
+                    setDtpDefenderId(nextId);
+                    setHoveredDtpEntityId(nextId);
+                  }}
+                  onMouseEnter={() => {
+                    if (dtpDefenderId) setHoveredDtpEntityId(dtpDefenderId);
+                  }}
+                  onMouseLeave={() => setHoveredDtpEntityId(null)}
+                  onBlur={() => setHoveredDtpEntityId(null)}
                   className={`w-full bg-slate-900 border rounded px-1.5 py-1 text-[11px] text-white focus:outline-none focus:border-rose-400 ${
                     activeAttackStep === 2 ? 'border-amber-400 ring-1 ring-amber-400/50' : 'border-rose-700/50'
                   }`}
                 >
-                  <option value="">— Manual —</option>
-                  {tokens.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.side === 'jugador' ? '🛡️ ' : t.side === 'enemigo' ? '👹 ' : '• '}
-                      {resolveTokenDisplayName(t.name)}
-                    </option>
-                  ))}
+                  {renderCombatantOptions()}
                 </select>
               </div>
             </div>

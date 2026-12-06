@@ -30,6 +30,10 @@ import { findEntityAtPosition } from '../src/pixi/utils/hitTesting';
 import { cleanTokenName, resolveTokenDisplayName } from '../src/utils/tokenName';
 import { normalizeEntity, normalizeGameState } from '../src/modules/persistence/normalizer';
 import { isPureToken, partitionDtpTokens } from '../src/ui/master/components/dtp/DtpCombatSidebar';
+import {
+  buildDtpCombatantOptions,
+  formatDtpCombatantDisplayName
+} from '../src/ui/master/components/dtp/DtpCalculatorPanel';
 
 function makeToken(overrides: Partial<Entity> = {}): Entity {
   return {
@@ -882,5 +886,106 @@ describe('Bloque 8.3 — Panel lateral DTP, flujo de ataque y aislamiento Máste
     expect(calcSrc).toContain('<DtpInteractiveTable');
     expect(calcSrc).toContain('WM-1 · Tabla completa de Maniobras');
     expect(calcSrc).toContain('SOCIAL_FAIL_TABLES[socialTableKey].rows');
+  });
+
+  it('17. Desplegables Atacante/Objetivo: optgroups ordenados, nombres limpiados con asset y cleanTokenName, numeración de sin nombre, solo tokens y resaltado al pasar ratón', () => {
+    // Limpieza al mostrar sin alterar el nombre guardado
+    expect(formatDtpCombatantDisplayName('arañas-removebg-preview', 'arañas-removebg-preview.png')).toBe('arañas');
+    expect(formatDtpCombatantDisplayName('', 'goblin_arquero-removebg-preview.webp')).toBe('goblin arquero');
+    expect(formatDtpCombatantDisplayName('Aragorn', 'otro.png')).toBe('Aragorn');
+    expect(formatDtpCombatantDisplayName('', undefined)).toBe('Token sin nombre');
+
+    const spiderSaved = makeToken({
+      id: 'en_spider',
+      name: 'arañas-removebg-preview',
+      side: 'enemigo',
+      assetId: 'asset_spider'
+    });
+
+    const entities: Entity[] = [
+      makeToken({ id: 'pj_legolas', name: 'Legolas', side: 'jugador' }),
+      makeToken({ id: 'pj_aragorn', name: 'Aragorn', side: 'jugador' }),
+      spiderSaved,
+      makeToken({ id: 'en_orco', name: '', side: 'enemigo', assetId: 'asset_orco' }),
+      makeToken({ id: 'oth_aldeano', name: 'Aldeano', side: 'neutral' }),
+      makeToken({ id: 'oth_unnamed_a', name: '', side: 'neutral' }),
+      makeToken({ id: 'oth_unnamed_b', name: '   ', side: 'neutral' }),
+      // Entidades que NO son token (objetos, decoración, efectos, mapas): excluidas de "Otros"
+      {
+        id: 'obj_mesa',
+        type: 'object',
+        name: 'Mesa',
+        x: 0,
+        y: 0,
+        rotation: 0,
+        scaleX: 1,
+        scaleY: 1,
+        zIndex: 5,
+        visibleToPlayers: true,
+        locked: false
+      },
+      {
+        id: 'fx_fuego',
+        type: 'effect',
+        name: 'Antorcha',
+        x: 0,
+        y: 0,
+        rotation: 0,
+        scaleX: 1,
+        scaleY: 1,
+        zIndex: 5,
+        visibleToPlayers: true,
+        locked: false
+      },
+      {
+        id: 'map_bg',
+        type: 'map',
+        name: 'Taberna',
+        x: 0,
+        y: 0,
+        rotation: 0,
+        scaleX: 1,
+        scaleY: 1,
+        zIndex: 0,
+        visibleToPlayers: true,
+        locked: false
+      }
+    ];
+
+    const groups = buildDtpCombatantOptions(entities, {
+      asset_spider: 'arañas-removebg-preview.png',
+      asset_orco: 'Orco_Guerrero-removebg-preview.png'
+    });
+
+    // 1. PJs ordenados alfabéticamente
+    expect(groups.pjs.map((o) => o.label)).toEqual(['Aragorn', 'Legolas']);
+
+    // 2. Enemigos: nombre antiguo limpiado + nombre resuelto desde asset, en orden alfabético
+    expect(groups.enemies.map((o) => o.label)).toEqual(['arañas', 'Orco Guerrero']);
+    // El nombre guardado en la entidad no se muta
+    expect(spiderSaved.name).toBe('arañas-removebg-preview');
+
+    // 3. Otros (sin bando): solo tokens (sin objetos ni efectos ni mapas) y sin nombre numerados
+    expect(groups.others.map((o) => o.id)).toEqual(['oth_aldeano', 'oth_unnamed_a', 'oth_unnamed_b']);
+    expect(groups.others.map((o) => o.label)).toEqual([
+      'Aldeano',
+      'Token sin nombre 1',
+      'Token sin nombre 2'
+    ]);
+
+    // Si solo queda 1 token sin nombre, no necesita numeración
+    const singleUnnamed = buildDtpCombatantOptions([makeToken({ id: 'solo', name: '', side: 'neutral' })], {});
+    expect(singleUnnamed.others.map((o) => o.label)).toEqual(['Token sin nombre']);
+
+    // 4. Verificación en DtpCalculatorPanel.tsx: optgroups exactos y resaltado en mapa al pasar el ratón
+    const calcSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src/ui/master/components/dtp/DtpCalculatorPanel.tsx'),
+      'utf8'
+    );
+    expect(calcSrc).toContain('<optgroup label="Personajes (PJ)">');
+    expect(calcSrc).toContain('<optgroup label="Enemigos">');
+    expect(calcSrc).toContain('<optgroup label="Otros (sin bando)">');
+    expect(calcSrc).toContain('onMouseEnter={() => setHoveredDtpEntityId(opt.id)}');
+    expect(calcSrc).toContain('onMouseLeave={() => setHoveredDtpEntityId(null)}');
   });
 });
