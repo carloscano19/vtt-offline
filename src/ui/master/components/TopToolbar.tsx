@@ -57,7 +57,8 @@ import { parseColor, colorToHex } from '../../../utils/color';
 import { fitMapInViewport } from '../../../modules/camera/cameraUtils';
 import { shouldTrimAsset, trimTokenImage } from '../../../utils/tokenImageTrimmer';
 import { getMediaDimensions } from '../../../utils/mediaDimensions';
-import { cleanTokenName } from '../../../utils/tokenName';
+import { cleanTokenName, resolveTokenDisplayName } from '../../../utils/tokenName';
+import { getAllAssets } from '../../../db/dexie';
 import { syncChannel } from '../../../modules/sync/syncChannel';
 import { EyeDropperButton } from '../../common/EyeDropperButton';
 
@@ -115,6 +116,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
 
   const game = useGameStore((s) => s.game);
   const addEntity = useGameStore((s) => s.addEntity);
+  const setMasterCamera = useGameStore((s) => s.setMasterCamera);
   const setPlayerCamera = useGameStore((s) => s.setPlayerCamera);
   const sendMasterCameraToPlayers = useGameStore((s) => s.sendMasterCameraToPlayers);
   const setFollowMasterCamera = useGameStore((s) => s.setFollowMasterCamera);
@@ -124,6 +126,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
   const setWeatherConfig = useGameStore((s) => s.setWeatherConfig);
   const nextTurn = useGameStore((s) => s.nextTurn);
   const setRemotePlayersFrozen = useGameStore((s) => s.setRemotePlayersFrozen);
+  const selectEntity = useUIStore((s) => s.selectEntity);
   const addToast = useUIStore((s) => s.addToast);
   const undo = useGameStore((s) => s.undo);
   const redo = useGameStore((s) => s.redo);
@@ -144,11 +147,16 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
   const [showFogMenu, setShowFogMenu] = useState(false);
   const [showAmbientMenu, setShowAmbientMenu] = useState(false);
   const [showTvMenu, setShowTvMenu] = useState(false);
+  const [showVideoMenu, setShowVideoMenu] = useState(false);
   const [videoWarning, setVideoWarning] = useState(videoManager.getActiveVideoCount() > 6);
+  const [activeVideoCount, setActiveVideoCount] = useState(videoManager.getActiveVideoCount());
+  const [activeVideoIds, setActiveVideoIds] = useState<string[]>(() => videoManager.getActiveVideoEntityIds());
+  const [assetNamesById, setAssetNamesById] = useState<Record<string, string>>({});
 
   const fogMenuRef = useRef<HTMLDivElement>(null);
   const ambientMenuRef = useRef<HTMLDivElement>(null);
   const tvMenuRef = useRef<HTMLDivElement>(null);
+  const videoMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -162,16 +170,38 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
       if (tvMenuRef.current && !tvMenuRef.current.contains(target)) {
         setShowTvMenu(false);
       }
+      if (videoMenuRef.current && !videoMenuRef.current.contains(target)) {
+        setShowVideoMenu(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
   useEffect(() => {
-    return videoManager.onWarningChange((show: boolean) => {
+    return videoManager.onWarningChange((show: boolean, count: number) => {
       setVideoWarning(show);
+      setActiveVideoCount(count);
+      setActiveVideoIds(videoManager.getActiveVideoEntityIds());
+      if (!show) setShowVideoMenu(false);
     });
   }, []);
+
+  useEffect(() => {
+    if (!showVideoMenu) return;
+    let cancelled = false;
+    getAllAssets()
+      .then((assets) => {
+        if (cancelled) return;
+        const map: Record<string, string> = {};
+        for (const a of assets) map[a.id] = a.name;
+        setAssetNamesById(map);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [showVideoMenu, activeVideoCount]);
 
   const handleToolChange = (tool: ActiveTool) => {
     setActiveTool(tool);
@@ -1258,12 +1288,74 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
       {/* Controles de la derecha: aviso de vídeos, depuración UVTT y botón del panel lateral */}
       <div className="flex items-center gap-2">
         {videoWarning && (
-          <div
-            className="flex items-center gap-1.5 px-2.5 py-1 bg-amber-950/80 border border-amber-500/80 text-amber-300 rounded text-xs animate-pulse"
-            title="Hay más de 6 vídeos activos simultáneamente. Podría afectar al rendimiento."
-          >
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
-            <span className="hidden xl:inline">&gt;6 vídeos</span>
+          <div className="relative" ref={videoMenuRef}>
+            <button
+              type="button"
+              onClick={() => setShowVideoMenu((prev) => !prev)}
+              className="flex items-center gap-1.5 px-2.5 py-1 bg-amber-950/80 hover:bg-amber-900/80 border border-amber-500/80 text-amber-300 rounded text-xs cursor-pointer transition-colors"
+              title={`Hay ${activeVideoCount} vídeos reproduciéndose simultáneamente. Pulsa para ver la lista y seleccionarlos.`}
+            >
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
+              <span className="hidden xl:inline">&gt;6 vídeos ({activeVideoCount})</span>
+              <span className="xl:hidden">{activeVideoCount}🎞</span>
+            </button>
+
+            {showVideoMenu && (
+              <div className="absolute right-0 mt-1.5 w-72 bg-slate-900 border border-amber-500/60 rounded-lg shadow-2xl z-50 overflow-hidden text-xs">
+                <div className="px-3 py-2 bg-amber-950/50 border-b border-slate-700/80 flex items-center justify-between">
+                  <span className="font-semibold text-amber-200">
+                    🎞 Vídeos en reproducción ({activeVideoCount})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowVideoMenu(false)}
+                    className="text-slate-400 hover:text-white text-[11px] px-1"
+                    title="Cerrar lista"
+                  >
+                    ✕
+                  </button>
+                </div>
+                <div className="max-h-64 overflow-y-auto divide-y divide-slate-800/80">
+                  {activeVideoIds
+                    .map((id) => game.entities.find((e) => e.id === id))
+                    .filter((e): e is NonNullable<typeof e> => Boolean(e))
+                    .map((ent) => {
+                      const label = resolveTokenDisplayName(
+                        ent.name,
+                        ent.assetId ? assetNamesById[ent.assetId] : undefined
+                      );
+                      const isHidden = ent.visibleToPlayers === false;
+                      return (
+                        <button
+                          key={ent.id}
+                          type="button"
+                          onClick={() => {
+                            selectEntity(ent.id);
+                            setMasterCamera({ x: ent.x, y: ent.y });
+                            setShowVideoMenu(false);
+                          }}
+                          className="w-full px-3 py-2 text-left hover:bg-slate-800 flex items-center justify-between gap-2 transition-colors"
+                          title={`Seleccionar y centrar en ${label}`}
+                        >
+                          <span className="flex items-center gap-1.5 min-w-0">
+                            <span className="shrink-0">🎞</span>
+                            <span className="truncate text-slate-200 font-medium">{label}</span>
+                          </span>
+                          <span
+                            className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                              isHidden
+                                ? 'bg-slate-800 text-amber-300 border border-amber-500/40'
+                                : 'bg-emerald-950/70 text-emerald-300 border border-emerald-700/50'
+                            }`}
+                          >
+                            {isHidden ? 'Oculto' : 'Visible'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
           </div>
         )}
 

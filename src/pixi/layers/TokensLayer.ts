@@ -1,7 +1,7 @@
 import { Container, Sprite, Graphics, Text, TextStyle, Texture, ColorMatrixFilter } from 'pixi.js';
 import { Entity, TokenSide, Point2D, EntityAnimations, computePivotTransform } from '../../types/entity';
 import { ExploredMultiPolygon, TokenNameVisibility, TokenStatusPosition } from '../../types/game';
-import { getTextureForAsset, getGifDataForAsset, getCachedTexture } from '../utils/textureCache';
+import { getTextureForAsset, getGifDataForAsset, getCachedTexture, isAssetPlayingVideo } from '../utils/textureCache';
 import { TokenVisibility } from '../../modules/vision/visibilityPolygon';
 import { isPointInMultiPolygon } from '../../modules/vision/fogRegions';
 import { getFrameTextureForTime, AnimatedGifData } from '../../modules/media/gifDecoder';
@@ -330,6 +330,7 @@ export class TokensLayer extends Container {
         if (initialTex && entity.assetId) {
           (entityContainer as any)._loadedAssetId = entity.assetId;
           (entityContainer as any)._loadedCkKey = currentCkKey;
+          videoManager.syncActiveEntityVideo(entity.id, isAssetPlayingVideo(entity.assetId));
         }
 
         // Crear Graphics para anillo de bando y selección
@@ -378,7 +379,9 @@ export class TokensLayer extends Container {
           currentLoadedAssetId !== entity.assetId ||
           prevCkKey !== currentCkKey);
 
-      if (needsReload) {
+      if (!entity.assetId) {
+        videoManager.unregisterActiveEntityVideo(entity.id);
+      } else if (needsReload) {
         (entityContainer as any)._isLoadingAssetId = entity.assetId;
         (entityContainer as any)._isLoadingCkKey = currentCkKey;
 
@@ -390,22 +393,27 @@ export class TokensLayer extends Container {
           (entityContainer as any)._loadedCkKey = currentCkKey;
           (entityContainer as any)._isLoadingAssetId = null;
           (entityContainer as any)._isLoadingCkKey = null;
+          videoManager.syncActiveEntityVideo(entity.id, isAssetPlayingVideo(entity.assetId));
           this.updateEntityVisuals(entityContainer, entity, selectedIds.includes(entity.id));
         } else {
+          const targetAssetId = entity.assetId!;
           // Comprobar si es un GIF animado
-          getGifDataForAsset(entity.assetId!, ck).then((gifData) => {
+          getGifDataForAsset(targetAssetId, ck).then((gifData) => {
             if (gifData && entityContainer && !entityContainer.destroyed) {
               (entityContainer as any)._gifData = gifData;
+              if (gifData.textures.length > 1) {
+                videoManager.registerActiveEntityVideo(entity.id);
+              }
             }
           });
 
-          // Registrar vídeo si aplica
-          videoManager.registerActiveEntityVideo(entity.id);
-
-          getTextureForAsset(entity.assetId!, ck).then((tex) => {
+          getTextureForAsset(targetAssetId, ck).then((tex) => {
             (entityContainer as any)._isLoadingAssetId = null;
             (entityContainer as any)._isLoadingCkKey = null;
             if (tex && entityContainer && !entityContainer.destroyed) {
+              (entityContainer as any)._loadedAssetId = targetAssetId;
+              (entityContainer as any)._loadedCkKey = currentCkKey;
+              videoManager.syncActiveEntityVideo(entity.id, isAssetPlayingVideo(targetAssetId));
               const innerSp = entityContainer.getChildByLabel('sprite') as Sprite;
               if (innerSp) {
                 innerSp.texture = tex;

@@ -3,6 +3,25 @@ import { getAsset } from '../../db/dexie';
 import { applyChromaKeyToImageData } from '../filters/chromaKey';
 import { EntityChromaKey } from '../../types/entity';
 
+export interface AssetMediaInfo {
+  type?: string | null;
+  mimeType?: string | null;
+  name?: string | null;
+}
+
+/**
+ * Devuelve true si el asset corresponde a un vídeo (WebM, MP4, MOV) o a un GIF animado.
+ */
+export function isVideoOrAnimatedAsset(asset?: AssetMediaInfo | null): boolean {
+  if (!asset) return false;
+  const type = (asset.type || '').toLowerCase();
+  if (type === 'video' || type === 'gif') return true;
+  const mime = (asset.mimeType || '').toLowerCase();
+  if (mime.startsWith('video/') || mime === 'image/gif') return true;
+  const name = asset.name || '';
+  return /\.(webm|mp4|mov|gif)$/i.test(name);
+}
+
 interface VideoInstance {
   video: HTMLVideoElement;
   texture: Texture;
@@ -87,8 +106,27 @@ class VideoManager {
     }
   }
 
+  public syncActiveEntityVideo(entityId: string, isPlaying: boolean) {
+    if (isPlaying) {
+      this.registerActiveEntityVideo(entityId);
+    } else {
+      this.unregisterActiveEntityVideo(entityId);
+    }
+  }
+
   public getActiveVideoCount(): number {
     return this.activeEntityVideos.size;
+  }
+
+  public getActiveVideoEntityIds(): string[] {
+    return Array.from(this.activeEntityVideos);
+  }
+
+  public clearActiveEntityVideos() {
+    if (this.activeEntityVideos.size > 0) {
+      this.activeEntityVideos.clear();
+      this.notifyWarning();
+    }
   }
 
   private getInstanceKey(assetId: string, chromaKey?: EntityChromaKey): string {

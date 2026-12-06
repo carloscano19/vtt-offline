@@ -56,6 +56,7 @@ import {
 } from '../../../../modules/dtp/bestiaryService';
 import { createTokenDtpFromMonster } from '../../../../modules/dtp/tokenDtpHelpers';
 import { resolveTokenDisplayName } from '../../../../utils/tokenName';
+import { getAllAssets } from '../../../../db/dexie';
 import { DeathCinematicPopover } from '../DeathCinematicPopover';
 import { DtpTokenSheetEditor } from './DtpTokenSheetEditor';
 import { DtpInteractiveTable } from './DtpInteractiveTable';
@@ -152,9 +153,37 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   const firstRollInputRef = useRef<HTMLInputElement | null>(null);
   const directTotalInputRef = useRef<HTMLInputElement | null>(null);
 
+  const [assetNamesById, setAssetNamesById] = useState<Record<string, string>>({});
+  const tokenAssetIdsKey = useMemo(
+    () =>
+      Array.from(new Set(tokens.map((t) => t.assetId).filter(Boolean)))
+        .sort()
+        .join('|'),
+    [tokens]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    getAllAssets()
+      .then((assets) => {
+        if (cancelled) return;
+        const map: Record<string, string> = {};
+        for (const a of assets) map[a.id] = a.name;
+        setAssetNamesById(map);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [tokenAssetIdsKey]);
+
+  const getTokenLabel = (t: Entity): string =>
+    resolveTokenDisplayName(t.name, t.assetId ? assetNamesById[t.assetId] : undefined);
+
   const isPjAttacker = attacker?.side === 'jugador';
-  const attackerDisplayName = attacker ? resolveTokenDisplayName(attacker.name) : '';
-  const defenderDisplayName = defender ? resolveTokenDisplayName(defender.name) : '';
+  const attackerDisplayName = attacker ? getTokenLabel(attacker) : '';
+  const defenderDisplayName = defender ? getTokenLabel(defender) : '';
+  const selectedTokenDisplayName = selectedToken ? getTokenLabel(selectedToken) : '';
 
   // Determina la tabla de ataque física/mágica segura para un atacante (nunca Sortilegios si tiene BO y BM <= 0)
   const resolveSafeAttackerTable = (dtp?: Entity['dtp']): DtpAttackTableKey => {
@@ -2003,9 +2032,9 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
             ))}
           </select>
 
-          <div className="grid grid-cols-3 gap-1.5">
+          <div className="grid grid-cols-3 gap-1.5 items-end">
             <div>
-              <label className="block text-[9px] text-amber-300 mb-0.5">d100 físico</label>
+              <label className="block text-[9px] text-amber-300 mb-0.5 leading-tight">d100 físico</label>
               <input
                 type="number"
                 min={1}
@@ -2017,8 +2046,11 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
               />
             </div>
             <div>
-              <label className="block text-[9px] text-emerald-300 mb-0.5">
-                MM {selectedToken ? `(${resolveTokenDisplayName(selectedToken.name).slice(0, 8)})` : ''}
+              <label
+                className="block text-[9px] text-emerald-300 mb-0.5 leading-tight break-words"
+                title={selectedToken ? `MM de ${selectedTokenDisplayName}` : 'MM'}
+              >
+                {selectedToken ? `MM de ${selectedTokenDisplayName}` : 'MM'}
               </label>
               <input
                 type="number"
@@ -2028,7 +2060,7 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
               />
             </div>
             <div>
-              <label className="block text-[9px] text-slate-400 mb-0.5">Mod. extra</label>
+              <label className="block text-[9px] text-slate-400 mb-0.5 leading-tight">Mod. extra</label>
               <input
                 type="number"
                 value={maneuverExtra}

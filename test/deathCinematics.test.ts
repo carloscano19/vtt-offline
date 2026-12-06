@@ -75,7 +75,9 @@ import {
   buildDeathParticles,
   computeCameraShakeOffset,
   computeDeathTimeScale,
+  computeGlowLocalFilterArea,
   getDeathPhaseMetrics,
+  getLightningBoltFlashState,
   shouldEnableHeavyFilters
 } from '../src/pixi/layers/DeathCinematicsLayer';
 import { TokensLayer } from '../src/pixi/layers/TokensLayer';
@@ -507,5 +509,90 @@ describe('Bloque 7 — Cinemáticas de muerte y rastro en el suelo', () => {
     const glowChild = firstRoot?.children?.[2];
     expect(glowChild?.filters == null || glowChild?.filters?.length === 0).toBe(true);
     layer.clearAll();
+  });
+
+  it('7. Parte A: filterArea de glowGfx en coordenadas LOCALES centradas (sin recorte comecocos) y rayo visible ~0,3 s antes del impacto con 3 destellos', () => {
+    // 1. Verificar filterArea centrado simétricamente en (0, 0) para todas las cinemáticas
+    const allTypes: DeathCinematicType[] = [
+      'blood_explosion',
+      'bone_explosion',
+      'turn_to_dust',
+      'incinerate',
+      'spectral_fade',
+      'freeze_shatter',
+      'lightning_strike',
+      'acid_dissolve',
+      'void_consume'
+    ];
+    for (const t of allTypes) {
+      const rect = computeGlowLocalFilterArea(t, 40);
+      expect(rect.x).toBeLessThan(0);
+      expect(rect.y).toBeLessThan(0);
+      expect(rect.x + rect.width / 2).toBeCloseTo(0, 5);
+      if (t === 'lightning_strike') {
+        // Debe cubrir el rayo completo que baja desde arriba (~3.35 * blastR)
+        expect(rect.y).toBeLessThan(-280);
+      } else {
+        expect(rect.y + rect.height / 2).toBeCloseTo(0, 5);
+      }
+    }
+
+    // 2. Comprobar que tras sync() y tick() con viewportContext desplazado, glowGfx.filterArea sigue centrado en (0, 0) local
+    const layer = new DeathCinematicsLayer(true);
+    layer.sync(
+      [
+        {
+          id: 'centered_bloom_test',
+          entityId: 'enemy_1',
+          x: 640,
+          y: 420,
+          radius: 40,
+          type: 'incinerate',
+          startedAt: Date.now() - 80, // fase de anticipación
+          durationMs: 2500,
+          visibleToPlayers: true
+        }
+      ],
+      false
+    );
+    layer.tick(0.016, null, { worldX: 300, worldY: 200, zoom: 1.4, screenW: 1280, screenH: 720 });
+    const root = layer.children[0] as any;
+    const glowGfx = root?.children?.[2];
+    expect(glowGfx?.filterArea).toBeDefined();
+    expect(glowGfx.filterArea.x).toBeLessThan(0);
+    expect(glowGfx.filterArea.y).toBeLessThan(0);
+    expect(glowGfx.filterArea.x + glowGfx.filterArea.width / 2).toBeCloseTo(0, 5);
+    expect(glowGfx.filterArea.y + glowGfx.filterArea.height / 2).toBeCloseTo(0, 5);
+    layer.clearAll();
+
+    // 3. "Fulminado por un rayo": 3 destellos visibles empezando ~0,3 s antes del impacto
+    const dur = 2.55;
+    const { anticipationDuration } = getDeathPhaseMetrics(0, dur);
+    // ~0.35 s antes del impacto: todavía no ha empezado el rayo
+    expect(getLightningBoltFlashState(anticipationDuration - 0.36, dur).visible).toBe(false);
+    // Destello 1 (~0.29 s antes del impacto)
+    const f1 = getLightningBoltFlashState(anticipationDuration - 0.29, dur);
+    expect(f1.visible).toBe(true);
+    expect(f1.flashNumber).toBe(1);
+    expect(f1.variantIndex).toBe(0);
+    // Pausa entre destello 1 y 2
+    expect(getLightningBoltFlashState(anticipationDuration - 0.205, dur).visible).toBe(false);
+    // Destello 2 (~0.15 s antes del impacto)
+    const f2 = getLightningBoltFlashState(anticipationDuration - 0.15, dur);
+    expect(f2.visible).toBe(true);
+    expect(f2.flashNumber).toBe(2);
+    expect(f2.variantIndex).toBe(1);
+    // Pausa entre destello 2 y 3
+    expect(getLightningBoltFlashState(anticipationDuration - 0.085, dur).visible).toBe(false);
+    // Destello 3 (descarga principal justo antes y durante el impacto)
+    const f3Pre = getLightningBoltFlashState(anticipationDuration - 0.04, dur);
+    expect(f3Pre.visible).toBe(true);
+    expect(f3Pre.flashNumber).toBe(3);
+    expect(f3Pre.variantIndex).toBe(2);
+    const f3Imp = getLightningBoltFlashState(anticipationDuration + 0.05, dur);
+    expect(f3Imp.visible).toBe(true);
+    expect(f3Imp.flashNumber).toBe(3);
+    // Tras 0.5 s del impacto el rayo ya se apaga
+    expect(getLightningBoltFlashState(anticipationDuration + 0.55, dur).visible).toBe(false);
   });
 });

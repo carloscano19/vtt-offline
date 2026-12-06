@@ -1,6 +1,6 @@
 import { Container, Sprite, Texture, ColorMatrixFilter } from 'pixi.js';
 import { Entity, EntityAnimations, computePivotTransform } from '../../types/entity';
-import { getTextureForAsset, getGifDataForAsset } from '../utils/textureCache';
+import { getTextureForAsset, getGifDataForAsset, isAssetPlayingVideo } from '../utils/textureCache';
 import { getFrameTextureForTime, AnimatedGifData } from '../../modules/media/gifDecoder';
 import { videoManager } from '../../modules/media/videoManager';
 
@@ -51,21 +51,26 @@ export class MapsLayer extends Container {
           currentLoadedAssetId !== entity.assetId ||
           prevCkKey !== currentCkKey);
 
-      if (needsReload) {
-        (sprite as any)._loadedAssetId = entity.assetId;
+      if (!entity.assetId) {
+        videoManager.unregisterActiveEntityVideo(entity.id);
+      } else if (needsReload) {
+        const targetAssetId = entity.assetId;
+        (sprite as any)._loadedAssetId = targetAssetId;
         (sprite as any)._loadedCkKey = currentCkKey;
 
-        getGifDataForAsset(entity.assetId!, ck).then((gifData) => {
+        getGifDataForAsset(targetAssetId, ck).then((gifData) => {
           if (gifData && sprite && !sprite.destroyed) {
             (sprite as any)._gifData = gifData;
+            if (gifData.textures.length > 1) {
+              videoManager.registerActiveEntityVideo(entity.id);
+            }
           }
         });
 
-        videoManager.registerActiveEntityVideo(entity.id);
-
-        getTextureForAsset(entity.assetId!, ck).then((tex) => {
+        getTextureForAsset(targetAssetId, ck).then((tex) => {
           if (tex && sprite && !sprite.destroyed) {
             sprite.texture = tex;
+            videoManager.syncActiveEntityVideo(entity.id, isAssetPlayingVideo(targetAssetId));
           }
         });
       }

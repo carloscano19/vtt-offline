@@ -122,7 +122,84 @@ interface ActiveDeathInstance {
   durationSec: number;
   particles: Particle[];
   splatters: FloorSplatter[];
-  lightningBolt: LightningSegment[];
+  lightningBolts: LightningSegment[][];
+}
+
+export interface LightningBoltFlashState {
+  visible: boolean;
+  /** Intensidad 0..1 del destello actual */
+  intensity: number;
+  /** Fracción 0..1 del recorrido desde arriba hasta el token */
+  reach: number;
+  /** Variante geométrica del rayo (0, 1 o 2) */
+  variantIndex: number;
+  /** Número de destello (1, 2 o 3), o 0 si está apagado */
+  flashNumber: 0 | 1 | 2 | 3;
+}
+
+/**
+ * Calcula el rectángulo local (centrado en (0, 0) del token) para filterArea de glowGfx.
+ * En PixiJS v8, filterArea siempre se expresa en coordenadas LOCALES del contenedor
+ * (Pixi aplica container.worldTransform automáticamente y recorta al viewport).
+ */
+export function computeGlowLocalFilterArea(type: DeathCinematicType, radius: number): Rectangle {
+  const r = Math.max(24, radius || 38);
+  const blastR = Math.max(72, r * 2.15);
+  const padX = blastR * 2.4;
+  const padTop = type === 'lightning_strike' ? blastR * 3.9 : blastR * 2.4;
+  const padBottom = blastR * 2.4;
+  return new Rectangle(-padX, -padTop, padX * 2, padTop + padBottom);
+}
+
+/**
+ * Estado del rayo en "Fulminado por un rayo":
+ * Comienza ~0,32 s antes del impacto con 3 destellos diferenciados (líder, segundo impacto y descarga principal)
+ * que se prolongan durante el inicio del impacto.
+ */
+export function getLightningBoltFlashState(
+  elapsedSec: number,
+  durationSec: number
+): LightningBoltFlashState {
+  const metrics = getDeathPhaseMetrics(elapsedSec, durationSec);
+  const timeToImpact = metrics.anticipationDuration - elapsedSec;
+  const tReal = metrics.impactElapsed;
+
+  // Destello 1 (~0.32 s -> 0.22 s antes del impacto): el rayo baja desde arriba hasta el token
+  if (timeToImpact <= 0.32 && timeToImpact > 0.22) {
+    const localP = (0.32 - timeToImpact) / 0.1;
+    const reach = Math.min(1, 0.35 + localP * 1.45);
+    const intensity = localP < 0.75 ? 0.88 : 0.88 * (1 - (localP - 0.75) / 0.25);
+    return { visible: true, intensity: Math.max(0.15, intensity), reach, variantIndex: 0, flashNumber: 1 };
+  }
+
+  // Breve pausa oscura entre destello 1 y 2 para que se perciban los destellos separados
+  if (timeToImpact <= 0.22 && timeToImpact > 0.19) {
+    return { visible: false, intensity: 0, reach: 0, variantIndex: 0, flashNumber: 0 };
+  }
+
+  // Destello 2 (~0.19 s -> 0.10 s antes del impacto): segundo impacto con ramas distintas
+  if (timeToImpact <= 0.19 && timeToImpact > 0.1) {
+    const localP = (0.19 - timeToImpact) / 0.09;
+    const intensity = localP < 0.78 ? 0.96 : 0.96 * (1 - (localP - 0.78) / 0.22);
+    return { visible: true, intensity: Math.max(0.2, intensity), reach: 1, variantIndex: 1, flashNumber: 2 };
+  }
+
+  // Breve pausa oscura entre destello 2 y la descarga principal
+  if (timeToImpact <= 0.1 && timeToImpact > 0.075) {
+    return { visible: false, intensity: 0, reach: 0, variantIndex: 1, flashNumber: 0 };
+  }
+
+  // Destello 3 (descarga principal: desde 0.075 s antes del impacto hasta 0.48 s después)
+  if (timeToImpact <= 0.075 && tReal < 0.48) {
+    if (tReal <= 0.12) {
+      return { visible: true, intensity: 1, reach: 1, variantIndex: 2, flashNumber: 3 };
+    }
+    const fade = Math.max(0, 1 - (tReal - 0.12) / 0.36);
+    const flicker = Math.sin(elapsedSec * 95) > -0.3 ? 1 : 0.55;
+    return { visible: true, intensity: fade * flicker, reach: 1, variantIndex: 2, flashNumber: 3 };
+  }
+
+  return { visible: false, intensity: 0, reach: 0, variantIndex: 0, flashNumber: 0 };
 }
 
 const ACCENT_COLORS: Record<
@@ -250,31 +327,49 @@ function createSeededRandom(seedStr: string): () => number {
   };
 }
 
-function buildLightningBolt(event: DeathAnimationEvent, blastR: number): LightningSegment[] {
-  if (event.type !== 'lightning_strike') return [];
-  const rand = createSeededRandom(`${event.id}_bolt`);
+function buildSingleLightningBolt(
+  seed: string,
+  blastR: number,
+  thicknessScale: number
+): LightningSegment[] {
+  const rand = createSeededRandom(seed);
   const segs: LightningSegment[] = [];
-  const steps = 11;
-  const topY = -blastR * 3.2;
-  let prevX = (rand() - 0.5) * blastR * 0.6;
+  const steps = 12;
+  const topY = -blastR * 3.35;
+  let prevX = (rand() - 0.5) * blastR * 0.75;
   let prevY = topY;
 
   for (let i = 1; i <= steps; i++) {
     const frac = i / steps;
-    const nextX = i === steps ? 0 : prevX + (rand() - 0.5) * blastR * 0.55 - prevX * 0.18;
+    const nextX =
+      i === steps ? 0 : prevX + (rand() - 0.5) * blastR * 0.62 - prevX * 0.2;
     const nextY = topY + frac * (0 - topY);
-    segs.push({ x1: prevX, y1: prevY, x2: nextX, y2: nextY, width: 5.5 - frac * 1.2, isBranch: false });
+    segs.push({
+      x1: prevX,
+      y1: prevY,
+      x2: nextX,
+      y2: nextY,
+      width: (6.6 - frac * 1.3) * thicknessScale,
+      isBranch: false
+    });
 
-    // Ramificaciones laterales del rayo
-    if (i >= 2 && i <= steps - 2 && rand() > 0.28) {
+    // Ramificaciones laterales prominentes a ambos lados
+    if (i >= 2 && i <= steps - 2 && (i % 2 === 0 || rand() > 0.35)) {
       let bx = nextX;
       let by = nextY;
-      const dir = rand() > 0.5 ? 1 : -1;
+      const dir = i % 2 === 0 ? (rand() > 0.3 ? 1 : -1) : rand() > 0.5 ? 1 : -1;
       const branchSteps = 2 + Math.floor(rand() * 3);
       for (let b = 0; b < branchSteps; b++) {
-        const nbx = bx + dir * (blastR * (0.22 + rand() * 0.25));
-        const nby = by + blastR * (0.2 + rand() * 0.26);
-        segs.push({ x1: bx, y1: by, x2: nbx, y2: nby, width: 2.6 - b * 0.5, isBranch: true });
+        const nbx = bx + dir * (blastR * (0.26 + rand() * 0.3));
+        const nby = by + blastR * (0.2 + rand() * 0.28);
+        segs.push({
+          x1: bx,
+          y1: by,
+          x2: nbx,
+          y2: nby,
+          width: Math.max(1.6, (3.6 - b * 0.65) * thicknessScale),
+          isBranch: true
+        });
         bx = nbx;
         by = nby;
       }
@@ -285,6 +380,87 @@ function buildLightningBolt(event: DeathAnimationEvent, blastR: number): Lightni
   }
 
   return segs;
+}
+
+function buildLightningBolts(event: DeathAnimationEvent, blastR: number): LightningSegment[][] {
+  if (event.type !== 'lightning_strike') return [];
+  return [
+    buildSingleLightningBolt(`${event.id}_bolt_v0`, blastR, 0.85),
+    buildSingleLightningBolt(`${event.id}_bolt_v1`, blastR, 1.0),
+    buildSingleLightningBolt(`${event.id}_bolt_v2`, blastR, 1.25)
+  ];
+}
+
+function drawLightningBolt(
+  baseGfx: Graphics,
+  glowGfx: Graphics,
+  segments: LightningSegment[],
+  flash: LightningBoltFlashState,
+  blastR: number
+): void {
+  if (!flash.visible || flash.intensity <= 0.01 || segments.length === 0) return;
+
+  const topY = -blastR * 3.35;
+  const maxY = topY + flash.reach * (0 - topY);
+  const alpha = Math.max(0, Math.min(1, flash.intensity));
+
+  for (const seg of segments) {
+    if (seg.y1 > maxY) continue;
+    let x2 = seg.x2;
+    let y2 = seg.y2;
+    if (y2 > maxY && seg.y2 > seg.y1) {
+      const frac = Math.max(0, Math.min(1, (maxY - seg.y1) / (seg.y2 - seg.y1)));
+      x2 = seg.x1 + (seg.x2 - seg.x1) * frac;
+      y2 = maxY;
+    }
+
+    // 1. Halo eléctrico ancho aditivo (resplandor amarillo/cian)
+    glowGfx.moveTo(seg.x1, seg.y1);
+    glowGfx.lineTo(x2, y2);
+    glowGfx.stroke({
+      color: seg.isBranch ? 0x38bdf8 : 0xfacc15,
+      width: seg.width * 3.1,
+      cap: 'round',
+      alpha: alpha * 0.55
+    });
+
+    // 2. Contorno de alto contraste en baseGfx para que el rayo destaque en cualquier mapa
+    baseGfx.moveTo(seg.x1, seg.y1);
+    baseGfx.lineTo(x2, y2);
+    baseGfx.stroke({
+      color: seg.isBranch ? 0x0ea5e9 : 0xf59e0b,
+      width: seg.width * 1.75,
+      cap: 'round',
+      alpha: alpha * 0.9
+    });
+
+    // 3. Núcleo blanco incandescente en baseGfx y glowGfx
+    baseGfx.moveTo(seg.x1, seg.y1);
+    baseGfx.lineTo(x2, y2);
+    baseGfx.stroke({
+      color: 0xffffff,
+      width: seg.width * 0.95,
+      cap: 'round',
+      alpha
+    });
+    glowGfx.moveTo(seg.x1, seg.y1);
+    glowGfx.lineTo(x2, y2);
+    glowGfx.stroke({
+      color: 0xffffff,
+      width: seg.width * 1.1,
+      cap: 'round',
+      alpha: alpha * 0.95
+    });
+  }
+
+  // Corona eléctrica en el punto de impacto cuando el rayo toca el token
+  if (flash.reach >= 0.94) {
+    const coronaR = blastR * (0.28 + (flash.flashNumber === 3 ? 0.24 : 0.1));
+    glowGfx.circle(0, 0, coronaR * 1.45);
+    glowGfx.fill({ color: 0xfacc15, alpha: alpha * 0.5 });
+    glowGfx.circle(0, 0, coronaR * 0.65);
+    glowGfx.fill({ color: 0xffffff, alpha: alpha * 0.92 });
+  }
 }
 
 function buildFloorSplatters(event: DeathAnimationEvent, blastR: number): FloorSplatter[] {
@@ -1139,6 +1315,8 @@ export class DeathCinematicsLayer extends Container {
             quality: 3
           });
           glowGfx.filters = [bloomFilter];
+          // filterArea en PixiJS v8 es LOCAL al contenedor (centrado en (0, 0) del token)
+          glowGfx.filterArea = computeGlowLocalFilterArea(ev.type, ev.radius);
         } catch {
           bloomFilter = null;
         }
@@ -1166,7 +1344,7 @@ export class DeathCinematicsLayer extends Container {
         durationSec,
         particles: buildDeathParticles(ev, remainingBudget),
         splatters: buildFloorSplatters(ev, blastR),
-        lightningBolt: buildLightningBolt(ev, blastR)
+        lightningBolts: buildLightningBolts(ev, blastR)
       };
 
       this.instances.set(ev.id, inst);
@@ -1204,7 +1382,8 @@ export class DeathCinematicsLayer extends Container {
         inst.visualImpactSec += dt * timeScale;
       }
 
-      // Activar/desactivar bloom automáticamente según FPS (<30 fps lo desactiva) y limitar filterArea
+      // Activar/desactivar bloom automáticamente según FPS (<30 fps lo desactiva)
+      // y mantener filterArea en coordenadas LOCALES centradas en (0, 0) del token
       if (!heavyOk) {
         if (inst.glowGfx.filters && inst.glowGfx.filters.length > 0) {
           inst.glowGfx.filters = null;
@@ -1214,16 +1393,8 @@ export class DeathCinematicsLayer extends Container {
         if (!inst.glowGfx.filters || inst.glowGfx.filters.length === 0) {
           inst.glowGfx.filters = [inst.bloomFilter];
         }
-        if (viewportContext) {
-          const blastR = Math.max(72, (inst.event.radius || 38) * 2.15);
-          const sx = viewportContext.worldX + inst.event.x * viewportContext.zoom;
-          const sy = viewportContext.worldY + inst.event.y * viewportContext.zoom;
-          const pad = blastR * 2.4 * viewportContext.zoom;
-          const x0 = Math.max(0, sx - pad);
-          const y0 = Math.max(0, sy - pad);
-          const x1 = Math.min(viewportContext.screenW, sx + pad);
-          const y1 = Math.min(viewportContext.screenH, sy + pad);
-          inst.glowGfx.filterArea = new Rectangle(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+        if (!inst.glowGfx.filterArea) {
+          inst.glowGfx.filterArea = computeGlowLocalFilterArea(inst.event.type, inst.event.radius);
         }
       }
 
@@ -1301,7 +1472,7 @@ export class DeathCinematicsLayer extends Container {
       durationSec,
       particles,
       splatters,
-      lightningBolt
+      lightningBolts
     } = inst;
     const metrics = getDeathPhaseMetrics(elapsedSec, durationSec);
     const r = Math.max(24, event.radius || 38);
@@ -1334,7 +1505,7 @@ export class DeathCinematicsLayer extends Container {
           }
         }
       } else if (event.type === 'lightning_strike') {
-        // Arcos estáticos crepitando alrededor del token antes de caer el rayo
+        // Arcos estáticos crepitando alrededor del token + 3 destellos de rayo bajando desde arriba ~0.3 s antes del impacto
         for (let k = 0; k < 5; k++) {
           const a1 = elapsedSec * 14 + k * 1.25;
           const a2 = a1 + 0.9;
@@ -1346,6 +1517,11 @@ export class DeathCinematicsLayer extends Container {
           );
           glowGfx.lineTo(Math.cos(a2) * rad, Math.sin(a2) * rad);
           glowGfx.stroke({ color: k % 2 === 0 ? 0xfacc15 : 0x7dd3fc, width: 2.2, alpha: 0.4 + ap * 0.6 });
+        }
+        const boltFlash = getLightningBoltFlashState(elapsedSec, durationSec);
+        if (boltFlash.visible && lightningBolts.length > 0) {
+          const segs = lightningBolts[boltFlash.variantIndex % lightningBolts.length];
+          drawLightningBolt(baseGfx, glowGfx, segs, boltFlash, blastR);
         }
       } else if (event.type === 'acid_dissolve') {
         // Charco burbujeante inicial subiendo alrededor del token
@@ -1429,29 +1605,11 @@ export class DeathCinematicsLayer extends Container {
     }
 
     // ── EFECTOS ESPECIALES DE FIRMA POR TIPO ───────────────────────────────
-    if (event.type === 'lightning_strike' && tReal < 0.55) {
-      const boltP = tReal / 0.55;
-      const flicker = Math.sin(elapsedSec * 90) > -0.35 ? 1 : 0.45;
-      const boltAlpha = (1 - boltP) * flicker;
-      for (const seg of lightningBolt) {
-        // Halo eléctrico externo
-        glowGfx.moveTo(seg.x1, seg.y1);
-        glowGfx.lineTo(seg.x2, seg.y2);
-        glowGfx.stroke({
-          color: seg.isBranch ? 0x38bdf8 : 0xfacc15,
-          width: seg.width * 2.8,
-          cap: 'round',
-          alpha: boltAlpha * 0.45
-        });
-        // Núcleo blanco incandescente
-        glowGfx.moveTo(seg.x1, seg.y1);
-        glowGfx.lineTo(seg.x2, seg.y2);
-        glowGfx.stroke({
-          color: 0xffffff,
-          width: seg.width,
-          cap: 'round',
-          alpha: boltAlpha
-        });
+    if (event.type === 'lightning_strike' && lightningBolts.length > 0) {
+      const boltFlash = getLightningBoltFlashState(elapsedSec, durationSec);
+      if (boltFlash.visible) {
+        const segs = lightningBolts[boltFlash.variantIndex % lightningBolts.length];
+        drawLightningBolt(baseGfx, glowGfx, segs, boltFlash, blastR);
       }
     } else if (event.type === 'void_consume' && tReal < 0.9) {
       // Singularidad cerrándose violentamente tras el estallido violeta

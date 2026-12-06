@@ -8,6 +8,16 @@ import { applyChromaKeyToImageData } from '../../modules/filters/chromaKey';
 const cache = new Map<string, Texture>();
 const objectUrlMap = new Map<string, string>();
 const gifDataMap = new Map<string, AnimatedGifData>();
+const assetAnimatedMediaMap = new Map<string, boolean>();
+
+/**
+ * Devuelve true solo si el asset ya cargado es un vídeo HTML5 (MP4/WebM) o un GIF animado (>1 frame)
+ * que se está reproduciendo activamente. Imágenes estáticas (PNG/JPG/WebP/GIF de 1 frame) devuelven false.
+ */
+export function isAssetPlayingVideo(assetId?: string | null): boolean {
+  if (!assetId) return false;
+  return assetAnimatedMediaMap.get(assetId) === true;
+}
 
 function getTextureCacheKey(assetId: string, chromaKey?: EntityChromaKey): string {
   if (chromaKey && chromaKey.enabled) {
@@ -30,6 +40,7 @@ export async function getGifDataForAsset(
   if (!isGif) return null;
   const data = await decodeGifBlob(assetId, asset.blob, chromaKey);
   if (data) {
+    assetAnimatedMediaMap.set(assetId, data.textures.length > 1);
     gifDataMap.set(cacheKey, data);
   }
   return data;
@@ -70,20 +81,26 @@ export async function getTextureForAsset(
   if (asset.type === 'video' || asset.mimeType.startsWith('video/')) {
     const videoResult = await videoManager.getVideoTexture(assetId, chromaKey);
     if (videoResult) {
+      assetAnimatedMediaMap.set(assetId, true);
       cache.set(cacheKey, videoResult.texture);
       return videoResult.texture;
     }
+    assetAnimatedMediaMap.set(assetId, false);
   }
 
   // 2. Soporte de GIF animado con decodificador
   if (asset.type === 'gif' || asset.mimeType === 'image/gif') {
     const gifData = await decodeGifBlob(assetId, asset.blob, chromaKey);
     if (gifData && gifData.textures.length > 0) {
+      assetAnimatedMediaMap.set(assetId, gifData.textures.length > 1);
       gifDataMap.set(cacheKey, gifData);
       cache.set(cacheKey, gifData.textures[0]);
       return gifData.textures[0];
     }
+    assetAnimatedMediaMap.set(assetId, false);
   }
+
+  assetAnimatedMediaMap.set(assetId, false);
 
   let objectUrl = objectUrlMap.get(assetId);
   if (!objectUrl) {
@@ -184,6 +201,7 @@ export function invalidateCachedTexture(assetId: string) {
     }
   }
 
+  assetAnimatedMediaMap.delete(assetId);
   videoManager.invalidateAsset(assetId);
 
   for (const listener of textureInvalidatedListeners) {
@@ -204,4 +222,6 @@ export function clearTextureCache() {
   }
   objectUrlMap.clear();
   cache.clear();
+  gifDataMap.clear();
+  assetAnimatedMediaMap.clear();
 }

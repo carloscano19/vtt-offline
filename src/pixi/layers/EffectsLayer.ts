@@ -1,7 +1,7 @@
 import { Container, Graphics, Sprite, Texture, ColorMatrixFilter } from 'pixi.js';
 import { Entity, EffectConfig, EffectPresetId, Point2D, ShowAnimationType } from '../../types/entity';
 import { CameraState, ExploredMultiPolygon } from '../../types/game';
-import { getTextureForAsset, getGifDataForAsset, getCachedTexture } from '../utils/textureCache';
+import { getTextureForAsset, getGifDataForAsset, getCachedTexture, isAssetPlayingVideo } from '../utils/textureCache';
 import { videoManager } from '../../modules/media/videoManager';
 import { AnimatedGifData, getFrameTextureForTime } from '../../modules/media/gifDecoder';
 import { parseColor } from '../../utils/color';
@@ -158,6 +158,7 @@ class ProceduralEffectNode extends Container {
       this.alpha = entityOpacity * this.fadeFactor;
       if (!isVisible || this.fadeFactor <= 0.001) {
         this.visible = false;
+        videoManager.unregisterActiveEntityVideo(entity.id);
         return;
       }
       this.visible = true;
@@ -219,6 +220,7 @@ class ProceduralEffectNode extends Container {
         if (cachedTex) {
           this.loadedAssetId = entity.assetId;
           this.loadedCkKey = currentCkKey;
+          videoManager.syncActiveEntityVideo(entity.id, isAssetPlayingVideo(entity.assetId));
         }
         this.sprite.label = 'effect-sprite';
         this.sprite.anchor.set(0.5);
@@ -231,27 +233,30 @@ class ProceduralEffectNode extends Container {
       const isAlreadyLoading = this.loadingAssetId === entity.assetId && this.loadingCkKey === currentCkKey;
 
       if ((isConfigChanged || needsTexture) && !isAlreadyLoading) {
-        this.loadingAssetId = entity.assetId;
+        const targetAssetId = entity.assetId;
+        this.loadingAssetId = targetAssetId;
         this.loadingCkKey = currentCkKey;
 
-        videoManager.registerActiveEntityVideo(entity.id);
-
-        getGifDataForAsset(entity.assetId, ck).then((gd) => {
+        getGifDataForAsset(targetAssetId, ck).then((gd) => {
           if (gd && !this.destroyed) {
             this.gifData = gd;
+            if (gd.textures.length > 1 && this.visible) {
+              videoManager.registerActiveEntityVideo(entity.id);
+            }
           }
         });
 
-        getTextureForAsset(entity.assetId, ck)
+        getTextureForAsset(targetAssetId, ck)
           .then((tex) => {
-            if (this.loadingAssetId === entity.assetId && this.loadingCkKey === currentCkKey) {
+            if (this.loadingAssetId === targetAssetId && this.loadingCkKey === currentCkKey) {
               this.loadingAssetId = null;
               this.loadingCkKey = null;
             }
             if (tex && this.sprite && !this.destroyed) {
               this.sprite.texture = tex;
-              this.loadedAssetId = entity.assetId || null;
+              this.loadedAssetId = targetAssetId || null;
               this.loadedCkKey = currentCkKey;
+              videoManager.syncActiveEntityVideo(entity.id, this.visible && isAssetPlayingVideo(targetAssetId));
             }
           })
           .catch((err) => {
@@ -292,10 +297,13 @@ class ProceduralEffectNode extends Container {
         this.sprite.filters = null;
       }
 
+      videoManager.syncActiveEntityVideo(entity.id, this.visible && isAssetPlayingVideo(entity.assetId));
+
       return;
     }
 
     // 2. Efecto procedural (gráficos y partículas PixiJS)
+    videoManager.unregisterActiveEntityVideo(entity.id);
     if (this.sprite) {
       this.sprite.visible = false;
     }

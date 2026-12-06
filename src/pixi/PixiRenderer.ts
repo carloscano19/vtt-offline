@@ -331,13 +331,12 @@ export class PixiRenderer {
               const screenX = this.worldContainer.x + w.worldX * currentZoom;
               const screenY = this.worldContainer.y + w.worldY * currentZoom;
               const screenRadius = Math.max(60, w.worldRadius * currentZoom);
-              const pad = screenRadius * 1.15;
-              const x0 = Math.max(0, screenX - pad);
-              const y0 = Math.max(0, screenY - pad);
-              const x1 = Math.min(this.app.screen.width, screenX + pad);
-              const y1 = Math.min(this.app.screen.height, screenY + pad);
+              const worldPad = Math.max(60 / currentZoom, w.worldRadius * 1.15);
+              const padScreen = worldPad * currentZoom;
+              const x0 = Math.max(0, screenX - padScreen);
+              const y0 = Math.max(0, screenY - padScreen);
 
-              // ShockwaveFilter usa coordenadas relativas al origen de filterArea
+              // ShockwaveFilter usa coordenadas relativas al origen de los bounds recortados al viewport
               this.shockwaveFilter.center = { x: screenX - x0, y: screenY - y0 };
               this.shockwaveFilter.time = w.time;
               this.shockwaveFilter.amplitude = w.amplitude * Math.min(1.5, currentZoom);
@@ -346,11 +345,12 @@ export class PixiRenderer {
               this.shockwaveFilter.speed = Math.max(120, w.speed * currentZoom);
               this.shockwaveFilter.radius = screenRadius;
 
+              // En PixiJS v8, filterArea es LOCAL al contenedor (para worldContainer = coordenadas de mundo)
               this.worldContainer.filterArea = new Rectangle(
-                x0,
-                y0,
-                Math.max(1, x1 - x0),
-                Math.max(1, y1 - y0)
+                w.worldX - worldPad,
+                w.worldY - worldPad,
+                worldPad * 2,
+                worldPad * 2
               );
               if (!this.worldContainer.filters || this.worldContainer.filters.length === 0) {
                 this.worldContainer.filters = [this.shockwaveFilter];
