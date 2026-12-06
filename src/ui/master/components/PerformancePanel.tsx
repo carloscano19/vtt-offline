@@ -79,6 +79,7 @@ export const PerformancePanel: React.FC = () => {
   const [lightMode, setLightMode] = useState<boolean>(() => performanceMonitor.isLightModeEnabled());
   const [categoryFilter, setCategoryFilter] = useState<'all' | PerfCategory>('all');
   const [reducingEntityId, setReducingEntityId] = useState<string | null>(null);
+  const [confirmIgnoreWallsId, setConfirmIgnoreWallsId] = useState<string | null>(null);
 
   const refreshReport = useCallback(async () => {
     const fps = performanceMonitor.sampleLocalFps();
@@ -189,7 +190,7 @@ export const PerformancePanel: React.FC = () => {
     refreshReport();
   };
 
-  const handleDisableShadows = (item: PerfRankingItem) => {
+  const handleConfirmIgnoreWalls = (item: PerfRankingItem) => {
     if (!item.entityId) return;
     const ent = useGameStore.getState().game.entities.find((e) => e.id === item.entityId);
     if (!ent?.light) return;
@@ -198,7 +199,22 @@ export const PerformancePanel: React.FC = () => {
       { light: { ...ent.light, castShadows: false } },
       true
     );
-    addToast(`Sombras desactivadas en ${item.name} (Ctrl+Z para deshacer)`, 'info', 2500);
+    setConfirmIgnoreWallsId(null);
+    addToast(`${item.name} ahora atraviesa paredes (Ctrl+Z para deshacer)`, 'info', 2500);
+    refreshReport();
+  };
+
+  const handleRestoreRespectWalls = (item: PerfRankingItem) => {
+    if (!item.entityId) return;
+    const ent = useGameStore.getState().game.entities.find((e) => e.id === item.entityId);
+    if (!ent?.light) return;
+    useGameStore.getState().updateEntity(
+      ent.id,
+      { light: { ...ent.light, castShadows: true } },
+      true
+    );
+    setConfirmIgnoreWallsId(null);
+    addToast(`${item.name} vuelve a respetar paredes (Ctrl+Z para deshacer)`, 'info', 2500);
     refreshReport();
   };
 
@@ -412,6 +428,11 @@ export const PerformancePanel: React.FC = () => {
                         <span className="text-xs font-bold text-white truncate max-w-[260px]" title={item.name}>
                           {item.name}
                         </span>
+                        {item.ignoresWalls && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-950/80 border border-sky-500/60 text-sky-300 text-[10px] font-semibold">
+                            Atraviesa paredes
+                          </span>
+                        )}
                         {item.warning && (
                           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-950/80 border border-amber-500/60 text-amber-300 text-[10px] font-semibold">
                             <AlertTriangle className="w-3 h-3" />
@@ -476,14 +497,25 @@ export const PerformancePanel: React.FC = () => {
                     </button>
                   )}
 
-                  {item.canDisableShadows && (
+                  {item.canDisableShadows && confirmIgnoreWallsId !== item.id && (
                     <button
                       type="button"
-                      onClick={() => handleDisableShadows(item)}
+                      onClick={() => setConfirmIgnoreWallsId(item.id)}
                       className="px-2 py-1 rounded bg-slate-800 hover:bg-orange-900/70 border border-slate-700 text-[11px] text-orange-200 flex items-center gap-1 cursor-pointer"
                     >
                       <EyeOff className="w-3 h-3" />
-                      <span>Desactivar sombras</span>
+                      <span>Ignorar paredes (más ligera)</span>
+                    </button>
+                  )}
+
+                  {item.canEnableShadows && (
+                    <button
+                      type="button"
+                      onClick={() => handleRestoreRespectWalls(item)}
+                      className="px-2 py-1 rounded bg-slate-800 hover:bg-sky-800/80 border border-sky-700/60 text-[11px] text-sky-200 flex items-center gap-1 cursor-pointer"
+                    >
+                      <BrickWall className="w-3 h-3" />
+                      <span>Volver a respetar paredes</span>
                     </button>
                   )}
 
@@ -500,6 +532,28 @@ export const PerformancePanel: React.FC = () => {
                     </button>
                   )}
                 </div>
+
+                {confirmIgnoreWallsId === item.id && (
+                  <div className="rounded-md bg-amber-950/70 border border-amber-500/60 px-2.5 py-2 flex items-center justify-between gap-2 text-[11px] text-amber-100">
+                    <span>Esta luz atravesará paredes y puertas. ¿Seguro?</span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleConfirmIgnoreWalls(item)}
+                        className="px-2 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white font-semibold cursor-pointer"
+                      >
+                        Sí
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmIgnoreWallsId(null)}
+                        className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })

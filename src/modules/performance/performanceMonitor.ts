@@ -46,6 +46,8 @@ export interface PerfRankingItem {
   canSelect?: boolean;
   canDisableFlicker?: boolean;
   canDisableShadows?: boolean;
+  canEnableShadows?: boolean;
+  ignoresWalls?: boolean;
   canDownscale?: boolean;
   entityX?: number;
   entityY?: number;
@@ -319,6 +321,8 @@ export function analyzeScenePerformance(
         canSelect: true,
         canDisableFlicker: hasFlicker,
         canDisableShadows: hasShadows,
+        canEnableShadows: !hasShadows,
+        ignoresWalls: !hasShadows,
         entityX: ent.x,
         entityY: ent.y
       });

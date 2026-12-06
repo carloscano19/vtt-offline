@@ -1,4 +1,6 @@
 import 'fake-indexeddb/auto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 vi.mock('zustand', async (importOriginal) => {
@@ -223,13 +225,16 @@ describe('Panel de Rendimiento (solo máster)', () => {
     expect(lightItem.details).toContain('Radio 7 cas.');
     expect(lightItem.canDisableFlicker).toBe(true);
     expect(lightItem.canDisableShadows).toBe(true);
+    expect(lightItem.canEnableShadows).toBe(false);
+    expect(lightItem.ignoresWalls).toBe(false);
     expect(report.summary.lights).toEqual({ total: 1, withShadows: 1, withCone: 1, withFlicker: 1 });
 
     // Segmentos de pared (4 segmentos del muro + 2 aspas de la cruz giratoria = 6)
     expect(report.summary.walls.totalSegments).toBeGreaterThanOrEqual(4);
     expect(report.summary.effects.weatherActive).toBe(true);
 
-    // Al desactivar sombras (castShadows: false), lightManager genera el círculo sin raycasting de paredes
+    // Al ignorar paredes (castShadows: false), lightManager genera el círculo sin raycasting de paredes
+    // y el informe marca la luz como "Atraviesa paredes" ofreciendo volver a respetarlas
     const currentLight = useGameStore.getState().game.entities.find((e) => e.id === 'light_torch')!;
     store.updateEntity('light_torch', {
       light: { ...currentLight.light!, castShadows: false, shape: 'circle' }
@@ -237,6 +242,12 @@ describe('Panel de Rendimiento (solo máster)', () => {
     const visNoShadows = lightManager.getLightsVisibility(useGameStore.getState().game.entities, 70);
     expect(visNoShadows).toHaveLength(1);
     expect(visNoShadows[0].brightPolygon).toHaveLength(32);
+
+    const reportAfter = analyzeScenePerformance(useGameStore.getState().game, {});
+    const lightItemAfter = reportAfter.items.find((i) => i.entityId === 'light_torch')!;
+    expect(lightItemAfter.canDisableShadows).toBe(false);
+    expect(lightItemAfter.canEnableShadows).toBe(true);
+    expect(lightItemAfter.ignoresWalls).toBe(true);
   });
 
   it('3. Acción "Reducir resolución" crea versión 50% en Biblioteca, compensa escala en mundo y es reversible con Deshacer (Ctrl+Z)', async () => {
@@ -468,5 +479,16 @@ describe('Panel de Rendimiento (solo máster)', () => {
     expect(tvHtml).not.toContain('Rendimiento de la escena');
     expect(tvHtml).not.toContain('Modo ligero');
     delete (globalThis as any).document;
+
+    // Textos y confirmación de "Ignorar paredes (más ligera)" en PerformancePanel
+    const panelSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/ui/master/components/PerformancePanel.tsx'),
+      'utf8'
+    );
+    expect(panelSrc).toContain('Ignorar paredes (más ligera)');
+    expect(panelSrc).toContain('Esta luz atravesará paredes y puertas. ¿Seguro?');
+    expect(panelSrc).toContain('Atraviesa paredes');
+    expect(panelSrc).toContain('Volver a respetar paredes');
+    expect(panelSrc).not.toContain('Desactivar sombras');
   });
 });
