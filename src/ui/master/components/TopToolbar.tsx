@@ -57,6 +57,14 @@ import { parseColor, colorToHex } from '../../../utils/color';
 import { fitMapInViewport } from '../../../modules/camera/cameraUtils';
 import { shouldTrimAsset, trimTokenImage } from '../../../utils/tokenImageTrimmer';
 import { getMediaDimensions } from '../../../utils/mediaDimensions';
+import { cleanTokenName, resolveTokenDisplayName } from '../../../utils/tokenName';
+import { getAllAssets } from '../../../db/dexie';
+import { privateMessagingManager } from '../../../modules/online/privateMessagingManager';
+import {
+  getFpsHealthColor,
+  PERF_REFRESH_INTERVAL_MS,
+  performanceMonitor
+} from '../../../modules/performance/performanceMonitor';
 import { syncChannel } from '../../../modules/sync/syncChannel';
 import { EyeDropperButton } from '../../common/EyeDropperButton';
 
@@ -85,6 +93,32 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
   const setShowPlayerFrame = useUIStore((s) => s.setShowPlayerFrame);
   const showResetFogConfirm = useUIStore((s) => s.showResetFogConfirm);
   const setShowResetFogConfirm = useUIStore((s) => s.setShowResetFogConfirm);
+  const openPrivateMessagesModal = useUIStore((s) => s.openPrivateMessagesModal);
+  const showPerformancePanel = useUIStore((s) => s.showPerformancePanel);
+  const togglePerformancePanel = useUIStore((s) => s.togglePerformancePanel);
+  const [toolbarFps, setToolbarFps] = useState<number>(() => performanceMonitor.getLocalFps().currentFps);
+  const [lightModeActive, setLightModeActive] = useState<boolean>(() => performanceMonitor.isLightModeEnabled());
+  const [privateUnreadCount, setPrivateUnreadCount] = useState(
+    () => privateMessagingManager.getMasterSnapshot().totalUnread
+  );
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const snap = performanceMonitor.sampleLocalFps();
+      setToolbarFps(snap.currentFps);
+    }, PERF_REFRESH_INTERVAL_MS);
+    const unsubLight = performanceMonitor.onLightModeChange((active) => setLightModeActive(active));
+    return () => {
+      clearInterval(timer);
+      unsubLight();
+    };
+  }, []);
+
+  useEffect(() => {
+    return privateMessagingManager.onMasterUpdate((snap) => {
+      setPrivateUnreadCount(snap.totalUnread);
+    });
+  }, []);
 
   const [isCloudConnected, setIsCloudConnected] = useState(authManager.isAuthenticated());
   useEffect(() => {
@@ -114,6 +148,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
 
   const game = useGameStore((s) => s.game);
   const addEntity = useGameStore((s) => s.addEntity);
+  const setMasterCamera = useGameStore((s) => s.setMasterCamera);
   const setPlayerCamera = useGameStore((s) => s.setPlayerCamera);
   const sendMasterCameraToPlayers = useGameStore((s) => s.sendMasterCameraToPlayers);
   const setFollowMasterCamera = useGameStore((s) => s.setFollowMasterCamera);
@@ -123,6 +158,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
   const setWeatherConfig = useGameStore((s) => s.setWeatherConfig);
   const nextTurn = useGameStore((s) => s.nextTurn);
   const setRemotePlayersFrozen = useGameStore((s) => s.setRemotePlayersFrozen);
+  const selectEntity = useUIStore((s) => s.selectEntity);
   const addToast = useUIStore((s) => s.addToast);
   const undo = useGameStore((s) => s.undo);
   const redo = useGameStore((s) => s.redo);
@@ -143,11 +179,16 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
   const [showFogMenu, setShowFogMenu] = useState(false);
   const [showAmbientMenu, setShowAmbientMenu] = useState(false);
   const [showTvMenu, setShowTvMenu] = useState(false);
+  const [showVideoMenu, setShowVideoMenu] = useState(false);
   const [videoWarning, setVideoWarning] = useState(videoManager.getActiveVideoCount() > 6);
+  const [activeVideoCount, setActiveVideoCount] = useState(videoManager.getActiveVideoCount());
+  const [activeVideoIds, setActiveVideoIds] = useState<string[]>(() => videoManager.getActiveVideoEntityIds());
+  const [assetNamesById, setAssetNamesById] = useState<Record<string, string>>({});
 
   const fogMenuRef = useRef<HTMLDivElement>(null);
   const ambientMenuRef = useRef<HTMLDivElement>(null);
   const tvMenuRef = useRef<HTMLDivElement>(null);
+  const videoMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -161,16 +202,38 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
       if (tvMenuRef.current && !tvMenuRef.current.contains(target)) {
         setShowTvMenu(false);
       }
+      if (videoMenuRef.current && !videoMenuRef.current.contains(target)) {
+        setShowVideoMenu(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
   useEffect(() => {
-    return videoManager.onWarningChange((show: boolean) => {
+    return videoManager.onWarningChange((show: boolean, count: number) => {
       setVideoWarning(show);
+      setActiveVideoCount(count);
+      setActiveVideoIds(videoManager.getActiveVideoEntityIds());
+      if (!show) setShowVideoMenu(false);
     });
   }, []);
+
+  useEffect(() => {
+    if (!showVideoMenu) return;
+    let cancelled = false;
+    getAllAssets()
+      .then((assets) => {
+        if (cancelled) return;
+        const map: Record<string, string> = {};
+        for (const a of assets) map[a.id] = a.name;
+        setAssetNamesById(map);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [showVideoMenu, activeVideoCount]);
 
   const handleToolChange = (tool: ActiveTool) => {
     setActiveTool(tool);
@@ -448,7 +511,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
           const entity: Entity = {
             id: `entity_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
             type: 'token',
-            name: asset.name,
+            name: cleanTokenName(asset.name),
             assetId: asset.id,
             x: centeredX,
             y: centeredY,
@@ -715,6 +778,26 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
         >
           {game.remotePlayersFrozen ? <Play className="w-4 h-4 text-rose-300" /> : <Pause className="w-4 h-4 text-slate-400" />}
           <span className="hidden md:inline">{game.remotePlayersFrozen ? 'Pausado' : 'Pausa'}</span>
+        </button>
+
+        {/* Botón Mensaje privado a jugador */}
+        <button
+          type="button"
+          onClick={() => openPrivateMessagesModal(null)}
+          className={`relative px-2.5 py-1.5 rounded text-xs font-semibold flex items-center gap-1.5 border transition-all active:scale-95 cursor-pointer ${
+            privateUnreadCount > 0
+              ? 'bg-indigo-600/80 hover:bg-indigo-500 text-white border-indigo-400 shadow-sm'
+              : 'bg-slate-800 hover:bg-slate-700 text-indigo-300 border-slate-700'
+          }`}
+          title="Enviar un mensaje privado a un jugador (solo lo recibe su móvil, nunca la tele ni otros jugadores)"
+        >
+          <span aria-hidden="true">✉</span>
+          <span className="hidden md:inline">Mensaje</span>
+          {privateUnreadCount > 0 && (
+            <span className="px-1.5 py-0.2 rounded-full bg-emerald-400 text-slate-950 text-[10px] font-extrabold leading-tight">
+              {privateUnreadCount}
+            </span>
+          )}
         </button>
 
         <div className="w-[1px] h-6 bg-slate-700/80 mx-0.5" />
@@ -1254,15 +1337,115 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
         </div>
       </div>
 
-      {/* Controles de la derecha: aviso de vídeos, depuración UVTT y botón del panel lateral */}
+      {/* Controles de la derecha: medidor de rendimiento, aviso de vídeos, depuración UVTT y botón del panel lateral */}
       <div className="flex items-center gap-2">
+        {(() => {
+          const health = getFpsHealthColor(toolbarFps);
+          const dotColor =
+            health === 'green'
+              ? 'bg-emerald-400'
+              : health === 'amber'
+              ? 'bg-amber-400'
+              : 'bg-rose-500 animate-pulse';
+          const textColor =
+            health === 'green'
+              ? 'text-emerald-300'
+              : health === 'amber'
+              ? 'text-amber-300'
+              : 'text-rose-300';
+          return (
+            <button
+              type="button"
+              onClick={togglePerformancePanel}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-mono font-semibold border transition-all cursor-pointer ${
+                showPerformancePanel
+                  ? 'bg-sky-600/30 border-sky-400 text-white shadow-sm'
+                  : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+              }`}
+              title="Abrir panel de Rendimiento (FPS de máster y tele, ranking de carga y Modo ligero)"
+              aria-label="Rendimiento"
+            >
+              <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
+              <span className={textColor}>{toolbarFps}</span>
+              <span className="text-[10px] text-slate-400 hidden xl:inline">FPS</span>
+              {lightModeActive && (
+                <span className="text-[10px] text-emerald-300" title="Modo ligero activo">
+                  ⚡
+                </span>
+              )}
+            </button>
+          );
+        })()}
+
         {videoWarning && (
-          <div
-            className="flex items-center gap-1.5 px-2.5 py-1 bg-amber-950/80 border border-amber-500/80 text-amber-300 rounded text-xs animate-pulse"
-            title="Hay más de 6 vídeos activos simultáneamente. Podría afectar al rendimiento."
-          >
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
-            <span className="hidden xl:inline">&gt;6 vídeos</span>
+          <div className="relative" ref={videoMenuRef}>
+            <button
+              type="button"
+              onClick={() => setShowVideoMenu((prev) => !prev)}
+              className="flex items-center gap-1.5 px-2.5 py-1 bg-amber-950/80 hover:bg-amber-900/80 border border-amber-500/80 text-amber-300 rounded text-xs cursor-pointer transition-colors"
+              title={`Hay ${activeVideoCount} vídeos reproduciéndose simultáneamente. Pulsa para ver la lista y seleccionarlos.`}
+            >
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-400" />
+              <span className="hidden xl:inline">&gt;6 vídeos ({activeVideoCount})</span>
+              <span className="xl:hidden">{activeVideoCount}🎞</span>
+            </button>
+
+            {showVideoMenu && (
+              <div className="absolute right-0 mt-1.5 w-72 bg-slate-900 border border-amber-500/60 rounded-lg shadow-2xl z-50 overflow-hidden text-xs">
+                <div className="px-3 py-2 bg-amber-950/50 border-b border-slate-700/80 flex items-center justify-between">
+                  <span className="font-semibold text-amber-200">
+                    🎞 Vídeos en reproducción ({activeVideoCount})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowVideoMenu(false)}
+                    className="text-slate-400 hover:text-white text-[11px] px-1"
+                    title="Cerrar lista"
+                  >
+                    ✕
+                  </button>
+                </div>
+                <div className="max-h-64 overflow-y-auto divide-y divide-slate-800/80">
+                  {activeVideoIds
+                    .map((id) => game.entities.find((e) => e.id === id))
+                    .filter((e): e is NonNullable<typeof e> => Boolean(e))
+                    .map((ent) => {
+                      const label = resolveTokenDisplayName(
+                        ent.name,
+                        ent.assetId ? assetNamesById[ent.assetId] : undefined
+                      );
+                      const isHidden = ent.visibleToPlayers === false;
+                      return (
+                        <button
+                          key={ent.id}
+                          type="button"
+                          onClick={() => {
+                            selectEntity(ent.id);
+                            setMasterCamera({ x: ent.x, y: ent.y });
+                            setShowVideoMenu(false);
+                          }}
+                          className="w-full px-3 py-2 text-left hover:bg-slate-800 flex items-center justify-between gap-2 transition-colors"
+                          title={`Seleccionar y centrar en ${label}`}
+                        >
+                          <span className="flex items-center gap-1.5 min-w-0">
+                            <span className="shrink-0">🎞</span>
+                            <span className="truncate text-slate-200 font-medium">{label}</span>
+                          </span>
+                          <span
+                            className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                              isHidden
+                                ? 'bg-slate-800 text-amber-300 border border-amber-500/40'
+                                : 'bg-emerald-950/70 text-emerald-300 border border-emerald-700/50'
+                            }`}
+                          >
+                            {isHidden ? 'Oculto' : 'Visible'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
           </div>
         )}
 

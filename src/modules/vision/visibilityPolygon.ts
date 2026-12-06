@@ -1,7 +1,7 @@
 import { Point2D } from '../../types/entity';
 import { WallSegment } from '../walls/wallManager';
 import { safeClip } from './safeClip';
-import { visionToMulti, ringArea } from './fogMemory';
+import { visionToMulti, ringArea, REALTIME_MASK_SIMPLIFY_TOLERANCE } from './fogMemory';
 
 export interface TokenVisibility {
   tokenId: string;
@@ -21,6 +21,21 @@ export interface TokenVisibility {
   illuminates?: boolean;
 }
 
+export function getCircleSteps(maxRadius: number): number {
+  if (!Number.isFinite(maxRadius) || maxRadius <= 0) return 72;
+  return Math.max(64, Math.min(96, Math.round(maxRadius / 10)));
+}
+
+/**
+ * Radio efectivo del degradado radial ajustado al apotema R·cos(π/N) del polígono circular de N lados.
+ * Permite que el degradado llegue a alpha = 0 antes de los lados rectos sin agrandar totalPolygon.
+ */
+export function getApothemRadius(radius: number): number {
+  if (!Number.isFinite(radius) || radius <= 0) return 0;
+  const steps = getCircleSteps(radius);
+  return radius * Math.cos(Math.PI / steps);
+}
+
 /**
  * Genera los puntos de un sector circular (cono) para recorte o dibujado.
  */
@@ -30,7 +45,7 @@ export function generateConeSectorPolygon(
   rotationRad: number,
   coneAngleDeg: number,
   directionOffsetDeg: number = 0,
-  steps = 32
+  steps = 48
 ): Point2D[] {
   const centralAngle = rotationRad + (directionOffsetDeg * Math.PI) / 180;
   const halfAngle = (coneAngleDeg * Math.PI) / 360;
@@ -61,8 +76,8 @@ export function clipPolygonToCone(
 ): Point2D[] {
   if (!polygon || polygon.length < 3 || rangePx <= 0) return polygon;
   const sector = generateConeSectorPolygon(center, rangePx, rotationRad, coneAngleDeg, directionOffsetDeg);
-  const polyMulti = visionToMulti([polygon]);
-  const sectorMulti = visionToMulti([sector]);
+  const polyMulti = visionToMulti([polygon], REALTIME_MASK_SIMPLIFY_TOLERANCE);
+  const sectorMulti = visionToMulti([sector], REALTIME_MASK_SIMPLIFY_TOLERANCE);
   if (polyMulti.length === 0 || sectorMulti.length === 0) return polygon;
 
   const clipped = safeClip.intersection(polyMulti, sectorMulti);
@@ -266,8 +281,8 @@ export function computeVisibilityPolygon(
     }
   }
 
-  // 2. Generar caja delimitadora circular del alcance máximo
-  const circleSteps = 32;
+  // 2. Generar caja delimitadora circular del alcance máximo (resolución suave 64-96 lados)
+  const circleSteps = getCircleSteps(maxRadius);
   const circlePoints: Point2D[] = [];
   for (let i = 0; i < circleSteps; i++) {
     const angle = (i / circleSteps) * Math.PI * 2;

@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { PixiRenderer } from './PixiRenderer';
 import { useGameStore } from '../stores/useGameStore';
 import { useUIStore } from '../stores/useUIStore';
-import { screenToWorld, snapPointToGrid, snapPointToGridOrMidpoint, localToWorld, worldToLocal } from './utils/coordinates';
+import { screenToWorld, worldToScreen, snapPointToGrid, snapPointToGridOrMidpoint, localToWorld, worldToLocal } from './utils/coordinates';
 import { findEntityAtPosition } from './utils/hitTesting';
 import { snapDoorRotation, snapDoorMovement, snapDoorLength } from './utils/doorSnapping';
 import { Entity, Point2D, recalculateDoorEndpoints, rotateDoorAroundHinge, getDefaultSnapToGrid, DEFAULT_STATUS_DESCRIPTIONS } from '../types/entity';
@@ -16,7 +16,16 @@ import { cloudGameSync } from '../modules/persistence/cloudGameSync';
 import { unionExplored } from '../modules/vision/fogMemory';
 import { visionManager } from '../modules/vision/visionManager';
 import { getMediaDimensions, persistAssetDimensions } from '../utils/mediaDimensions';
+import { cleanTokenName } from '../utils/tokenName';
+import { findBestiaryMatchForTokenName, loadBestiary } from '../modules/dtp/bestiaryService';
 import { FastActionBar } from '../ui/master/components/FastActionBar';
+import {
+  selectEntitiesInMarquee,
+  computeGroupDragPositions,
+  computeGroupArrowStep,
+  GroupEntityInitial
+} from '../modules/selection/groupSelection';
+import { Eye, EyeOff, Lock, Unlock, Trash2, X, Swords } from 'lucide-react';
 
 const ROTATE_CURSOR = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8' fill='none' stroke='%23000' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpolyline points='21 3 21 8 16 8' fill='none' stroke='%23000' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpolyline points='21 3 21 8 16 8' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") 12 12, crosshair`;
 
@@ -44,6 +53,7 @@ interface PixiCanvasProps {
 
 export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rendererRef = useRef<PixiRenderer | null>(null);
 
   // Stores
@@ -51,17 +61,20 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
   const setMasterCamera = useGameStore((s) => s.setMasterCamera);
   const setPlayerCamera = useGameStore((s) => s.setPlayerCamera);
   const updateEntity = useGameStore((s) => s.updateEntity);
+  const updateEntitiesBatch = useGameStore((s) => s.updateEntitiesBatch);
   const addEntity = useGameStore((s) => s.addEntity);
   const removeEntities = useGameStore((s) => s.removeEntities);
   const undo = useGameStore((s) => s.undo);
   const toggleDoor = useGameStore((s) => s.toggleDoor);
   const setDoorLocked = useGameStore((s) => s.setDoorLocked);
+  const openTokenSpotlight = useGameStore((s) => s.openTokenSpotlight);
 
   const activeTool = useUIStore((s) => s.activeTool);
   const wallDrawMode = useUIStore((s) => s.wallDrawMode);
   const setActiveTool = useUIStore((s) => s.setActiveTool);
   const selectedEntityIds = useUIStore((s) => s.selectedEntityIds);
   const selectEntity = useUIStore((s) => s.selectEntity);
+  const setSelectedEntityIds = useUIStore((s) => s.setSelectedEntityIds);
   const clearSelection = useUIStore((s) => s.clearSelection);
   const ruler = useUIStore((s) => s.ruler);
   const startRulerMeasure = useUIStore((s) => s.startRulerMeasure);
@@ -70,10 +83,15 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
   const showDebugVttOverlay = useUIStore((s) => s.showDebugVttOverlay);
   const isPlayerPreviewMode = useUIStore((s) => s.isPlayerPreviewMode);
   const showPlayerFrame = useUIStore((s) => s.showPlayerFrame);
+  const dtpTargetingAttackerId = useUIStore((s) => s.dtpTargetingAttackerId);
+  const selectDtpCombatPair = useUIStore((s) => s.selectDtpCombatPair);
+  const cancelDtpAttackTargeting = useUIStore((s) => s.cancelDtpAttackTargeting);
+  const hoveredDtpEntityId = useUIStore((s) => s.hoveredDtpEntityId);
 
-  // Estado para la herramienta de Paredes invisibles y Niebla
+  // Estado para la herramienta de Paredes invisibles, Niebla y Selección por caja
   const [draftWallPoints, setDraftWallPoints] = useState<Point2D[]>([]);
   const [fogDragRect, setFogDragRect] = useState<{ start: Point2D; current: Point2D } | null>(null);
+  const [marqueeRect, setMarqueeRect] = useState<{ start: Point2D; current: Point2D } | null>(null);
   const [hoverCursor, setHoverCursor] = useState<string>('default');
   const [isDragging, setIsDragging] = useState(false);
   const [hoveredStatusToken, setHoveredStatusToken] = useState<{ entity: Entity; screenX: number; screenY: number } | null>(null);
@@ -86,19 +104,42 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
   });
 
   useEffect(() => {
-    if (!containerRef.current) return;
+    const container = containerRef.current;
+    if (!container) return;
+
     const updateSize = () => {
-      if (containerRef.current) {
-        setCanvasDimensions({
-          width: containerRef.current.clientWidth || window.innerWidth,
-          height: containerRef.current.clientHeight || window.innerHeight
-        });
+      const rect = container.getBoundingClientRect();
+      const width = Math.max(1, Math.round(rect.width || container.clientWidth || window.innerWidth));
+      const height = Math.max(1, Math.round(rect.height || container.clientHeight || window.innerHeight));
+
+      setCanvasDimensions((prev) =>
+        prev.width === width && prev.height === height ? prev : { width, height }
+      );
+
+      if (rendererRef.current?.resize(width, height)) {
+        const ui = useUIStore.getState();
+        rendererRef.current.sync(
+          useGameStore.getState().game,
+          ui.ruler,
+          ui.selectedEntityIds,
+          ui.showDebugVttOverlay,
+          [],
+          ui.isPlayerPreviewMode,
+          ui.showPlayerFrame,
+          ui.activeTool,
+          null
+        );
       }
     };
+
     updateSize();
     const ro = new ResizeObserver(updateSize);
-    ro.observe(containerRef.current);
-    return () => ro.disconnect();
+    ro.observe(container);
+    window.addEventListener('resize', updateSize);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', updateSize);
+    };
   }, []);
 
   // Estado de interacción de ratón
@@ -128,6 +169,13 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
     startEntityScale: { x: number; y: number };
     startCamera: Point2D;
     lastPosSyncTime: number;
+    isMarqueeSelecting: boolean;
+    marqueeStart: Point2D | null;
+    marqueeCurrent: Point2D | null;
+    dragGroupInitial: GroupEntityInitial[];
+    dragHistoryEntities: Entity[] | null;
+    pendingSingleSelectId: string | null;
+    hasDraggedEntity: boolean;
   }>({
     isPanning: false,
     isDraggingEntity: false,
@@ -151,17 +199,44 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
     startEntityRotation: 0,
     startEntityScale: { x: 1, y: 1 },
     startCamera: { x: 0, y: 0 },
-    lastPosSyncTime: 0
+    lastPosSyncTime: 0,
+    isMarqueeSelecting: false,
+    marqueeStart: null,
+    marqueeCurrent: null,
+    dragGroupInitial: [],
+    dragHistoryEntities: null,
+    pendingSingleSelectId: null,
+    hasDraggedEntity: false
   });
 
-  // Helper para obtener coordenadas locales del puntero relativas al canvas
+  // Helper que lee el rectángulo actual del <canvas> en cada evento (sin cachear)
+  const getCanvasRect = useCallback(() => {
+    const el = canvasRef.current || containerRef.current;
+    if (!el) {
+      return {
+        left: 0,
+        top: 0,
+        width: typeof window !== 'undefined' ? window.innerWidth : 1920,
+        height: typeof window !== 'undefined' ? window.innerHeight : 1080
+      };
+    }
+    const rect = el.getBoundingClientRect();
+    return {
+      left: rect.left,
+      top: rect.top,
+      width: rect.width > 0 ? rect.width : (containerRef.current?.clientWidth || window.innerWidth),
+      height: rect.height > 0 ? rect.height : (containerRef.current?.clientHeight || window.innerHeight)
+    };
+  }, []);
+
+  // Helper para obtener coordenadas locales del puntero relativas al <canvas>
   const getLocalPointer = useCallback((e: { clientX: number; clientY: number }): Point2D => {
-    const rect = containerRef.current?.getBoundingClientRect() || { left: 0, top: 0 };
+    const rect = getCanvasRect();
     return {
       x: e.clientX - rect.left,
       y: e.clientY - rect.top
     };
-  }, []);
+  }, [getCanvasRect]);
 
   // 1. Inicialización robusta de PixiRenderer compatible con React StrictMode
   useEffect(() => {
@@ -171,6 +246,7 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
     const container = containerRef.current;
     const canvas = document.createElement('canvas');
     canvas.className = 'block w-full h-full touch-none';
+    canvasRef.current = canvas;
 
     const renderer = new PixiRenderer(isMaster);
     rendererRef.current = renderer;
@@ -182,6 +258,12 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
       }
 
       container.replaceChildren(canvas);
+      const rect = container.getBoundingClientRect();
+      const w = Math.max(1, Math.round(rect.width || container.clientWidth || window.innerWidth));
+      const h = Math.max(1, Math.round(rect.height || container.clientHeight || window.innerHeight));
+      renderer.resize(w, h);
+      setCanvasDimensions((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+
       renderer.sync(
         useGameStore.getState().game,
         useUIStore.getState().ruler,
@@ -201,6 +283,9 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
       if (rendererRef.current === renderer) {
         rendererRef.current = null;
       }
+      if (canvasRef.current === canvas) {
+        canvasRef.current = null;
+      }
       if (container.contains(canvas)) {
         container.removeChild(canvas);
       }
@@ -210,6 +295,7 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
   // 2. Sincronización continua de estado con PixiRenderer
   useEffect(() => {
     if (rendererRef.current) {
+      rendererRef.current.resize(canvasDimensions.width, canvasDimensions.height);
       rendererRef.current.sync(
         game,
         ruler,
@@ -222,7 +308,14 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
         fogDragRect
       );
     }
-  }, [game, ruler, selectedEntityIds, showDebugVttOverlay, draftWallPoints, isPlayerPreviewMode, showPlayerFrame, activeTool, fogDragRect]);
+  }, [game, ruler, selectedEntityIds, showDebugVttOverlay, draftWallPoints, isPlayerPreviewMode, showPlayerFrame, activeTool, fogDragRect, canvasDimensions.width, canvasDimensions.height]);
+
+  // 2.b. Resaltar en el tablero el token sobre cuya tarjeta del panel DTP pasa el ratón (solo máster)
+  useEffect(() => {
+    if (rendererRef.current) {
+      rendererRef.current.setHoveredEntityId(isMaster ? hoveredDtpEntityId : null);
+    }
+  }, [isMaster, hoveredDtpEntityId]);
 
   const revealFogRect = useGameStore((s) => s.revealFogRect);
   const hideFogRect = useGameStore((s) => s.hideFogRect);
@@ -321,6 +414,27 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
 
           e.preventDefault();
           updateEntity(selectedMap.id, { x: targetX, y: targetY }, true);
+          return;
+        }
+
+        // Movimiento en grupo con flechas si hay más de 1 entidad seleccionada (1 único paso de Deshacer)
+        if (selectedEntityIds.length > 1) {
+          let dx = 0;
+          let dy = 0;
+          if (e.key === 'ArrowUp') dy = -1;
+          else if (e.key === 'ArrowDown') dy = 1;
+          else if (e.key === 'ArrowLeft') dx = -1;
+          else if (e.key === 'ArrowRight') dx = 1;
+
+          const selectedList = game.entities.filter((ent) => selectedEntityIds.includes(ent.id));
+          const moved = computeGroupArrowStep(selectedList, dx, dy, game.grid, game.entities, e.altKey);
+          e.preventDefault();
+          if (moved.length > 0) {
+            updateEntitiesBatch(
+              moved.map((m) => ({ id: m.id, partial: { x: m.x, y: m.y } })),
+              true
+            );
+          }
           return;
         }
 
@@ -438,7 +552,13 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
           finishDraftWall();
         }
       } else if (e.code === 'Escape') {
-        if (activeTool === 'wall') {
+        if (interactionState.current.isMarqueeSelecting) {
+          e.preventDefault();
+          interactionState.current.isMarqueeSelecting = false;
+          interactionState.current.marqueeStart = null;
+          interactionState.current.marqueeCurrent = null;
+          setMarqueeRect(null);
+        } else if (activeTool === 'wall') {
           e.preventDefault();
           interactionState.current.isDrawingWall = false;
           interactionState.current.wallStartPoint = null;
@@ -462,7 +582,7 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [isMaster, activeTool, finishDraftWall, selectedEntityIds, game.entities, game.grid.size, updateEntity]);
+  }, [isMaster, activeTool, finishDraftWall, selectedEntityIds, game.entities, game.grid, updateEntity, updateEntitiesBatch]);
 
   // Funciones auxiliares de cámara y coordenadas
   const getCamera = useCallback(() => {
@@ -494,11 +614,12 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
   );
 
   const getCanvasDimensions = useCallback(() => {
+    const rect = getCanvasRect();
     return {
-      width: containerRef.current?.clientWidth || window.innerWidth,
-      height: containerRef.current?.clientHeight || window.innerHeight
+      width: rect.width,
+      height: rect.height
     };
-  }, []);
+  }, [getCanvasRect]);
 
   // 4. Manejo de zoom con rueda del ratón registrado de forma nativa no pasiva (evita warning de Chrome)
   useEffect(() => {
@@ -901,21 +1022,74 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
         }
       );
 
-      if (hitEntity) {
-        selectEntity(hitEntity.id, e.shiftKey);
+      // 5b. Modo selección de objetivo para ataque DTP (clic en atacante -> ⚔️ Atacar -> clic en objetivo)
+      if (dtpTargetingAttackerId && !isPlayerPreviewMode) {
+        if (hitEntity && hitEntity.type === 'token') {
+          selectDtpCombatPair(dtpTargetingAttackerId, hitEntity.id);
+        } else {
+          cancelDtpAttackTargeting();
+        }
+        return;
+      }
+
+      if (hitEntity && !(e.shiftKey && hitEntity.type === 'map')) {
+        const isAlreadyInMultiSelect =
+          !e.shiftKey && selectedEntityIds.length > 1 && selectedEntityIds.includes(hitEntity.id);
+
+        let effectiveSelectedIds: string[];
+        if (isAlreadyInMultiSelect) {
+          // Mantener el grupo seleccionado para arrastrarlo en bloque; si suelta sin arrastrar se selecciona solo esta entidad
+          effectiveSelectedIds = selectedEntityIds;
+          interactionState.current.pendingSingleSelectId = hitEntity.id;
+        } else {
+          selectEntity(hitEntity.id, e.shiftKey);
+          interactionState.current.pendingSingleSelectId = null;
+          if (e.shiftKey) {
+            const existed = selectedEntityIds.includes(hitEntity.id);
+            effectiveSelectedIds = existed
+              ? selectedEntityIds.filter((id) => id !== hitEntity.id)
+              : [...selectedEntityIds, hitEntity.id];
+          } else {
+            effectiveSelectedIds = [hitEntity.id];
+          }
+        }
+
         // Las entidades bloqueadas se pueden seleccionar y muestran FastActionBar, pero NO se pueden arrastrar
-        if (hitEntity.type !== 'wall' && !hitEntity.locked) {
+        if (hitEntity.type !== 'wall' && !hitEntity.locked && effectiveSelectedIds.includes(hitEntity.id)) {
+          const groupEntities = effectiveSelectedIds.length > 1
+            ? game.entities.filter(
+                (ent) =>
+                  effectiveSelectedIds.includes(ent.id) &&
+                  !ent.locked &&
+                  ent.type !== 'wall' &&
+                  ent.type !== 'map'
+              )
+            : [hitEntity];
+
           syncChannel.setDraggingActive(true);
           interactionState.current.isDraggingEntity = true;
           interactionState.current.dragEntityId = hitEntity.id;
           interactionState.current.startMouse = worldPos;
           interactionState.current.startEntityPos = { x: hitEntity.x, y: hitEntity.y };
+          interactionState.current.dragGroupInitial = groupEntities.map((ent) => ({
+            id: ent.id,
+            x: ent.x,
+            y: ent.y,
+            type: ent.type
+          }));
+          interactionState.current.dragHistoryEntities = game.entities;
+          interactionState.current.hasDraggedEntity = false;
           setIsDragging(true);
         }
+      } else if (e.shiftKey) {
+        // Shift + arrastrar en vacío (o sobre un mapa): selección múltiple por caja (marquee)
+        interactionState.current.isMarqueeSelecting = true;
+        interactionState.current.marqueeStart = worldPos;
+        interactionState.current.marqueeCurrent = worldPos;
+        setMarqueeRect({ start: worldPos, current: worldPos });
+        setIsDragging(true);
       } else {
-        if (!e.shiftKey) {
-          clearSelection();
-        }
+        clearSelection();
       }
     }
   };
@@ -1178,12 +1352,50 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
       return;
     }
 
-    // 9. Arrastre y movimiento de entidad (Tokens, Objetos, Efectos y Puertas)
+    // 8b. Selección múltiple por caja (Shift + arrastrar)
+    if (interactionState.current.isMarqueeSelecting && interactionState.current.marqueeStart) {
+      interactionState.current.marqueeCurrent = worldPos;
+      setMarqueeRect({ start: interactionState.current.marqueeStart, current: worldPos });
+      return;
+    }
+
+    // 9. Arrastre y movimiento de entidad (individual o en grupo manteniendo la formación)
     if (interactionState.current.isDraggingEntity && interactionState.current.dragEntityId) {
+      const dx = worldPos.x - interactionState.current.startMouse.x;
+      const dy = worldPos.y - interactionState.current.startMouse.y;
+      if (Math.hypot(dx, dy) * camera.zoom > 3) {
+        interactionState.current.hasDraggedEntity = true;
+      }
+
+      if (interactionState.current.dragGroupInitial.length > 1) {
+        const positions = computeGroupDragPositions(
+          interactionState.current.dragGroupInitial,
+          interactionState.current.dragEntityId,
+          dx,
+          dy,
+          {
+            applySnap: false,
+            snapToGrid: game.grid.snapToGrid,
+            gridSize: game.grid.size || 70,
+            altKey: e.altKey,
+            wallsBlockMovement: Boolean(game.grid.wallsBlockMovement),
+            allEntities: game.entities
+          }
+        );
+        updateEntitiesBatch(
+          positions.map((p) => ({ id: p.id, partial: { x: p.x, y: p.y } })),
+          false
+        );
+        const now = performance.now();
+        if (now - interactionState.current.lastPosSyncTime >= 33) {
+          interactionState.current.lastPosSyncTime = now;
+          syncChannel.sendEntitiesPos(positions);
+        }
+        return;
+      }
+
       const entity = game.entities.find((ent) => ent.id === interactionState.current.dragEntityId);
       if (entity) {
-        const dx = worldPos.x - interactionState.current.startMouse.x;
-        const dy = worldPos.y - interactionState.current.startMouse.y;
 
         if (entity.type === 'door' && entity.door) {
           const parentMap = entity.mapId ? game.entities.find((m) => m.id === entity.mapId) : undefined;
@@ -1532,53 +1744,121 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
       return;
     }
 
-    // Si estábamos arrastrando una entidad y snapToGrid está activo, ajustar posición al soltar
+    // Finalizar selección por caja (Shift + arrastrar)
+    if (interactionState.current.isMarqueeSelecting && interactionState.current.marqueeStart) {
+      const endPt = interactionState.current.marqueeCurrent || interactionState.current.marqueeStart;
+      const boxIds = selectEntitiesInMarquee(game.entities, interactionState.current.marqueeStart, endPt);
+      if (boxIds.length > 0) {
+        const existingValid = selectedEntityIds.filter((id) => {
+          const ent = game.entities.find((item) => item.id === id);
+          return ent && !ent.locked && ent.type !== 'map' && ent.type !== 'wall';
+        });
+        const merged = Array.from(new Set([...existingValid, ...boxIds]));
+        setSelectedEntityIds(merged);
+      }
+      interactionState.current.isMarqueeSelecting = false;
+      interactionState.current.marqueeStart = null;
+      interactionState.current.marqueeCurrent = null;
+      setMarqueeRect(null);
+      return;
+    }
+
+    // Si estábamos arrastrando entidades (grupo o individual) y snapToGrid está activo, ajustar al soltar
     if (interactionState.current.isDraggingEntity && interactionState.current.dragEntityId) {
-      const entity = game.entities.find((ent) => ent.id === interactionState.current.dragEntityId);
-      if (entity) {
-        let finalX = entity.x;
-        let finalY = entity.y;
-
-        if (entity.type === 'door' && entity.door) {
-          // Imán a extremos de paredes (< 10 px en pantalla) al soltar salvo con Alt
-          const snapped = snapDoorMovement(entity, entity.x, entity.y, game.entities, camera.zoom, e.altKey);
-          finalX = snapped.x;
-          finalY = snapped.y;
-          if (snapped.x === entity.x && snapped.y === entity.y && game.grid.snapToGrid && !e.altKey) {
-            const parentMap = entity.mapId ? game.entities.find((m) => m.id === entity.mapId) : undefined;
-            const gridSize = parentMap?.mapData?.pixelsPerGrid ?? (game.grid.size > 0 ? game.grid.size : 70);
-            const halfGrid = gridSize / 2;
-            finalX = Math.round(entity.x / halfGrid) * halfGrid;
-            finalY = Math.round(entity.y / halfGrid) * halfGrid;
+      if (interactionState.current.dragGroupInitial.length > 1) {
+        if (interactionState.current.hasDraggedEntity) {
+          const leader = game.entities.find((ent) => ent.id === interactionState.current.dragEntityId);
+          const leaderInit = interactionState.current.dragGroupInitial.find(
+            (g) => g.id === interactionState.current.dragEntityId
+          );
+          if (leader && leaderInit) {
+            const dx = leader.x - leaderInit.x;
+            const dy = leader.y - leaderInit.y;
+            const finalPositions = computeGroupDragPositions(
+              interactionState.current.dragGroupInitial,
+              interactionState.current.dragEntityId,
+              dx,
+              dy,
+              {
+                applySnap: true,
+                snapToGrid: game.grid.snapToGrid,
+                gridSize: game.grid.size || 70,
+                altKey: e.altKey,
+                wallsBlockMovement: Boolean(game.grid.wallsBlockMovement),
+                allEntities: game.entities
+              }
+            );
+            // Un único paso en el historial (Ctrl+Z) revierte todo el grupo a su posición original
+            updateEntitiesBatch(
+              finalPositions.map((p) => ({ id: p.id, partial: { x: p.x, y: p.y } })),
+              true,
+              interactionState.current.dragHistoryEntities ?? undefined
+            );
+            syncChannel.sendEntitiesPos(finalPositions);
           }
-          const { p1, p2 } = recalculateDoorEndpoints(finalX, finalY, entity.rotation, entity.door.length ?? 70, entity.door.isHingeInverted);
-          updateEntity(entity.id, { x: finalX, y: finalY, scaleX: 1, scaleY: 1, door: { ...entity.door, p1, p2 } }, true);
-        } else if (entity.type === 'map') {
-          const gridSize = game.grid.size > 0 ? game.grid.size : (entity.mapData?.pixelsPerGrid || 70);
-          if (!e.altKey && gridSize > 0) {
-            finalX = Math.round(entity.x / gridSize) * gridSize;
-            finalY = Math.round(entity.y / gridSize) * gridSize;
-          }
-          updateEntity(entity.id, { x: finalX, y: finalY }, true);
-        } else {
-          const entitySnap = getDefaultSnapToGrid(entity);
-          const shouldSnap = game.grid.snapToGrid && entitySnap && !e.altKey;
+        } else if (interactionState.current.pendingSingleSelectId) {
+          // Clic simple sin arrastrar sobre un miembro del grupo: seleccionar solo esa entidad
+          selectEntity(interactionState.current.pendingSingleSelectId, false);
+        }
+      } else {
+        const entity = game.entities.find((ent) => ent.id === interactionState.current.dragEntityId);
+        if (entity && interactionState.current.hasDraggedEntity) {
+          let finalX = entity.x;
+          let finalY = entity.y;
 
-          if (shouldSnap && game.grid.size > 0) {
-            const halfGrid = game.grid.size / 2;
-            const snapped = snapPointToGrid({ x: entity.x - halfGrid, y: entity.y - halfGrid }, game.grid.size);
-            finalX = snapped.x + halfGrid;
-            finalY = snapped.y + halfGrid;
-          }
-
-          if (game.grid.wallsBlockMovement && interactionState.current.startEntityPos && entity.type === 'token') {
-            if (isMovementBlockedByWall(interactionState.current.startEntityPos, { x: finalX, y: finalY }, game.entities)) {
-              finalX = interactionState.current.startEntityPos.x;
-              finalY = interactionState.current.startEntityPos.y;
+          if (entity.type === 'door' && entity.door) {
+            // Imán a extremos de paredes (< 10 px en pantalla) al soltar salvo con Alt
+            const snapped = snapDoorMovement(entity, entity.x, entity.y, game.entities, camera.zoom, e.altKey);
+            finalX = snapped.x;
+            finalY = snapped.y;
+            if (snapped.x === entity.x && snapped.y === entity.y && game.grid.snapToGrid && !e.altKey) {
+              const parentMap = entity.mapId ? game.entities.find((m) => m.id === entity.mapId) : undefined;
+              const gridSize = parentMap?.mapData?.pixelsPerGrid ?? (game.grid.size > 0 ? game.grid.size : 70);
+              const halfGrid = gridSize / 2;
+              finalX = Math.round(entity.x / halfGrid) * halfGrid;
+              finalY = Math.round(entity.y / halfGrid) * halfGrid;
             }
-          }
+            const { p1, p2 } = recalculateDoorEndpoints(finalX, finalY, entity.rotation, entity.door.length ?? 70, entity.door.isHingeInverted);
+            updateEntitiesBatch(
+              [{ id: entity.id, partial: { x: finalX, y: finalY, scaleX: 1, scaleY: 1, door: { ...entity.door, p1, p2 } } }],
+              true,
+              interactionState.current.dragHistoryEntities ?? undefined
+            );
+          } else if (entity.type === 'map') {
+            const gridSize = game.grid.size > 0 ? game.grid.size : (entity.mapData?.pixelsPerGrid || 70);
+            if (!e.altKey && gridSize > 0) {
+              finalX = Math.round(entity.x / gridSize) * gridSize;
+              finalY = Math.round(entity.y / gridSize) * gridSize;
+            }
+            updateEntitiesBatch(
+              [{ id: entity.id, partial: { x: finalX, y: finalY } }],
+              true,
+              interactionState.current.dragHistoryEntities ?? undefined
+            );
+          } else {
+            const entitySnap = getDefaultSnapToGrid(entity);
+            const shouldSnap = game.grid.snapToGrid && entitySnap && !e.altKey;
 
-          updateEntity(entity.id, { x: finalX, y: finalY }, true);
+            if (shouldSnap && game.grid.size > 0) {
+              const halfGrid = game.grid.size / 2;
+              const snapped = snapPointToGrid({ x: entity.x - halfGrid, y: entity.y - halfGrid }, game.grid.size);
+              finalX = snapped.x + halfGrid;
+              finalY = snapped.y + halfGrid;
+            }
+
+            if (game.grid.wallsBlockMovement && interactionState.current.startEntityPos && entity.type === 'token') {
+              if (isMovementBlockedByWall(interactionState.current.startEntityPos, { x: finalX, y: finalY }, game.entities)) {
+                finalX = interactionState.current.startEntityPos.x;
+                finalY = interactionState.current.startEntityPos.y;
+              }
+            }
+
+            updateEntitiesBatch(
+              [{ id: entity.id, partial: { x: finalX, y: finalY } }],
+              true,
+              interactionState.current.dragHistoryEntities ?? undefined
+            );
+          }
         }
       }
     }
@@ -1619,6 +1899,10 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
     interactionState.current.dragWallEntityId = null;
     interactionState.current.dragWallNodeIndex = -1;
     interactionState.current.dragEntityId = null;
+    interactionState.current.dragGroupInitial = [];
+    interactionState.current.dragHistoryEntities = null;
+    interactionState.current.pendingSingleSelectId = null;
+    interactionState.current.hasDraggedEntity = false;
 
     if (wasDraggingEntity) {
       syncChannel.setDraggingActive(false);
@@ -1786,7 +2070,7 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
       const newEntity: Entity = {
         id: `entity_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
         type: entityType,
-        name: asset.name,
+        name: entityType === 'token' ? cleanTokenName(asset.name) : asset.name,
         assetId: asset.id,
         x: finalX,
         y: finalY,
@@ -1804,6 +2088,22 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
 
       addEntity(newEntity);
       selectEntity(newEntity.id);
+
+      // Si el token soltado desde la Biblioteca coincide con una criatura del bestiario, sugerir vinculación
+      if (isMaster && entityType === 'token') {
+        loadBestiary()
+          .then((res) => {
+            const match = findBestiaryMatchForTokenName(newEntity.name, res.monsters);
+            if (match) {
+              useUIStore.getState().setDtpBestiaryPrompt({
+                entityId: newEntity.id,
+                entityName: newEntity.name,
+                monster: match
+              });
+            }
+          })
+          .catch(() => {});
+      }
     } catch (err) {
       console.error('Error al soltar asset en el tablero:', err);
     }
@@ -1871,6 +2171,22 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
         return;
       }
     }
+
+    // Si no se hizo doble clic en una puerta, en modo selección abrir vista ampliada de token/objeto/efecto
+    if (activeTool === 'select' && !isPlayerPreviewMode) {
+      const hitEntity = findEntityAtPosition(game.entities, worldPos, camera.zoom, (ent) => {
+        const bounds = rendererRef.current?.gizmoLayer?.getEntityLocalBounds(ent);
+        return bounds ? { width: bounds.width, height: bounds.height } : null;
+      });
+      if (
+        hitEntity &&
+        hitEntity.assetId &&
+        (hitEntity.type === 'token' || hitEntity.type === 'object' || hitEntity.type === 'effect')
+      ) {
+        selectEntity(hitEntity.id);
+        openTokenSpotlight(hitEntity.id);
+      }
+    }
   };
 
   // Determinar cursor CSS dinámico
@@ -1884,6 +2200,7 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
     activeCursor = '';
     cursorStyle = { cursor: ROTATE_CURSOR };
   } else if (
+    (isMaster && !isPlayerPreviewMode && dtpTargetingAttackerId) ||
     activeTool === 'wall' ||
     activeTool === 'door' ||
     activeTool === 'light' ||
@@ -1907,7 +2224,7 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
     <div className="relative w-full h-full overflow-hidden select-none">
       <div
         ref={containerRef}
-        className={`w-full h-full ${activeCursor}`}
+        className={`absolute inset-0 overflow-hidden ${activeCursor}`}
         style={cursorStyle}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
@@ -1918,6 +2235,108 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
         onDragOver={handleDragOver}
         onDrop={handleDrop}
       />
+      {isMaster && !isPlayerPreviewMode && marqueeRect && (() => {
+        const cam = getCamera();
+        const p1 = worldToScreen(marqueeRect.start, cam, canvasDimensions.width, canvasDimensions.height);
+        const p2 = worldToScreen(marqueeRect.current, cam, canvasDimensions.width, canvasDimensions.height);
+        const left = Math.min(p1.x, p2.x);
+        const top = Math.min(p1.y, p2.y);
+        const w = Math.abs(p2.x - p1.x);
+        const h = Math.abs(p2.y - p1.y);
+        return (
+          <div
+            className="pointer-events-none absolute z-30 border-2 border-sky-400 bg-sky-500/20 rounded-xs"
+            style={{ left, top, width: w, height: h }}
+          />
+        );
+      })()}
+      {isMaster && !isPlayerPreviewMode && dtpTargetingAttackerId && (() => {
+        const attackerEnt = game.entities.find((ent) => ent.id === dtpTargetingAttackerId);
+        return (
+          <div
+            className="absolute top-3 left-1/2 -translate-x-1/2 z-40 bg-emerald-950/95 border border-emerald-400/70 text-emerald-100 px-4 py-2 rounded-full shadow-2xl backdrop-blur-md flex items-center gap-2.5 text-xs select-none"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <Swords className="w-4 h-4 text-emerald-400 animate-pulse" />
+            <span>
+              Ataque de <strong className="text-white">{attackerEnt?.name || 'Token'}</strong>: haz clic en el token objetivo
+            </span>
+            <button
+              type="button"
+              onClick={() => cancelDtpAttackTargeting()}
+              className="px-2 py-0.5 rounded-full bg-slate-900/80 hover:bg-slate-800 text-slate-300 hover:text-white text-[11px] font-semibold cursor-pointer"
+            >
+              Cancelar (Esc)
+            </button>
+          </div>
+        );
+      })()}
+      {isMaster && !isPlayerPreviewMode && activeTool === 'select' && selectedEntityIds.length > 1 && (() => {
+        const selectedGroup = game.entities.filter((ent) => selectedEntityIds.includes(ent.id));
+        const allVisible = selectedGroup.every((ent) => ent.visibleToPlayers !== false);
+        const allLocked = selectedGroup.every((ent) => Boolean(ent.locked));
+        return (
+          <div
+            className="absolute top-3 left-1/2 -translate-x-1/2 z-30 bg-slate-900/95 border border-sky-500/50 text-slate-100 px-3 py-1.5 rounded-full shadow-2xl backdrop-blur-md flex items-center gap-2 text-xs select-none"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <span className="font-semibold text-sky-300 px-1">
+              {selectedEntityIds.length} seleccionados
+            </span>
+            <span className="h-3.5 w-px bg-slate-700" />
+            <button
+              type="button"
+              onClick={() => {
+                const nextVis = !allVisible;
+                updateEntitiesBatch(
+                  selectedEntityIds.map((id) => ({ id, partial: { visibleToPlayers: nextVis } })),
+                  true
+                );
+              }}
+              className="p-1 rounded hover:bg-slate-800 text-slate-200 transition-colors"
+              title={allVisible ? 'Ocultar grupo a jugadores' : 'Mostrar grupo a jugadores'}
+            >
+              {allVisible ? <Eye className="w-3.5 h-3.5 text-emerald-400" /> : <EyeOff className="w-3.5 h-3.5 text-slate-400" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const nextLock = !allLocked;
+                updateEntitiesBatch(
+                  selectedEntityIds.map((id) => ({ id, partial: { locked: nextLock } })),
+                  true
+                );
+              }}
+              className="p-1 rounded hover:bg-slate-800 text-slate-200 transition-colors"
+              title={allLocked ? 'Desbloquear grupo' : 'Bloquear grupo'}
+            >
+              {allLocked ? <Unlock className="w-3.5 h-3.5 text-amber-400" /> : <Lock className="w-3.5 h-3.5 text-slate-300" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const deletable = selectedGroup.filter((ent) => !ent.locked).map((ent) => ent.id);
+                if (deletable.length > 0) {
+                  removeEntities(deletable);
+                }
+                clearSelection();
+              }}
+              className="p-1 rounded hover:bg-red-900/60 text-red-400 transition-colors"
+              title="Eliminar seleccionados (Supr)"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => clearSelection()}
+              className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white transition-colors"
+              title="Quitar selección (Esc)"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        );
+      })()}
       {isMaster && !isPlayerPreviewMode && activeTool === 'select' && selectedEntityIds.length === 1 && (
         <FastActionBar
           selectedEntityId={selectedEntityIds[0]}

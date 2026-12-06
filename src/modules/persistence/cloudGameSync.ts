@@ -4,7 +4,7 @@ import { GameState } from '../../types/game';
 import { useGameStore } from '../../stores/useGameStore';
 import { loadAutoSaveFromDb, saveAutoSaveToDb } from './saveManager';
 import { detachCloudMetadata, setStoredActiveCloudGameId } from './cloudSavedGames';
-import { normalizeGameState } from './normalizer';
+import { normalizeGameState, stripEphemeralGameState } from './normalizer';
 
 export function getGameSaveSignature(game: GameState): string {
   return `${game.id}|${game.updatedAt || 0}|${game.name || ''}|${game.cloudSavedId ?? ''}|${game.entities?.length ?? 0}`;
@@ -39,14 +39,16 @@ class CloudGameSync {
     const user = authManager.getUser();
     if (!user) return false;
 
+    const cleanGame = stripEphemeralGameState(game);
+
     try {
-      // 1. Guardar siempre en vtt.games ('default') para la pantalla de la tele y observadores
+      // 1. Guardar siempre en vtt.games ('default') para la pantalla de la tele y observadores (sin campos efímeros)
       const { error } = await supabase.from('games').upsert(
         {
           id: 'default',
           user_id: user.id,
-          name: game.name || 'Aventura Principal',
-          state: game,
+          name: cleanGame.name || 'Aventura Principal',
+          state: cleanGame,
           updated_at: new Date().toISOString()
         },
         { onConflict: 'id' }
@@ -95,11 +97,11 @@ class CloudGameSync {
         const { error: savedError } = await supabase
           .from('saved_games')
           .update({
-            name: game.name || game.cloudSavedName || 'Aventura',
+            name: cleanGame.name || cleanGame.cloudSavedName || 'Aventura',
             data: {
-              ...game,
+              ...cleanGame,
               cloudSavedId: targetCloudId,
-              cloudSavedName: game.name || game.cloudSavedName
+              cloudSavedName: cleanGame.name || cleanGame.cloudSavedName
             },
             updated_at: new Date().toISOString()
           })
@@ -245,7 +247,7 @@ class CloudGameSync {
 
       const updatedAt = data.updated_at ? new Date(data.updated_at).getTime() : 0;
       return {
-        game: data.state as GameState,
+        game: stripEphemeralGameState(data.state as GameState),
         updatedAt
       };
     } catch (err) {
@@ -299,7 +301,7 @@ class CloudGameSync {
 
             if (cloudUpdatedAt > localUpdatedAt) {
               console.log('[cloudGameSync] Restaurando versión más reciente desde saved_games...');
-              const restoredGame = normalizeGameState(row.data);
+              const restoredGame = stripEphemeralGameState(normalizeGameState(row.data));
               restoredGame.cloudSavedId = row.id;
               restoredGame.cloudSavedName = row.name;
               restoredGame.cloudSavedOwner = row.owner;

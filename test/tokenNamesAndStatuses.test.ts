@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { normalizeGameState, normalizeEntity } from '../src/modules/persistence/normalizer';
 import { useGameStore } from '../src/stores/useGameStore';
-import { TokensLayer } from '../src/pixi/layers/TokensLayer';
+import { TokensLayer, STATUS_COLORS, STATUS_DEFAULT_CUSTOM_COLOR, getStatusFillColor } from '../src/pixi/layers/TokensLayer';
 import { Entity } from '../src/types/entity';
 
 describe('Token Names and Compact Statuses (Bloque 6)', () => {
@@ -93,7 +93,7 @@ describe('Token Names and Compact Statuses (Bloque 6)', () => {
     expect(nameText?.visible).toBe(false);
   });
 
-  it('renders statuses in a single compact badge', async () => {
+  it('renders one pill per status with distinct colors by type', async () => {
     const layer = new TokensLayer(true);
     const tokenWithStatuses: Entity = {
       id: 't_stat',
@@ -118,10 +118,119 @@ describe('Token Names and Compact Statuses (Bloque 6)', () => {
     const statusesCont = cont?.children.find((c: any) => c.label === 'statuses');
     expect(statusesCont).toBeDefined();
     expect(statusesCont?.visible).toBe(true);
-    // Debe haber un solo badgeItem hijo en statusesContainer que junta los estados en una sola pastilla
-    expect(statusesCont?.children.length).toBe(1);
-    const badgeItem = statusesCont?.children[0];
-    const textChild = badgeItem?.children.find((c: any) => c.text !== undefined) as any;
-    expect(textChild?.text).toBe('Atur 3 · Env 2');
+
+    // Una píldora por estado, cada una con su propio color
+    const visiblePills = statusesCont.children.filter((c: any) => c.visible);
+    expect(visiblePills.length).toBe(2);
+
+    const pill1Text = visiblePills[0].children.find((c: any) => c.text !== undefined) as any;
+    const pill2Text = visiblePills[1].children.find((c: any) => c.text !== undefined) as any;
+    expect(pill1Text?.text).toBe('Atur 3');
+    expect(pill2Text?.text).toBe('Env 2');
+
+    // Dos estados distintos tienen colores distintos
+    expect(visiblePills[0]._fillColor).toBe(STATUS_COLORS.Aturdido);
+    expect(visiblePills[1]._fillColor).toBe(STATUS_COLORS.Envenenado);
+    expect(visiblePills[0]._fillColor).not.toBe(visiblePills[1]._fillColor);
+
+    // Verificar paleta diferenciada y gris para personalizados
+    expect(getStatusFillColor('Sangrando')).toBe(STATUS_COLORS.Sangrando);
+    expect(getStatusFillColor('Congelado')).toBe(STATUS_COLORS.Congelado);
+    expect(getStatusFillColor('Quemado')).toBe(STATUS_COLORS.Quemado);
+    expect(getStatusFillColor('Bendecido')).toBe(STATUS_COLORS.Bendecido);
+    expect(getStatusFillColor('EstadoPersonalizado')).toBe(STATUS_DEFAULT_CUSTOM_COLOR);
+    expect(new Set([
+      getStatusFillColor('Sangrando'),
+      getStatusFillColor('Envenenado'),
+      getStatusFillColor('Aturdido'),
+      getStatusFillColor('Congelado'),
+      getStatusFillColor('Quemado'),
+      getStatusFillColor('Bendecido'),
+      getStatusFillColor('Personalizado')
+    ]).size).toBe(7);
+  });
+
+  it('normalizes tokenStatusPosition to center by default and updates in store', () => {
+    const raw: any = { id: 'g_st', name: 'Game', entities: [] };
+    expect(normalizeGameState(raw).tokenStatusPosition).toBe('center');
+    expect(normalizeGameState({ ...raw, tokenStatusPosition: 'above' }).tokenStatusPosition).toBe('above');
+
+    const store = useGameStore.getState();
+    store.setTokenStatusPosition('above');
+    expect(useGameStore.getState().game.tokenStatusPosition).toBe('above');
+    store.setTokenStatusPosition('center');
+    expect(useGameStore.getState().game.tokenStatusPosition).toBe('center');
+  });
+
+  it('renders large centered statuses by default, switches to above reusing cached GPU nodes, and lays out 3+ statuses in 2 rows', async () => {
+    const layer = new TokensLayer(true);
+    const token: Entity = {
+      id: 't_stat_large',
+      type: 'token',
+      name: 'Paladín',
+      x: 100,
+      y: 100,
+      rotation: 0,
+      scaleX: 1,
+      scaleY: 1,
+      zIndex: 10,
+      visibleToPlayers: true,
+      locked: false,
+      statuses: [
+        { id: 's1', type: 'Sangrando', turnsRemaining: 3, visibleToPlayers: true }
+      ]
+    };
+
+    // 1. Por defecto ('center'): centrado en (0, 0) y fuente grande (>= 16 px en grid 70, zoom 1)
+    await layer.syncEntities([token], [], [], false, false, 70, 1, null);
+    const cont = (layer as any).containerMap.get('t_stat_large');
+    const statusesCont = cont?.children.find((c: any) => c.label === 'statuses');
+    expect(statusesCont.x).toBe(0);
+    expect(statusesCont.y).toBe(0);
+
+    const badgeItem = statusesCont.children[0];
+    const bgRef = badgeItem.children[0];
+    const textRef = badgeItem.children[1];
+    expect(textRef.style.fontSize).toBeGreaterThanOrEqual(16);
+
+    // 2. Cambiar a 'above' ("Arriba del token"): sube encima del token y reutiliza el mismo Text/Graphics sin fugas
+    layer.setTokenStatusPosition('above');
+    await layer.syncEntities([token], [], [], false, false, 70, 1, null);
+    expect(statusesCont.y).toBeLessThan(-30);
+    expect(statusesCont.children[0]).toBe(badgeItem);
+    expect(statusesCont.children[0].children[0]).toBe(bgRef);
+    expect(statusesCont.children[0].children[1]).toBe(textRef);
+
+    // 3. Con 3 estados distintos: 3 píldoras con colores distintos distribuidas en 2 filas, reutilizando pool
+    layer.setTokenStatusPosition('center');
+    const multiStatusToken: Entity = {
+      ...token,
+      statuses: [
+        { id: 's1', type: 'Sangrando', turnsRemaining: 3, visibleToPlayers: true },
+        { id: 's2', type: 'Congelado', turnsRemaining: 1, visibleToPlayers: true },
+        { id: 's3', type: 'MiEstadoCustom', turnsRemaining: 4, visibleToPlayers: true }
+      ]
+    };
+    await layer.syncEntities([multiStatusToken], [], [], false, false, 70, 1, null);
+    expect(statusesCont.x).toBe(0);
+    expect(statusesCont.y).toBe(0);
+
+    const visible3 = statusesCont.children.filter((c: any) => c.visible);
+    expect(visible3.length).toBe(3);
+    // Primera píldora reutiliza los mismos nodos GPU creados al principio
+    expect(visible3[0]).toBe(badgeItem);
+    expect(visible3[0].children[1]).toBe(textRef);
+    expect(visible3[0]._fillColor).toBe(STATUS_COLORS.Sangrando);
+    expect(visible3[1]._fillColor).toBe(STATUS_COLORS.Congelado);
+    expect(visible3[2]._fillColor).toBe(STATUS_DEFAULT_CUSTOM_COLOR);
+
+    // 2 filas: fila 1 (píldoras 0 y 1) comparte Y; fila 2 (píldora 2) tiene Y mayor
+    expect(visible3[0].y).toBe(visible3[1].y);
+    expect(visible3[2].y).toBeGreaterThan(visible3[0].y);
+
+    // Si baja de 3 a 1 estado, las píldoras sobrantes se ocultan (sin destruir ni recrear en cada sync)
+    await layer.syncEntities([token], [], [], false, false, 70, 1, null);
+    expect(statusesCont.children.filter((c: any) => c.visible).length).toBe(1);
+    expect(statusesCont.children[0]).toBe(badgeItem);
   });
 });

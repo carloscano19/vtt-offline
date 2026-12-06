@@ -1,7 +1,7 @@
 import { Container, Graphics, Sprite, Texture, ColorMatrixFilter } from 'pixi.js';
 import { Entity, EffectConfig, EffectPresetId, Point2D, ShowAnimationType } from '../../types/entity';
 import { CameraState, ExploredMultiPolygon } from '../../types/game';
-import { getTextureForAsset, getGifDataForAsset, getCachedTexture } from '../utils/textureCache';
+import { getTextureForAsset, getGifDataForAsset, getCachedTexture, isAssetPlayingVideo } from '../utils/textureCache';
 import { videoManager } from '../../modules/media/videoManager';
 import { AnimatedGifData, getFrameTextureForTime } from '../../modules/media/gifDecoder';
 import { parseColor } from '../../utils/color';
@@ -48,6 +48,12 @@ class ProceduralEffectNode extends Container {
   private spikesLandedHoles = new Set<string>();
   public showAnimCtrl = new ShowAnimationController();
   private prevVisibleToPlayers?: boolean;
+  private visCacheX = NaN;
+  private visCacheY = NaN;
+  private visCacheFog = false;
+  private visCacheRegion: ExploredMultiPolygon | undefined = undefined;
+  private visCacheInside = true;
+  private staticDecalKey: string | null = null;
 
   constructor(entityId: string) {
     super();
@@ -118,11 +124,22 @@ class ProceduralEffectNode extends Container {
     } else {
       let target = entity.visibleToPlayers ? 1.0 : 0.0;
       if (fogEnabled && target > 0) {
-        const pt = { x: entity.x, y: entity.y };
-        const isInside = totalVisibleRegion && totalVisibleRegion.length > 0
-          ? isPointInMultiPolygon(pt, totalVisibleRegion)
-          : false;
-        if (!isInside) {
+        if (
+          this.visCacheX !== entity.x ||
+          this.visCacheY !== entity.y ||
+          this.visCacheFog !== fogEnabled ||
+          this.visCacheRegion !== totalVisibleRegion
+        ) {
+          this.visCacheX = entity.x;
+          this.visCacheY = entity.y;
+          this.visCacheFog = fogEnabled;
+          this.visCacheRegion = totalVisibleRegion;
+          this.visCacheInside =
+            totalVisibleRegion && totalVisibleRegion.length > 0
+              ? isPointInMultiPolygon({ x: entity.x, y: entity.y }, totalVisibleRegion)
+              : false;
+        }
+        if (!this.visCacheInside) {
           target = 0.0;
         }
       }
@@ -141,6 +158,7 @@ class ProceduralEffectNode extends Container {
       this.alpha = entityOpacity * this.fadeFactor;
       if (!isVisible || this.fadeFactor <= 0.001) {
         this.visible = false;
+        videoManager.unregisterActiveEntityVideo(entity.id);
         return;
       }
       this.visible = true;
@@ -202,6 +220,7 @@ class ProceduralEffectNode extends Container {
         if (cachedTex) {
           this.loadedAssetId = entity.assetId;
           this.loadedCkKey = currentCkKey;
+          videoManager.syncActiveEntityVideo(entity.id, isAssetPlayingVideo(entity.assetId), entity.assetId);
         }
         this.sprite.label = 'effect-sprite';
         this.sprite.anchor.set(0.5);
@@ -214,27 +233,30 @@ class ProceduralEffectNode extends Container {
       const isAlreadyLoading = this.loadingAssetId === entity.assetId && this.loadingCkKey === currentCkKey;
 
       if ((isConfigChanged || needsTexture) && !isAlreadyLoading) {
-        this.loadingAssetId = entity.assetId;
+        const targetAssetId = entity.assetId;
+        this.loadingAssetId = targetAssetId;
         this.loadingCkKey = currentCkKey;
 
-        videoManager.registerActiveEntityVideo(entity.id);
-
-        getGifDataForAsset(entity.assetId, ck).then((gd) => {
+        getGifDataForAsset(targetAssetId, ck).then((gd) => {
           if (gd && !this.destroyed) {
             this.gifData = gd;
+            if (gd.textures.length > 1 && this.visible) {
+              videoManager.registerActiveEntityVideo(entity.id, targetAssetId);
+            }
           }
         });
 
-        getTextureForAsset(entity.assetId, ck)
+        getTextureForAsset(targetAssetId, ck)
           .then((tex) => {
-            if (this.loadingAssetId === entity.assetId && this.loadingCkKey === currentCkKey) {
+            if (this.loadingAssetId === targetAssetId && this.loadingCkKey === currentCkKey) {
               this.loadingAssetId = null;
               this.loadingCkKey = null;
             }
             if (tex && this.sprite && !this.destroyed) {
               this.sprite.texture = tex;
-              this.loadedAssetId = entity.assetId || null;
+              this.loadedAssetId = targetAssetId || null;
               this.loadedCkKey = currentCkKey;
+              videoManager.syncActiveEntityVideo(entity.id, this.visible && isAssetPlayingVideo(targetAssetId), targetAssetId);
             }
           })
           .catch((err) => {
@@ -246,8 +268,8 @@ class ProceduralEffectNode extends Container {
           });
       }
 
-      // Animación continua de frames de GIF
-      if (this.gifData && this.sprite) {
+      // Animación continua de frames de GIF (respeta pausa desde panel Rendimiento / Modo ligero)
+      if (this.gifData && this.sprite && !videoManager.isEntityVideoPaused(entity.id)) {
         const frame = getFrameTextureForTime(this.gifData, Date.now());
         if (frame && frame !== this.sprite.texture) {
           this.sprite.texture = frame;
@@ -275,10 +297,13 @@ class ProceduralEffectNode extends Container {
         this.sprite.filters = null;
       }
 
+      videoManager.syncActiveEntityVideo(entity.id, this.visible && isAssetPlayingVideo(entity.assetId), entity.assetId);
+
       return;
     }
 
     // 2. Efecto procedural (gráficos y partículas PixiJS)
+    videoManager.unregisterActiveEntityVideo(entity.id);
     if (this.sprite) {
       this.sprite.visible = false;
     }
@@ -318,6 +343,30 @@ class ProceduralEffectNode extends Container {
   }
 
   private renderEffect(preset: EffectPresetId, color: number, intensity: number, dt: number, entity: Entity) {
+    // Rastros de muerte en el suelo: son estáticos y se cachean en baseGfx (0 coste por frame)
+    if (
+      preset === 'death_blood_pool' ||
+      preset === 'death_bone_pile' ||
+      preset === 'death_ash_pile' ||
+      preset === 'death_scorch_mark' ||
+      preset === 'death_spectral_residue' ||
+      preset === 'death_ice_shards' ||
+      preset === 'death_lightning_crater' ||
+      preset === 'death_acid_pool' ||
+      preset === 'death_void_rift'
+    ) {
+      const decalKey = `${preset}:${entity.id}:${color}:${Math.round(intensity * 100)}`;
+      if (this.staticDecalKey === decalKey) {
+        return;
+      }
+      this.staticDecalKey = decalKey;
+      this.baseGfx.clear();
+      this.particleGfx.clear();
+      this.renderDeathDecal(preset, entity.id, color, intensity);
+      return;
+    }
+
+    this.staticDecalKey = null;
     this.baseGfx.clear();
     this.particleGfx.clear();
 
@@ -382,6 +431,189 @@ class ProceduralEffectNode extends Container {
       default:
         this.renderFireSmall(color, intensity, dt);
         break;
+    }
+  }
+
+  private renderDeathDecal(preset: EffectPresetId, seedId: string, color: number, intensity: number) {
+    const bg = this.baseGfx;
+    let h = 2166136261 >>> 0;
+    for (let i = 0; i < seedId.length; i++) {
+      h ^= seedId.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    let a = h >>> 0;
+    const rand = () => {
+      a |= 0;
+      a = (a + 0x6d2b79f5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+
+    const alphaBase = Math.max(0.35, Math.min(1, intensity));
+
+    if (preset === 'death_blood_pool') {
+      // Charco principal irregular + gotas satélite
+      bg.ellipse(0, 0, 26, 20);
+      bg.fill({ color: 0x7f1d1d, alpha: 0.72 * alphaBase });
+      for (let i = 0; i < 6; i++) {
+        const ang = (i / 6) * Math.PI * 2 + rand() * 0.5;
+        const dist = 7 + rand() * 13;
+        bg.ellipse(Math.cos(ang) * dist, Math.sin(ang) * dist, 10 + rand() * 9, 8 + rand() * 7);
+        bg.fill({ color, alpha: (0.68 + rand() * 0.2) * alphaBase });
+      }
+      for (let i = 0; i < 12; i++) {
+        const ang = rand() * Math.PI * 2;
+        const dist = 22 + rand() * 18;
+        bg.circle(Math.cos(ang) * dist, Math.sin(ang) * dist, 1.8 + rand() * 3.2);
+        bg.fill({ color: 0x991b1b, alpha: 0.8 * alphaBase });
+      }
+    } else if (preset === 'death_bone_pile') {
+      // Sombra tenue + montoncito de huesos y una calavera pequeña
+      bg.ellipse(0, 2, 24, 18);
+      bg.fill({ color: 0x0f172a, alpha: 0.28 * alphaBase });
+      for (let i = 0; i < 9; i++) {
+        const ang = rand() * Math.PI * 2;
+        const dist = rand() * 14;
+        const cx = Math.cos(ang) * dist;
+        const cy = Math.sin(ang) * dist;
+        const rot = rand() * Math.PI;
+        const len = 7 + rand() * 7;
+        const x1 = cx - Math.cos(rot) * len;
+        const y1 = cy - Math.sin(rot) * len;
+        const x2 = cx + Math.cos(rot) * len;
+        const y2 = cy + Math.sin(rot) * len;
+        bg.moveTo(x1, y1);
+        bg.lineTo(x2, y2);
+        bg.stroke({ color: 0xe2e8f0, width: 2.8, cap: 'round', alpha: 0.9 * alphaBase });
+        bg.circle(x1, y1, 2.2);
+        bg.circle(x2, y2, 2.2);
+        bg.fill({ color: 0xf8fafc, alpha: 0.92 * alphaBase });
+      }
+      // Calavera pequeña reposando en el montoncito
+      bg.circle(4, -3, 6.5);
+      bg.fill({ color: 0xf8fafc, alpha: 0.95 * alphaBase });
+      bg.stroke({ color: 0x334155, width: 1.2, alpha: 0.7 * alphaBase });
+      bg.circle(2, -3.5, 1.5);
+      bg.circle(6, -3.5, 1.5);
+      bg.fill({ color: 0x0f172a, alpha: 0.9 * alphaBase });
+    } else if (preset === 'death_ash_pile') {
+      // Montón suave de ceniza y polvo
+      bg.ellipse(0, 0, 26, 20);
+      bg.fill({ color: 0x57534e, alpha: 0.45 * alphaBase });
+      bg.ellipse(2, -1, 18, 13);
+      bg.fill({ color: 0xa8a29e, alpha: 0.65 * alphaBase });
+      bg.ellipse(-3, 2, 11, 8);
+      bg.fill({ color: 0xd6d3d1, alpha: 0.55 * alphaBase });
+      for (let i = 0; i < 16; i++) {
+        const ang = rand() * Math.PI * 2;
+        const dist = 10 + rand() * 22;
+        bg.circle(Math.cos(ang) * dist, Math.sin(ang) * dist, 1.2 + rand() * 2.4);
+        bg.fill({ color: 0xd6d3d1, alpha: 0.5 * alphaBase });
+      }
+    } else if (preset === 'death_scorch_mark') {
+      // Cráter/mancha carbonizada con algunas brasas tenues
+      bg.ellipse(0, 0, 29, 24);
+      bg.fill({ color: 0x0f172a, alpha: 0.68 * alphaBase });
+      bg.ellipse(0, 0, 20, 16);
+      bg.fill({ color: 0x1e293b, alpha: 0.72 * alphaBase });
+      for (let i = 0; i < 8; i++) {
+        const ang = (i / 8) * Math.PI * 2 + rand() * 0.4;
+        const len = 18 + rand() * 14;
+        bg.moveTo(0, 0);
+        bg.lineTo(Math.cos(ang) * len, Math.sin(ang) * len);
+        bg.stroke({ color: 0x090d16, width: 3.5, cap: 'round', alpha: 0.55 * alphaBase });
+      }
+      for (let i = 0; i < 6; i++) {
+        const ang = rand() * Math.PI * 2;
+        const dist = rand() * 14;
+        bg.circle(Math.cos(ang) * dist, Math.sin(ang) * dist, 1.5 + rand() * 1.5);
+        bg.fill({ color: 0xf97316, alpha: 0.75 * alphaBase });
+      }
+    } else if (preset === 'death_spectral_residue') {
+      // Anillo etéreo apagado y motas cian/violeta
+      bg.circle(0, 0, 24);
+      bg.fill({ color: 0x38bdf8, alpha: 0.16 * alphaBase });
+      bg.circle(0, 0, 17);
+      bg.stroke({ color: 0x818cf8, width: 2, alpha: 0.5 * alphaBase });
+      bg.circle(0, 0, 9);
+      bg.fill({ color: 0xa855f7, alpha: 0.25 * alphaBase });
+      for (let i = 0; i < 10; i++) {
+        const ang = rand() * Math.PI * 2;
+        const dist = 6 + rand() * 20;
+        bg.circle(Math.cos(ang) * dist, Math.sin(ang) * dist, 1.5 + rand() * 2);
+        bg.fill({ color: i % 2 === 0 ? 0x38bdf8 : 0xc084fc, alpha: 0.65 * alphaBase });
+      }
+    } else if (preset === 'death_ice_shards') {
+      // Escarcha cristalina y esquirlas de hielo dispersas
+      bg.ellipse(0, 0, 28, 22);
+      bg.fill({ color: 0x0ea5e9, alpha: 0.24 * alphaBase });
+      bg.ellipse(0, 0, 18, 14);
+      bg.fill({ color: 0xbae6fd, alpha: 0.38 * alphaBase });
+      for (let i = 0; i < 14; i++) {
+        const ang = rand() * Math.PI * 2;
+        const dist = 5 + rand() * 24;
+        const cx = Math.cos(ang) * dist;
+        const cy = Math.sin(ang) * dist;
+        const rot = rand() * Math.PI * 2;
+        const len = 5 + rand() * 8;
+        const wid = 2 + rand() * 2.5;
+        bg.moveTo(cx + Math.cos(rot) * len, cy + Math.sin(rot) * len);
+        bg.lineTo(cx + Math.cos(rot + 1.8) * wid, cy + Math.sin(rot + 1.8) * wid);
+        bg.lineTo(cx - Math.cos(rot) * (len * 0.7), cy - Math.sin(rot) * (len * 0.7));
+        bg.lineTo(cx + Math.cos(rot - 1.8) * wid, cy + Math.sin(rot - 1.8) * wid);
+        bg.closePath();
+        bg.fill({ color: i % 2 === 0 ? 0xe0f2fe : 0x7dd3fc, alpha: 0.85 * alphaBase });
+      }
+    } else if (preset === 'death_lightning_crater') {
+      // Cráter carbonizado con vetas eléctricas fulminadas
+      bg.ellipse(0, 0, 30, 25);
+      bg.fill({ color: 0x090d16, alpha: 0.72 * alphaBase });
+      bg.ellipse(0, 0, 16, 13);
+      bg.fill({ color: 0x1e293b, alpha: 0.75 * alphaBase });
+      for (let i = 0; i < 9; i++) {
+        const ang = (i / 9) * Math.PI * 2 + rand() * 0.35;
+        const midR = 12 + rand() * 8;
+        const endR = 24 + rand() * 14;
+        const mx = Math.cos(ang + 0.14) * midR;
+        const my = Math.sin(ang + 0.14) * midR;
+        bg.moveTo(0, 0);
+        bg.lineTo(mx, my);
+        bg.lineTo(Math.cos(ang) * endR, Math.sin(ang) * endR);
+        bg.stroke({ color: i % 2 === 0 ? 0xfacc15 : 0x38bdf8, width: 1.6, alpha: 0.72 * alphaBase });
+      }
+    } else if (preset === 'death_acid_pool') {
+      // Charco verde ácido humeante con burbujas fosforescentes
+      bg.ellipse(0, 0, 29, 23);
+      bg.fill({ color: 0x365314, alpha: 0.72 * alphaBase });
+      for (let i = 0; i < 6; i++) {
+        const ang = (i / 6) * Math.PI * 2 + rand() * 0.5;
+        const dist = 6 + rand() * 13;
+        bg.ellipse(Math.cos(ang) * dist, Math.sin(ang) * dist, 10 + rand() * 9, 8 + rand() * 7);
+        bg.fill({ color: 0x65a30d, alpha: 0.68 * alphaBase });
+      }
+      for (let i = 0; i < 10; i++) {
+        const ang = rand() * Math.PI * 2;
+        const dist = rand() * 20;
+        const rad = 2 + rand() * 3.5;
+        bg.circle(Math.cos(ang) * dist, Math.sin(ang) * dist, rad);
+        bg.stroke({ color: 0xbef264, width: 1.3, alpha: 0.85 * alphaBase });
+      }
+    } else if (preset === 'death_void_rift') {
+      // Grieta abisal oscura rodeada de aura violeta
+      bg.circle(0, 0, 27);
+      bg.fill({ color: 0x581c87, alpha: 0.32 * alphaBase });
+      bg.ellipse(0, 0, 17, 11);
+      bg.fill({ color: 0x05020d, alpha: 0.92 * alphaBase });
+      bg.ellipse(0, 0, 19, 13);
+      bg.stroke({ color: 0xa855f7, width: 2.2, alpha: 0.8 * alphaBase });
+      for (let i = 0; i < 8; i++) {
+        const ang = (i / 8) * Math.PI * 2 + rand() * 0.3;
+        const len = 18 + rand() * 14;
+        bg.moveTo(Math.cos(ang) * 10, Math.sin(ang) * 7);
+        bg.lineTo(Math.cos(ang) * len, Math.sin(ang) * len * 0.8);
+        bg.stroke({ color: 0xc084fc, width: 1.4, alpha: 0.65 * alphaBase });
+      }
     }
   }
 
@@ -1382,6 +1614,7 @@ class ProceduralEffectNode extends Container {
 export class EffectsLayer extends Container {
   private isMaster: boolean;
   private effectNodes: Map<string, ProceduralEffectNode> = new Map();
+  private playfieldLayer: Container | null = null;
   private highlightLayer: Container | null = null;
 
   constructor(isMaster: boolean) {
@@ -1407,6 +1640,10 @@ export class EffectsLayer extends Container {
     }
   }
 
+  public setPlayfieldLayer(layer: Container) {
+    this.playfieldLayer = layer;
+  }
+
   public setHighlightLayer(layer: Container) {
     this.highlightLayer = layer;
   }
@@ -1421,9 +1658,17 @@ export class EffectsLayer extends Container {
     fogEnabled = true,
     totalVisibleRegion?: ExploredMultiPolygon
   ) {
-    const effectEntities = entities.filter(
-      (e) => e.type === 'effect' && ((this.isMaster && !isPlayerPreview) || e.visibleToPlayers !== false)
-    );
+    const effectEntities: Entity[] = [];
+    for (let i = 0; i < entities.length; i++) {
+      const e = entities[i];
+      if (e.type === 'effect' && ((this.isMaster && !isPlayerPreview) || e.visibleToPlayers !== false)) {
+        effectEntities.push(e);
+      }
+    }
+
+    if (effectEntities.length === 0 && this.effectNodes.size === 0) {
+      return;
+    }
 
     const currentIds = new Set<string>();
 
@@ -1441,15 +1686,16 @@ export class EffectsLayer extends Container {
     for (const ent of effectEntities) {
       currentIds.add(ent.id);
       let node = this.effectNodes.get(ent.id);
+      const defaultParent = this.playfieldLayer || this;
+      const targetParent = (ent.highlightInDarkness && this.highlightLayer) ? this.highlightLayer : defaultParent;
+
       if (!node) {
         node = new ProceduralEffectNode(ent.id);
         this.effectNodes.set(ent.id, node);
-        const targetParent = (ent.highlightInDarkness && this.highlightLayer) ? this.highlightLayer : this;
         targetParent.addChild(node);
       }
 
       // Si cambia el ajuste highlightInDarkness, mover el nodo a la capa correspondiente
-      const targetParent = (ent.highlightInDarkness && this.highlightLayer) ? this.highlightLayer : this;
       if (node.parent !== targetParent) {
         if (node.parent) {
           node.parent.removeChild(node);

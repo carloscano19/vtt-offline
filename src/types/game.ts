@@ -1,4 +1,4 @@
-import { Entity, Point2D, MapData } from './entity';
+import { Entity, EntityChromaKey, Point2D, MapData } from './entity';
 
 export interface GridConfig {
   size: number; // Pixeles por casilla (ancho y alto de celda cuadrada)
@@ -79,6 +79,43 @@ export interface PlayerViewport {
 }
 
 export type TokenNameVisibility = 'all' | 'master_only' | 'none';
+export type TokenStatusPosition = 'center' | 'above';
+
+export interface TokenSpotlightState {
+  entityId: string;
+  assetId: string;
+  name: string;
+  showOnPlayers: boolean;
+  chromaKey?: EntityChromaKey;
+  openedAt: number;
+}
+
+export type DeathCinematicType =
+  | 'blood_explosion'
+  | 'bone_explosion'
+  | 'turn_to_dust'
+  | 'incinerate'
+  | 'spectral_fade'
+  | 'freeze_shatter'
+  | 'lightning_strike'
+  | 'acid_dissolve'
+  | 'void_consume';
+
+export interface DeathAnimationEvent {
+  id: string;
+  entityId: string;
+  x: number;
+  y: number;
+  radius: number;
+  type: DeathCinematicType;
+  startedAt: number;
+  durationMs: number;
+  visibleToPlayers?: boolean;
+  /** Si es false, desactiva el temblor de cámara en máster y TV (por defecto true). */
+  cameraShake?: boolean;
+  /** Si es false, no hace fundido previo del rastro en el suelo durante la cinemática. */
+  leaveDecal?: boolean;
+}
 
 export interface GameState {
   id: string;
@@ -96,6 +133,7 @@ export interface GameState {
   combat: CombatState;
   music: MusicState;
   tokenNameVisibility?: TokenNameVisibility;
+  tokenStatusPosition?: TokenStatusPosition;
   createdAt: number;
   updatedAt: number;
   appVersion?: string;
@@ -105,6 +143,10 @@ export interface GameState {
   cloudSavedOwner?: string | null;
   remotePlayersFrozen?: boolean;
   onlineRoomOpen?: boolean;
+  /** Estado temporal de vista ampliada de un token/objeto (no se persiste en Dexie, saved_games ni .vttsave). */
+  spotlight?: TokenSpotlightState | null;
+  /** Eventos temporales de cinemáticas de muerte (no se persisten en Dexie, saved_games ni .vttsave). */
+  deathAnimations?: DeathAnimationEvent[];
 }
 
 export type AssetType = 'image' | 'gif' | 'video' | 'map' | 'audio';

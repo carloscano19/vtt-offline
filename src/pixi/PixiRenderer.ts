@@ -1,4 +1,5 @@
-import { Application, Container, Graphics, Renderer } from 'pixi.js';
+import { Application, Container, Graphics, Rectangle, Renderer } from 'pixi.js';
+import { ShockwaveFilter } from 'pixi-filters';
 import { GameState, RulerState } from '../types/game';
 import { Point2D } from '../types/entity';
 import { MapsLayer } from './layers/MapsLayer';
@@ -15,12 +16,35 @@ import { AmbientLayer } from './layers/AmbientLayer';
 import { WeatherLayer } from './layers/WeatherLayer';
 import { LightsLayer } from './layers/LightsLayer';
 import { EffectsLayer } from './layers/EffectsLayer';
+import { DeathCinematicsLayer } from './layers/DeathCinematicsLayer';
 import { MovementPathLayer } from './layers/MovementPathLayer';
 import { PlayerFrameLayout } from './layers/PlayerFrameLayout';
 import { visionManager } from '../modules/vision/visionManager';
 import { lightManager, LightVisibility } from '../modules/lights/lightManager';
 import { AmbientConfig, CameraState, WeatherConfig } from '../types/game';
-import { onTextureInvalidated } from './utils/textureCache';
+import { detectMaxTextureSize, onTextureInvalidated, setMaxTextureSize } from './utils/textureCache';
+import { performanceMonitor } from '../modules/performance/performanceMonitor';
+
+/**
+ * Calcula el rectángulo de todo el viewport visible en coordenadas LOCALES de worldContainer (= mundo),
+ * de modo que al aplicar ShockwaveFilter sobre worldContainer se siga dibujando TODO el mapa
+ * sin recortar ni oscurecer nada fuera del radio de la onda.
+ */
+export function computeViewportWorldFilterArea(
+  worldX: number,
+  worldY: number,
+  zoom: number,
+  screenW: number,
+  screenH: number
+): Rectangle {
+  const safeZoom = Math.max(0.05, zoom);
+  return new Rectangle(
+    -worldX / safeZoom,
+    -worldY / safeZoom,
+    Math.max(1, screenW / safeZoom),
+    Math.max(1, screenH / safeZoom)
+  );
+}
 
 export class PixiRenderer {
   public app!: Application;
@@ -30,12 +54,14 @@ export class PixiRenderer {
   public debugVttLayer!: DebugVttLayer;
   public gridLayer!: GridLayer;
   public doorsLayer!: DoorsLayer;
+  public playfieldLayer!: Container;
   public tokensLayer!: TokensLayer;
   public ambientLayer!: AmbientLayer;
   public highlightLayer!: Container;
   public fogLayer!: FogLayer;
   public weatherLayer!: WeatherLayer;
   public effectsLayer!: EffectsLayer;
+  public deathCinematicsLayer!: DeathCinematicsLayer;
   public lightsLayer!: LightsLayer;
   public wallsLayer!: WallsLayer;
   public rulerLayer!: RulerLayer;
@@ -69,6 +95,32 @@ export class PixiRenderer {
   private lastShowFarLightsInLoS = false;
   private lastShowDebugOverlay = true;
 
+  // Referencias del último sync completo para activar fast-path cuando solo cambia la cámara
+  private hasCompletedFirstSync = false;
+  private lastSyncEntitiesRef: any = null;
+  private lastSyncFogRef: any = null;
+  private lastSyncAmbientRef: any = null;
+  private lastSyncGridRef: any = null;
+  private lastSyncWeatherRef: any = null;
+  private lastSyncRulerRef: any = null;
+  private lastSyncSelectedIdsRef: any = null;
+  private lastSyncDraftWallPointsRef: any = null;
+  private lastSyncShowPlayerFrame = true;
+  private lastSyncActiveTool = 'select';
+  private lastSyncFogDragRectRef: any = null;
+  private lastSyncTokenNameVis: any = null;
+  private lastSyncTokenStatusPos: any = null;
+  private lastSyncDeathAnimationsRef: any = null;
+  private lastSyncOnlineRoomOpen = false;
+  private lastSyncScreenW = 0;
+  private lastSyncScreenH = 0;
+  private baseWorldX = 0;
+  private baseWorldY = 0;
+  private hadDeathCameraShake = false;
+  private hadDeathLightFlash = false;
+  private shockwaveFilter: ShockwaveFilter | null = null;
+  private deathScreenOverlay: Graphics | null = null;
+
   constructor(isMaster: boolean) {
     this.isMaster = isMaster;
   }
@@ -76,11 +128,16 @@ export class PixiRenderer {
   public async init(canvas: HTMLCanvasElement, resizeTo: HTMLElement) {
     if (this.isDestroyed) return;
 
+    const initialRect = resizeTo.getBoundingClientRect();
+    const initialW = Math.max(1, Math.round(initialRect.width || resizeTo.clientWidth || window.innerWidth));
+    const initialH = Math.max(1, Math.round(initialRect.height || resizeTo.clientHeight || window.innerHeight));
+
     this.app = new Application();
     this.initPromise = (async () => {
       await this.app.init({
         canvas,
-        resizeTo,
+        width: initialW,
+        height: initialH,
         backgroundColor: 0x090d16,
         antialias: true,
         resolution: window.devicePixelRatio || 1,
@@ -102,6 +159,9 @@ export class PixiRenderer {
       this.worldContainer.label = 'WorldContainer';
       this.app.stage.addChild(this.worldContainer);
 
+      // Detectar y registrar el límite MAX_TEXTURE_SIZE de este dispositivo (móvil, tele y máster)
+      setMaxTextureSize(detectMaxTextureSize(this.app.renderer));
+
       // 1. Capa de Mapas
       this.mapsLayer = new MapsLayer(this.isMaster);
       this.mapsLayer.label = 'MapsLayer';
@@ -122,14 +182,22 @@ export class PixiRenderer {
       this.doorsLayer.label = 'DoorsLayer';
       this.worldContainer.addChild(this.doorsLayer);
 
-      // 5. Capa de Tokens y Objetos
+      // 5. Capa compartida de tablero (Tokens, Objetos, Efectos y Trampas ordenados por zIndex real)
+      this.playfieldLayer = new Container();
+      this.playfieldLayer.label = 'PlayfieldLayer';
+      this.playfieldLayer.sortableChildren = true;
+      this.worldContainer.addChild(this.playfieldLayer);
+
+      // 5a. Gestor de Tokens y Objetos (sus nodos viven en playfieldLayer o highlightLayer)
       this.tokensLayer = new TokensLayer(this.isMaster);
       this.tokensLayer.label = 'TokensLayer';
+      this.tokensLayer.setPlayfieldLayer(this.playfieldLayer);
       this.worldContainer.addChild(this.tokensLayer);
 
-      // 5b. Capa de Efectos Procedurales Animados
+      // 5b. Gestor de Efectos Procedurales Animados y Trampas (sus nodos viven en playfieldLayer o highlightLayer)
       this.effectsLayer = new EffectsLayer(this.isMaster);
       this.effectsLayer.label = 'EffectsLayer';
+      this.effectsLayer.setPlayfieldLayer(this.playfieldLayer);
       this.worldContainer.addChild(this.effectsLayer);
 
       // 5c. Capa de Camino de Movimiento y Presupuesto por Turno
@@ -145,10 +213,16 @@ export class PixiRenderer {
       // 6b. Capa de Entidades Resaltadas en la Oscuridad (por encima de AmbientLayer, bajo FogLayer)
       this.highlightLayer = new Container();
       this.highlightLayer.label = 'HighlightLayer';
+      this.highlightLayer.sortableChildren = true;
       this.worldContainer.addChild(this.highlightLayer);
 
       this.tokensLayer.setHighlightLayer(this.highlightLayer);
       this.effectsLayer.setHighlightLayer(this.highlightLayer);
+
+      // 6c. Capa de Cinemáticas de Muerte (por encima de tokens/ambiente, bajo FogLayer)
+      this.deathCinematicsLayer = new DeathCinematicsLayer(this.isMaster);
+      this.deathCinematicsLayer.label = 'DeathCinematicsLayer';
+      this.worldContainer.addChild(this.deathCinematicsLayer);
 
       // 7. Capa de Niebla de Guerra (Fog of War)
       this.fogLayer = new FogLayer(this.isMaster);
@@ -193,8 +267,15 @@ export class PixiRenderer {
       this.fogToolLayer.label = 'FogToolLayer';
       this.worldContainer.addChild(this.fogToolLayer);
 
+      // 15. Overlay de pantalla efímero para flash/viñeta sutil durante impactos de muerte
+      this.deathScreenOverlay = new Graphics();
+      this.deathScreenOverlay.label = 'DeathScreenOverlay';
+      this.deathScreenOverlay.visible = false;
+      this.app.stage.addChild(this.deathScreenOverlay);
+
       // Bucle de animación suave en Ticker (60 fps)
       this.app.ticker.add((ticker) => {
+        performanceMonitor.recordFrame();
         const deltaSec = ticker.deltaMS / 1000;
         const currentGridSize = this.lastGridSize || 70;
         this.tokensLayer?.animate(deltaSec, currentGridSize);
@@ -214,23 +295,150 @@ export class PixiRenderer {
         }
 
         if (this.lastWeather && this.lastCamera) {
-          this.weatherLayer?.update(
-            this.lastWeather,
-            this.lastCamera,
-            this.app.screen.width,
-            this.app.screen.height,
-            deltaSec
-          );
+          const hasActiveWeather =
+            (this.lastWeather.rain?.enabled && this.lastWeather.rain.intensity > 0) ||
+            (this.lastWeather.snow?.enabled && this.lastWeather.snow.intensity > 0) ||
+            (this.lastWeather.wind?.enabled && this.lastWeather.wind.intensity > 0);
+          if (hasActiveWeather) {
+            this.weatherLayer?.update(
+              this.lastWeather,
+              this.lastCamera,
+              this.app.screen.width,
+              this.app.screen.height,
+              deltaSec
+            );
+          }
         }
 
-        if (this.lastAmbient && this.lastLights && this.lastWorldBounds) {
-          this.ambientLayer?.update(
-            this.lastAmbient,
-            this.lastLights,
-            this.lastWorldBounds,
-            deltaSec,
-            this.lastVisibilities || []
-          );
+        this.ambientLayer?.tick(deltaSec);
+        const currentZoom = Math.max(0.05, this.lastCamera?.zoom || 1);
+        this.deathCinematicsLayer?.tick(deltaSec, this.tokensLayer, {
+          worldX: this.baseWorldX,
+          worldY: this.baseWorldY,
+          zoom: currentZoom,
+          screenW: this.app.screen.width,
+          screenH: this.app.screen.height
+        });
+
+        // Efectos épicos efímeros durante cinemáticas de muerte (temblor, ShockwaveFilter, luz y viñeta)
+        if (this.worldContainer && this.deathCinematicsLayer) {
+          // 1. Temblor de cámara (máster y TV, desactivable)
+          const shake = this.deathCinematicsLayer.getCameraShakeOffset();
+          if (shake.x !== 0 || shake.y !== 0) {
+            this.worldContainer.x = this.baseWorldX + shake.x;
+            this.worldContainer.y = this.baseWorldY + shake.y;
+            this.hadDeathCameraShake = true;
+          } else if (this.hadDeathCameraShake) {
+            this.worldContainer.x = this.baseWorldX;
+            this.worldContainer.y = this.baseWorldY;
+            this.hadDeathCameraShake = false;
+          }
+
+          // 2. Onda expansiva que deforma el mapa (ShockwaveFilter) solo mientras dura el impacto y si FPS >= 30
+          const waves = this.deathCinematicsLayer.getActiveShockwaves();
+          if (waves.length > 0) {
+            const w = waves[0];
+            if (!this.shockwaveFilter) {
+              try {
+                this.shockwaveFilter = new ShockwaveFilter({
+                  center: { x: 0, y: 0 },
+                  amplitude: w.amplitude,
+                  wavelength: w.wavelength,
+                  brightness: w.brightness,
+                  speed: w.speed,
+                  radius: w.worldRadius * currentZoom,
+                  time: w.time
+                });
+              } catch {
+                this.shockwaveFilter = null;
+              }
+            }
+            if (this.shockwaveFilter) {
+              const screenX = this.worldContainer.x + w.worldX * currentZoom;
+              const screenY = this.worldContainer.y + w.worldY * currentZoom;
+              const screenRadius = Math.max(60, w.worldRadius * currentZoom);
+
+              // filterArea cubre TODO el viewport visible (en coords locales de worldContainer)
+              // para que el resto del mapa jamás se oculte ni se oscurezca;
+              // el shader de ShockwaveFilter solo deforma dentro de `radius` alrededor de `center`
+              // y devuelve intactos todos los píxeles de fuera.
+              this.shockwaveFilter.center = { x: screenX, y: screenY };
+              this.shockwaveFilter.time = w.time;
+              this.shockwaveFilter.amplitude = w.amplitude * Math.min(1.5, currentZoom);
+              this.shockwaveFilter.wavelength = Math.max(36, w.wavelength * currentZoom);
+              this.shockwaveFilter.brightness = 1.0 + Math.min(0.15, Math.max(0, w.brightness - 1));
+              this.shockwaveFilter.speed = Math.max(120, w.speed * currentZoom);
+              this.shockwaveFilter.radius = screenRadius;
+
+              this.worldContainer.filterArea = computeViewportWorldFilterArea(
+                this.worldContainer.x,
+                this.worldContainer.y,
+                currentZoom,
+                this.app.screen.width,
+                this.app.screen.height
+              );
+              if (!this.worldContainer.filters || this.worldContainer.filters.length === 0) {
+                this.worldContainer.filters = [this.shockwaveFilter];
+              }
+            }
+          } else if (this.worldContainer.filters && this.worldContainer.filters.length > 0) {
+            this.worldContainer.filters = null;
+            this.worldContainer.filterArea = null as any;
+          }
+
+          // 3. Destello breve de luz dinámica (~0.32 s) integrado en AmbientLayer (respeta niebla en la tele)
+          const deathLights = this.deathCinematicsLayer.getActiveDeathLights(currentGridSize);
+          if (deathLights.length > 0 && this.lastAmbient && this.lastWorldBounds && this.ambientLayer) {
+            const visibleDeathLights = !this.isMaster || this.lastIsPlayerPreview
+              ? deathLights.filter((dl) => dl.visibleToPlayers !== false)
+              : deathLights;
+            if (visibleDeathLights.length > 0) {
+              this.ambientLayer.update(
+                this.lastAmbient,
+                [...(this.lastLights || []), ...visibleDeathLights],
+                this.lastWorldBounds,
+                deltaSec,
+                this.lastVisibilities || []
+              );
+              this.hadDeathLightFlash = true;
+            }
+          } else if (this.hadDeathLightFlash && this.lastAmbient && this.lastWorldBounds && this.ambientLayer) {
+            this.ambientLayer.update(
+              this.lastAmbient,
+              this.lastLights || [],
+              this.lastWorldBounds,
+              deltaSec,
+              this.lastVisibilities || []
+            );
+            this.hadDeathLightFlash = false;
+          }
+
+          // 4. Flash y viñeta de pantalla sutil en el impacto
+          if (this.deathScreenOverlay) {
+            const flashState = this.deathCinematicsLayer.getScreenFlashState();
+            if (flashState && (flashState.flashAlpha > 0.005 || flashState.vignetteAlpha > 0.005)) {
+              const sw = this.app.screen.width;
+              const sh = this.app.screen.height;
+              const border = Math.max(24, Math.min(sw, sh) * 0.08);
+              this.deathScreenOverlay.clear();
+              if (flashState.flashAlpha > 0.005) {
+                this.deathScreenOverlay.rect(0, 0, sw, sh);
+                this.deathScreenOverlay.fill({ color: flashState.color, alpha: flashState.flashAlpha });
+              }
+              if (flashState.vignetteAlpha > 0.005) {
+                // Viñeta sutil en los 4 bordes de pantalla
+                this.deathScreenOverlay.rect(0, 0, sw, border);
+                this.deathScreenOverlay.rect(0, sh - border, sw, border);
+                this.deathScreenOverlay.rect(0, border, border, Math.max(0, sh - border * 2));
+                this.deathScreenOverlay.rect(sw - border, border, border, Math.max(0, sh - border * 2));
+                this.deathScreenOverlay.fill({ color: flashState.color, alpha: flashState.vignetteAlpha });
+              }
+              this.deathScreenOverlay.visible = true;
+            } else if (this.deathScreenOverlay.visible) {
+              this.deathScreenOverlay.clear();
+              this.deathScreenOverlay.visible = false;
+            }
+          }
         }
 
         if (this.lastEntities && this.lastGridSize) {
@@ -304,9 +512,55 @@ export class PixiRenderer {
       });
 
       this.isInitialized = true;
+
+      // Si el contenedor cambió de tamaño mientras app.init() terminaba, ajustar al instante
+      const postRect = resizeTo.getBoundingClientRect();
+      const postW = Math.max(1, Math.round(postRect.width || resizeTo.clientWidth || initialW));
+      const postH = Math.max(1, Math.round(postRect.height || resizeTo.clientHeight || initialH));
+      if (this.app.renderer && (this.app.screen.width !== postW || this.app.screen.height !== postH)) {
+        this.app.renderer.resize(postW, postH);
+      }
     })();
 
     await this.initPromise;
+  }
+
+  /**
+   * Redimensiona explícitamente el renderer de PixiJS cuando cambia el contenedor
+   * (por ejemplo, al abrir o cerrar paneles laterales) y re-ancla la cámara al centro.
+   */
+  public resize(width: number, height: number): boolean {
+    if (!this.isInitialized || this.isDestroyed || !this.app || !this.app.renderer) {
+      return false;
+    }
+
+    const w = Math.max(1, Math.round(width));
+    const h = Math.max(1, Math.round(height));
+    performanceMonitor.setViewportSize(w, h);
+
+    if (this.app.screen.width === w && this.app.screen.height === h) {
+      return false;
+    }
+
+    this.app.renderer.resize(w, h);
+
+    if (this.worldContainer && this.lastCamera) {
+      const zoom = Math.max(0.05, this.lastCamera.zoom);
+      this.baseWorldX = w / 2 - this.lastCamera.x * zoom;
+      this.baseWorldY = h / 2 - this.lastCamera.y * zoom;
+      this.worldContainer.x = this.baseWorldX;
+      this.worldContainer.y = this.baseWorldY;
+    }
+
+    return true;
+  }
+
+  /**
+   * Resalta un token en el tablero cuando el máster pasa el ratón por su tarjeta del panel DTP.
+   */
+  public setHoveredEntityId(entityId: string | null): void {
+    if (!this.isInitialized || this.isDestroyed || !this.tokensLayer) return;
+    this.tokensLayer.setHoveredEntityId(this.isMaster ? entityId : null);
   }
 
   public sync(
@@ -331,10 +585,74 @@ export class PixiRenderer {
       : game.playerCamera;
 
     // Actualizar transformaciones de la cámara en el contenedor del mundo
+    const prevCamera = this.lastCamera;
     const zoom = Math.max(0.05, camera.zoom);
     this.worldContainer.scale.set(zoom);
-    this.worldContainer.x = width / 2 - camera.x * zoom;
-    this.worldContainer.y = height / 2 - camera.y * zoom;
+    this.baseWorldX = width / 2 - camera.x * zoom;
+    this.baseWorldY = height / 2 - camera.y * zoom;
+    const shake = this.deathCinematicsLayer?.getCameraShakeOffset();
+    this.worldContainer.x = this.baseWorldX + (shake?.x ?? 0);
+    this.worldContainer.y = this.baseWorldY + (shake?.y ?? 0);
+
+    const isRoomOpen = Boolean(
+      game.onlineRoomOpen ||
+      (typeof window !== 'undefined' && window.location.search.includes('play='))
+    );
+    const tokenNameVis = game.tokenNameVisibility || 'master_only';
+    const tokenStatusPos = game.tokenStatusPosition === 'above' ? 'above' : 'center';
+
+    // Fast-path de cámara: si únicamente cambió la cámara (pan/zoom o marco de TV) sin cambios en
+    // entidades, niebla, luces, herramientas ni selección, evitamos recomputar visión/luces/niebla.
+    const isCameraOnlyChange =
+      this.hasCompletedFirstSync &&
+      game.entities === this.lastSyncEntitiesRef &&
+      game.fog === this.lastSyncFogRef &&
+      game.ambient === this.lastSyncAmbientRef &&
+      game.grid === this.lastSyncGridRef &&
+      game.weather === this.lastSyncWeatherRef &&
+      ruler === this.lastSyncRulerRef &&
+      selectedIds === this.lastSyncSelectedIdsRef &&
+      showDebugOverlay === this.lastShowDebugOverlay &&
+      activeDraftWallPoints === this.lastSyncDraftWallPointsRef &&
+      isPlayerPreview === this.lastIsPlayerPreview &&
+      showPlayerFrame === this.lastSyncShowPlayerFrame &&
+      activeTool === this.lastSyncActiveTool &&
+      fogDragRect === this.lastSyncFogDragRectRef &&
+      tokenNameVis === this.lastSyncTokenNameVis &&
+      tokenStatusPos === this.lastSyncTokenStatusPos &&
+      game.deathAnimations === this.lastSyncDeathAnimationsRef &&
+      isRoomOpen === this.lastSyncOnlineRoomOpen &&
+      width === this.lastSyncScreenW &&
+      height === this.lastSyncScreenH;
+
+    if (isCameraOnlyChange) {
+      const prevZoom = prevCamera ? Math.max(0.05, prevCamera.zoom) : zoom;
+      const zoomChanged = Math.abs(zoom - prevZoom) > 1e-6;
+      const gridSize = this.lastGridSize || game.grid.size || 70;
+      const clipGrid = (!this.isMaster || isPlayerPreview) && game.fog.enabled;
+
+      this.lastCamera = camera;
+      this.gridLayer.update(game.grid, camera, width, height, clipGrid ? this.lastWorldBounds ?? undefined : undefined);
+      this.playerFrameLayout.update(game.playerCamera, game.playerViewport, showPlayerFrame && !isPlayerPreview);
+
+      if (zoomChanged) {
+        this.tokensLayer.syncEntities(
+          game.entities,
+          selectedIds,
+          this.lastVisibilities || [],
+          isPlayerPreview,
+          game.fog.enabled,
+          gridSize,
+          camera.zoom,
+          this.fogLayer.getVisibleRegion()
+        );
+        this.movementPathLayer.update(game.entities, game.grid.size, camera.zoom, isRoomOpen);
+        this.rulerLayer.update(ruler, game.grid.size, camera.zoom);
+        const selectedEntities = game.entities.filter((e) => selectedIds.includes(e.id));
+        this.gizmoLayer.update(isPlayerPreview ? [] : selectedEntities, game.entities, camera.zoom, gridSize);
+      }
+      return;
+    }
 
     // 1. Calcular o recuperar polígonos de visión de tokens de jugador
     const gridSize = game.grid.size || 70;
@@ -406,7 +724,8 @@ export class PixiRenderer {
       lights,
       game.fog.showFarLightsInLoS ?? false
     );
-    this.tokensLayer.setTokenNameVisibility(game.tokenNameVisibility || 'master_only');
+    this.tokensLayer.setTokenNameVisibility(tokenNameVis);
+    this.tokensLayer.setTokenStatusPosition(tokenStatusPos);
     this.tokensLayer.syncEntities(
       game.entities,
       selectedIds,
@@ -427,12 +746,9 @@ export class PixiRenderer {
       game.fog.enabled,
       this.fogLayer.getVisibleRegion()
     );
+    this.deathCinematicsLayer?.sync(game.deathAnimations ?? [], isPlayerPreview);
     this.ambientLayer.update(game.ambient, lights, worldBounds, 0.016, visibilities);
     this.weatherLayer.update(game.weather, camera, width, height, 0.016);
-    const isRoomOpen = Boolean(
-      game.onlineRoomOpen ||
-      (typeof window !== 'undefined' && window.location.search.includes('play='))
-    );
     this.movementPathLayer.update(game.entities, game.grid.size, camera.zoom, isRoomOpen);
     this.lightsLayer.update(game.entities, selectedIds, isPlayerPreview);
     this.wallsLayer.update(game.entities, selectedIds, activeDraftWallPoints);
@@ -446,6 +762,26 @@ export class PixiRenderer {
 
     // Capa de herramientas de niebla (solo Máster)
     this.fogToolLayer.update(activeTool, game.fog.revealed ?? [], fogDragRect, isPlayerPreview);
+
+    // Guardar referencias del último sync completo para habilitar fast-path de cámara
+    this.hasCompletedFirstSync = true;
+    this.lastSyncEntitiesRef = game.entities;
+    this.lastSyncFogRef = game.fog;
+    this.lastSyncAmbientRef = game.ambient;
+    this.lastSyncGridRef = game.grid;
+    this.lastSyncWeatherRef = game.weather;
+    this.lastSyncRulerRef = ruler;
+    this.lastSyncSelectedIdsRef = selectedIds;
+    this.lastSyncDraftWallPointsRef = activeDraftWallPoints;
+    this.lastSyncShowPlayerFrame = showPlayerFrame;
+    this.lastSyncActiveTool = activeTool;
+    this.lastSyncFogDragRectRef = fogDragRect;
+    this.lastSyncTokenNameVis = tokenNameVis;
+    this.lastSyncTokenStatusPos = tokenStatusPos;
+    this.lastSyncDeathAnimationsRef = game.deathAnimations;
+    this.lastSyncOnlineRoomOpen = isRoomOpen;
+    this.lastSyncScreenW = width;
+    this.lastSyncScreenH = height;
   }
 
   public async destroy() {
@@ -461,6 +797,13 @@ export class PixiRenderer {
       try {
         await this.initPromise;
       } catch {}
+    }
+
+    if (this.shockwaveFilter) {
+      try {
+        this.shockwaveFilter.destroy();
+      } catch {}
+      this.shockwaveFilter = null;
     }
 
     if (this.app && this.app.renderer) {

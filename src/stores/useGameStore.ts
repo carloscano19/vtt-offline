@@ -11,9 +11,25 @@ import {
   ExploredMultiPolygon,
   AmbientConfig,
   WeatherConfig,
-  TokenNameVisibility
+  TokenNameVisibility,
+  TokenStatusPosition,
+  DeathCinematicType,
+  DeathAnimationEvent
 } from '../types/game';
-import { Entity, recalculateDoorEndpoints, TokenStatus } from '../types/entity';
+import { Entity, recalculateDoorEndpoints, TokenStatus, TokenDtpStats } from '../types/entity';
+import type { DtpMonster } from '../modules/dtp/dtpTables';
+import {
+  createDefaultTokenDtp,
+  createTokenDtpFromMonster,
+  normalizeTokenDtp
+} from '../modules/dtp/tokenDtpHelpers';
+import {
+  DEATH_CINEMATIC_MAP,
+  createDeathDecalEntity,
+  scheduleMasterDeathFinalizer,
+  cancelAllPendingDeathFinalizers,
+  playDeathCinematicSound
+} from '../modules/combat/deathCinematics';
 import { revealRect, hideRect } from '../modules/vision/fogMemory';
 import { normalizeEntity, normalizeGameState } from '../modules/persistence/normalizer';
 import { fitMapInViewport } from '../modules/camera/cameraUtils';
@@ -120,11 +136,14 @@ function createDefaultGame(): GameState {
     createdAt: now,
     updatedAt: now,
     tokenNameVisibility: 'master_only',
+    tokenStatusPosition: 'center',
     cloudSavedId: null,
     cloudSavedName: null,
     cloudSavedOwner: null,
     remotePlayersFrozen: false,
-    onlineRoomOpen: false
+    onlineRoomOpen: false,
+    spotlight: null,
+    deathAnimations: []
   };
 }
 
@@ -162,14 +181,22 @@ interface GameStoreState {
   // Cuadrícula y mapas
   setGridConfig: (partial: Partial<GridConfig>) => void;
   setTokenNameVisibility: (visibility: TokenNameVisibility) => void;
+  setTokenStatusPosition: (position: TokenStatusPosition) => void;
 
   // Entidades
   addEntity: (entity: Entity) => void;
   updateEntity: (id: string, partial: Partial<Entity>, recordHistory?: boolean) => void;
+  updateEntitiesBatch: (
+    updates: Array<{ id: string; partial: Partial<Entity> }>,
+    recordHistory?: boolean,
+    historyEntitiesOverride?: Entity[]
+  ) => void;
   removeEntities: (ids: string[]) => void;
   toggleEntityLock: (id: string) => void;
   toggleEntityVisibility: (id: string) => void;
   reorderEntity: (id: string, toIndex: number) => void;
+  bringEntityToFront: (id: string) => void;
+  sendEntityToBack: (id: string) => void;
   flipEntitiesHorizontal: (ids: string[]) => void;
   flipEntitiesVertical: (ids: string[]) => void;
 
@@ -187,6 +214,18 @@ interface GameStoreState {
   removeTokenStatus: (tokenId: string, statusId: string) => void;
   updateTokenStatus: (tokenId: string, statusId: string, updates: Partial<TokenStatus>) => void;
   duplicateEntity: (id: string) => string | undefined;
+
+  // Ficha DTP en tokens (solo máster; filtrada en TV y jugadores remotos)
+  setTokenDtp: (entityId: string, dtp: TokenDtpStats | undefined) => void;
+  patchTokenDtp: (entityId: string, partial: Partial<TokenDtpStats>) => void;
+  adjustTokenPv: (entityId: string, delta: number) => void;
+  adjustTokenPp: (entityId: string, delta: number) => void;
+  linkTokenToBestiaryMonster: (
+    entityId: string,
+    monster: DtpMonster,
+    levelRatio?: number,
+    options?: { syncMovementBudget?: boolean; makeEnemy?: boolean }
+  ) => void;
 
   // Jugadores remotos y movimiento limitado
   setRemotePlayersFrozen: (frozen: boolean) => void;
@@ -216,6 +255,35 @@ interface GameStoreState {
   toggleDoor: (doorEntityId: string) => void;
   setDoorLocked: (doorEntityId: string, locked: boolean) => void;
 
+  // Vista ampliada temporal (Spotlight)
+  openTokenSpotlight: (entityId: string) => void;
+  setSpotlightShowOnPlayers: (show: boolean) => void;
+  closeSpotlight: () => void;
+
+  // Cinemáticas de muerte (efímeras; solo el máster finaliza/borra el token)
+  triggerDeathAnimation: (
+    entityId: string,
+    type: DeathCinematicType,
+    options?: { radius?: number; durationMs?: number; cameraShake?: boolean; leaveDecal?: boolean }
+  ) => DeathAnimationEvent | null;
+  finalizeTokenDeath: (
+    eventId: string,
+    entityId: string,
+    options: { type: DeathCinematicType; removeToken: boolean; leaveDecal: boolean; radius?: number }
+  ) => void;
+  killTokenWithCinematic: (
+    entityId: string,
+    type: DeathCinematicType,
+    options?: {
+      removeToken?: boolean;
+      leaveDecal?: boolean;
+      radius?: number;
+      soundEnabled?: boolean;
+      cameraShake?: boolean;
+    }
+  ) => DeathAnimationEvent | null;
+  pruneExpiredDeathAnimations: (now?: number) => void;
+
   // Historial (Deshacer/Rehacer)
   undo: () => void;
   redo: () => void;
@@ -229,7 +297,11 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   future: [],
 
   setGame: (game) => {
+    const prevId = get().game.id;
     const normalized = normalizeGameState(game);
+    if (normalized.id !== prevId) {
+      cancelAllPendingDeathFinalizers();
+    }
     set({
       game: normalized,
       past: [],
@@ -238,6 +310,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   },
 
   resetGame: () => {
+    cancelAllPendingDeathFinalizers();
     set({
       game: createDefaultGame(),
       past: [],
@@ -288,6 +361,16 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       game: {
         ...state.game,
         tokenNameVisibility: visibility,
+        updatedAt: Date.now()
+      }
+    }));
+  },
+
+  setTokenStatusPosition: (position) => {
+    set((state) => ({
+      game: {
+        ...state.game,
+        tokenStatusPosition: position,
         updatedAt: Date.now()
       }
     }));
@@ -412,6 +495,45 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     });
   },
 
+  updateEntitiesBatch: (updates, recordHistory = false, historyEntitiesOverride) => {
+    if (!updates || updates.length === 0) return;
+    set((state) => {
+      const updateMap = new Map<string, Partial<Entity>>();
+      for (const u of updates) {
+        updateMap.set(u.id, u.partial);
+      }
+
+      const past = recordHistory
+        ? [
+            ...state.past,
+            historyEntitiesOverride
+              ? { entities: historyEntitiesOverride, fog: { ...state.game.fog } }
+              : createHistorySnapshot(state.game)
+          ]
+        : state.past;
+
+      let changed = false;
+      const entities = state.game.entities.map((ent) => {
+        const partial = updateMap.get(ent.id);
+        if (!partial) return ent;
+        changed = true;
+        return { ...ent, ...partial };
+      });
+
+      if (!changed) return state;
+
+      return {
+        game: {
+          ...state.game,
+          entities,
+          updatedAt: Date.now()
+        },
+        past,
+        future: recordHistory ? [] : state.future
+      };
+    });
+  },
+
   removeEntities: (ids) => {
     set((state) => {
       if (ids.length === 0) return state;
@@ -422,6 +544,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       const updatedGame = {
         ...state.game,
         entities,
+        spotlight:
+          state.game.spotlight && idSet.has(state.game.spotlight.entityId)
+            ? null
+            : state.game.spotlight,
         updatedAt: Date.now()
       };
 
@@ -487,6 +613,72 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
       return {
         game: { ...state.game, entities: newEntities, updatedAt: Date.now() },
+        past: [...state.past, createHistorySnapshot(state.game)],
+        future: []
+      };
+    });
+  },
+
+  bringEntityToFront: (id) => {
+    set((state) => {
+      const target = state.game.entities.find((e) => e.id === id);
+      if (!target || target.type === 'map' || target.type === 'wall') return state;
+
+      const getEffZ = (e: Entity) =>
+        typeof e.zIndex === 'number' && Number.isFinite(e.zIndex)
+          ? e.zIndex
+          : e.type === 'effect'
+          ? 25
+          : 10;
+
+      const others = state.game.entities.filter(
+        (e) => e.id !== id && (e.type === 'token' || e.type === 'object' || e.type === 'effect')
+      );
+      const maxOtherZ = others.reduce((max, e) => Math.max(max, getEffZ(e)), 0);
+      const currentZ = getEffZ(target);
+      const nextZ = Math.max(currentZ, maxOtherZ) + 1;
+
+      const entities = state.game.entities.map((e) =>
+        e.id === id ? { ...e, zIndex: nextZ } : e
+      );
+      return {
+        game: { ...state.game, entities, updatedAt: Date.now() },
+        past: [...state.past, createHistorySnapshot(state.game)],
+        future: []
+      };
+    });
+  },
+
+  sendEntityToBack: (id) => {
+    set((state) => {
+      const target = state.game.entities.find((e) => e.id === id);
+      if (!target || target.type === 'map' || target.type === 'wall') return state;
+
+      const getEffZ = (e: Entity) =>
+        typeof e.zIndex === 'number' && Number.isFinite(e.zIndex)
+          ? e.zIndex
+          : e.type === 'effect'
+          ? 25
+          : 10;
+
+      const others = state.game.entities.filter(
+        (e) => e.id !== id && (e.type === 'token' || e.type === 'object' || e.type === 'effect')
+      );
+      const minOtherZ = others.length > 0 ? others.reduce((min, e) => Math.min(min, getEffZ(e)), Infinity) : 10;
+
+      const needShift = minOtherZ <= 1;
+      const entities = state.game.entities.map((e) => {
+        if (e.id === id) {
+          return { ...e, zIndex: needShift ? 1 : minOtherZ - 1 };
+        }
+        if (needShift && (e.type === 'token' || e.type === 'object' || e.type === 'effect')) {
+          return { ...e, zIndex: getEffZ(e) + 1 };
+        }
+        return e;
+      });
+
+      return {
+        game: { ...state.game, entities, updatedAt: Date.now() },
         past: [...state.past, createHistorySnapshot(state.game)],
         future: []
       };
@@ -1045,6 +1237,377 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         return e;
       });
 
+      return {
+        game: {
+          ...state.game,
+          entities,
+          updatedAt: Date.now()
+        },
+        past,
+        future: []
+      };
+    });
+  },
+
+  openTokenSpotlight: (entityId) => {
+    set((state) => {
+      const entity = state.game.entities.find((e) => e.id === entityId);
+      if (
+        !entity ||
+        !entity.assetId ||
+        (entity.type !== 'token' && entity.type !== 'object' && entity.type !== 'effect')
+      ) {
+        return state;
+      }
+
+      return {
+        game: {
+          ...state.game,
+          spotlight: {
+            entityId: entity.id,
+            assetId: entity.assetId,
+            name: entity.name || 'Token',
+            showOnPlayers: false,
+            chromaKey: entity.chromaKey ? { ...entity.chromaKey } : undefined,
+            openedAt: Date.now()
+          }
+        }
+      };
+    });
+  },
+
+  setSpotlightShowOnPlayers: (show) => {
+    set((state) => {
+      if (!state.game.spotlight) return state;
+      if (state.game.spotlight.showOnPlayers === show) return state;
+      return {
+        game: {
+          ...state.game,
+          spotlight: {
+            ...state.game.spotlight,
+            showOnPlayers: show,
+            openedAt: show ? Date.now() : state.game.spotlight.openedAt
+          }
+        }
+      };
+    });
+  },
+
+  closeSpotlight: () => {
+    set((state) => {
+      if (!state.game.spotlight) return state;
+      return {
+        game: {
+          ...state.game,
+          spotlight: null
+        }
+      };
+    });
+  },
+
+  triggerDeathAnimation: (entityId, type, options) => {
+    const state = get();
+    const entity = state.game.entities.find((e) => e.id === entityId);
+    if (!entity || (entity.type !== 'token' && entity.type !== 'object')) {
+      return null;
+    }
+
+    const meta = DEATH_CINEMATIC_MAP[type] || DEATH_CINEMATIC_MAP.blood_explosion;
+    const gridSize = state.game.grid.size > 0 ? state.game.grid.size : 70;
+    const radius =
+      typeof options?.radius === 'number' && Number.isFinite(options.radius) && options.radius > 0
+        ? options.radius
+        : gridSize * 0.55;
+    const durationMs =
+      typeof options?.durationMs === 'number' && options.durationMs > 0
+        ? options.durationMs
+        : meta.durationMs;
+
+    const now = Date.now();
+    const event: DeathAnimationEvent = {
+      id: `death_${now}_${Math.random().toString(36).substring(2, 7)}`,
+      entityId: entity.id,
+      x: entity.x,
+      y: entity.y,
+      radius,
+      type,
+      startedAt: now,
+      durationMs,
+      visibleToPlayers: entity.visibleToPlayers !== false,
+      cameraShake: options?.cameraShake !== false,
+      leaveDecal: options?.leaveDecal !== false
+    };
+
+    const existing = (state.game.deathAnimations || []).filter(
+      (ev) => now < ev.startedAt + ev.durationMs + 2000
+    );
+    const updatedGame: GameState = {
+      ...state.game,
+      deathAnimations: [...existing, event]
+    };
+
+    set({ game: updatedGame });
+    syncChannel.sendState(updatedGame, true);
+    return event;
+  },
+
+  finalizeTokenDeath: (eventId, entityId, options) => {
+    let syncedGame: GameState | null = null;
+    set((state) => {
+      const remainingAnims = (state.game.deathAnimations || []).filter((ev) => ev.id !== eventId);
+      const targetEntity = state.game.entities.find((e) => e.id === entityId);
+
+      if (!targetEntity) {
+        if (remainingAnims.length === (state.game.deathAnimations || []).length) {
+          return state;
+        }
+        return {
+          game: {
+            ...state.game,
+            deathAnimations: remainingAnims
+          }
+        };
+      }
+
+      const past = [...state.past, createHistorySnapshot(state.game)];
+      let nextEntities: Entity[];
+
+      if (options.removeToken) {
+        nextEntities = state.game.entities.filter((e) => e.id !== entityId);
+      } else {
+        nextEntities = state.game.entities.map((e) =>
+          e.id === entityId ? { ...e, visibleToPlayers: false } : e
+        );
+      }
+
+      if (options.leaveDecal) {
+        const decal = createDeathDecalEntity(
+          targetEntity,
+          options.type,
+          state.game.grid.size || 70,
+          options.radius
+        );
+        nextEntities = [...nextEntities, decal];
+      }
+
+      const updatedGame: GameState = {
+        ...state.game,
+        entities: nextEntities,
+        deathAnimations: remainingAnims,
+        spotlight:
+          options.removeToken && state.game.spotlight?.entityId === entityId
+            ? null
+            : state.game.spotlight,
+        updatedAt: Date.now()
+      };
+
+      if (options.removeToken) {
+        try {
+          const ui = useUIStore.getState();
+          if (ui.selectedEntityIds.includes(entityId)) {
+            ui.setSelectedEntityIds(ui.selectedEntityIds.filter((id) => id !== entityId));
+          }
+          if (ui.editingTokenStatusesId === entityId) {
+            ui.setEditingTokenStatusesId(null);
+          }
+        } catch {
+          // Ignorar si se ejecuta fuera de entorno React/Zustand
+        }
+      }
+
+      syncedGame = updatedGame;
+      return {
+        game: updatedGame,
+        past,
+        future: []
+      };
+    });
+
+    if (syncedGame) {
+      syncChannel.sendState(syncedGame, true);
+    }
+  },
+
+  killTokenWithCinematic: (entityId, type, options) => {
+    const removeToken = options?.removeToken ?? true;
+    const leaveDecal = options?.leaveDecal ?? true;
+    const soundEnabled = options?.soundEnabled ?? true;
+    const cameraShake = options?.cameraShake ?? true;
+
+    const event = get().triggerDeathAnimation(entityId, type, {
+      radius: options?.radius,
+      cameraShake,
+      leaveDecal
+    });
+    if (!event) return null;
+
+    playDeathCinematicSound(type, !soundEnabled);
+
+    scheduleMasterDeathFinalizer(event.id, event.durationMs, () => {
+      get().finalizeTokenDeath(event.id, entityId, {
+        type,
+        removeToken,
+        leaveDecal,
+        radius: event.radius
+      });
+    });
+
+    return event;
+  },
+
+  pruneExpiredDeathAnimations: (now = Date.now()) => {
+    set((state) => {
+      const current = state.game.deathAnimations || [];
+      if (current.length === 0) return state;
+      const active = current.filter((ev) => now < ev.startedAt + ev.durationMs + 250);
+      if (active.length === current.length) return state;
+      return {
+        game: {
+          ...state.game,
+          deathAnimations: active
+        }
+      };
+    });
+  },
+
+  setTokenDtp: (entityId, dtp) => {
+    set((state) => {
+      const target = state.game.entities.find((e) => e.id === entityId);
+      if (!target || target.type !== 'token') return state;
+      const normalized = dtp ? normalizeTokenDtp(dtp) : undefined;
+      const past = [...state.past, createHistorySnapshot(state.game)];
+      const entities = state.game.entities.map((e) => {
+        if (e.id !== entityId) return e;
+        if (normalized) {
+          return { ...e, dtp: normalized };
+        }
+        const { dtp: _removed, ...rest } = e;
+        return rest;
+      });
+      return {
+        game: {
+          ...state.game,
+          entities,
+          updatedAt: Date.now()
+        },
+        past,
+        future: []
+      };
+    });
+  },
+
+  patchTokenDtp: (entityId, partial) => {
+    set((state) => {
+      const target = state.game.entities.find((e) => e.id === entityId);
+      if (!target || target.type !== 'token') return state;
+      const base = target.dtp || createDefaultTokenDtp(target.side || 'enemigo');
+      const normalized = normalizeTokenDtp({ ...base, ...partial });
+      if (!normalized) return state;
+      const past = [...state.past, createHistorySnapshot(state.game)];
+      const entities = state.game.entities.map((e) =>
+        e.id === entityId ? { ...e, dtp: normalized } : e
+      );
+      return {
+        game: {
+          ...state.game,
+          entities,
+          updatedAt: Date.now()
+        },
+        past,
+        future: []
+      };
+    });
+  },
+
+  adjustTokenPv: (entityId, delta) => {
+    if (!Number.isFinite(delta) || delta === 0) return;
+    set((state) => {
+      const target = state.game.entities.find((e) => e.id === entityId);
+      if (!target || target.type !== 'token') return state;
+      const base = target.dtp || createDefaultTokenDtp(target.side || 'enemigo');
+      const nextCurrent = Math.max(0, Math.min(base.pvMax, Math.round(base.pvCurrent + delta)));
+      if (nextCurrent === base.pvCurrent && target.dtp) return state;
+      const past = [...state.past, createHistorySnapshot(state.game)];
+      const entities = state.game.entities.map((e) =>
+        e.id === entityId
+          ? {
+              ...e,
+              dtp: {
+                ...base,
+                pvCurrent: nextCurrent
+              }
+            }
+          : e
+      );
+      return {
+        game: {
+          ...state.game,
+          entities,
+          updatedAt: Date.now()
+        },
+        past,
+        future: []
+      };
+    });
+  },
+
+  adjustTokenPp: (entityId, delta) => {
+    if (!Number.isFinite(delta) || delta === 0) return;
+    set((state) => {
+      const target = state.game.entities.find((e) => e.id === entityId);
+      if (!target || target.type !== 'token') return state;
+      const base = target.dtp || createDefaultTokenDtp(target.side || 'jugador');
+      const ppMax = typeof base.ppMax === 'number' ? base.ppMax : Math.max(0, base.ppCurrent ?? 0);
+      const curr = typeof base.ppCurrent === 'number' ? base.ppCurrent : ppMax;
+      const nextCurrent =
+        ppMax > 0
+          ? Math.max(0, Math.min(ppMax, Math.round(curr + delta)))
+          : Math.max(0, Math.round(curr + delta));
+      if (nextCurrent === base.ppCurrent && target.dtp) return state;
+      const past = [...state.past, createHistorySnapshot(state.game)];
+      const entities = state.game.entities.map((e) =>
+        e.id === entityId
+          ? {
+              ...e,
+              dtp: {
+                ...base,
+                ppMax,
+                ppCurrent: nextCurrent
+              }
+            }
+          : e
+      );
+      return {
+        game: {
+          ...state.game,
+          entities,
+          updatedAt: Date.now()
+        },
+        past,
+        future: []
+      };
+    });
+  },
+
+  linkTokenToBestiaryMonster: (entityId, monster, levelRatio = 0.4, options) => {
+    set((state) => {
+      const target = state.game.entities.find((e) => e.id === entityId);
+      if (!target || target.type !== 'token') return state;
+      const { dtp, movementSquares } = createTokenDtpFromMonster(monster, levelRatio, target.dtp);
+      const syncMovementBudget = options?.syncMovementBudget !== false;
+      const past = [...state.past, createHistorySnapshot(state.game)];
+      const entities = state.game.entities.map((e) => {
+        if (e.id !== entityId) return e;
+        const nextEntity: Entity = {
+          ...e,
+          dtp,
+          ...(options?.makeEnemy ? { side: 'enemigo' as const, showRing: true } : {})
+        };
+        if (syncMovementBudget && movementSquares !== null && movementSquares >= 0) {
+          nextEntity.movementBudget = movementSquares;
+        }
+        return nextEntity;
+      });
       return {
         game: {
           ...state.game,

@@ -22,9 +22,11 @@
     "gifuct-js": "^2.1.2",
     "jszip": "^3.10.1",
     "lucide-react": "^0.475.0",
+    "pixi-filters": "6.1.5",
     "pixi.js": "^8.7.3",
     "polyclip-ts": "^0.16.8",
     "polygon-clipping": "^0.15.7",
+    "qrcode": "1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "zustand": "^5.0.3"
@@ -32,6 +34,7 @@
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.9",
     "@types/node": "^22.13.4",
+    "@types/qrcode": "1.5.5",
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "@vitejs/plugin-react": "^4.3.4",

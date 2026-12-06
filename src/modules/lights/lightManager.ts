@@ -29,6 +29,16 @@ interface CachedLightPoly {
   totalPolygon: Point2D[];
 }
 
+function makeNoShadowCirclePolygon(center: Point2D, radius: number, segments = 32): Point2D[] {
+  if (radius <= 0) return [];
+  const pts: Point2D[] = [];
+  for (let i = 0; i < segments; i++) {
+    const a = (i / segments) * Math.PI * 2;
+    pts.push({ x: center.x + Math.cos(a) * radius, y: center.y + Math.sin(a) * radius });
+  }
+  return pts;
+}
+
 export class LightManager {
   private lastCacheKey: string = '';
   private cachedLights: LightVisibility[] = [];
@@ -85,7 +95,8 @@ export class LightManager {
         const dirOffset = c.directionOffset ?? 0;
         const rot = Math.round((l.rotation || 0) * 100) / 100;
         const vis = l.visibleToPlayers !== false ? 1 : 0;
-        return `${l.id}:${Math.round(l.x)}:${Math.round(l.y)}:${l.scaleX}:${l.scaleY}:${c.brightRadiusInSquares}:${c.dimRadiusInSquares}:${c.color}:${c.intensity}:${c.edgeHardness}:${shape}:${coneAngle}:${dirOffset}:${rot}:${vis}`;
+        const shadows = c.castShadows !== false ? 1 : 0;
+        return `${l.id}:${Math.round(l.x)}:${Math.round(l.y)}:${l.scaleX}:${l.scaleY}:${c.brightRadiusInSquares}:${c.dimRadiusInSquares}:${c.color}:${c.intensity}:${c.edgeHardness}:${shape}:${coneAngle}:${dirOffset}:${rot}:${vis}:${shadows}`;
       })
       .join('|');
 
@@ -136,8 +147,9 @@ export class LightManager {
       const coneAngle = cfg.coneAngle ?? 60;
       const directionOffset = cfg.directionOffset ?? 0;
       const rotation = lightEnt.rotation ?? 0;
+      const castShadows = cfg.castShadows !== false;
 
-      const lightKey = `${Math.round(center.x)}:${Math.round(center.y)}:${brightRangePx}:${totalRangePx}:${shape}:${coneAngle}:${directionOffset}:${Math.round(rotation * 100) / 100}__${wallPart}`;
+      const lightKey = `${Math.round(center.x)}:${Math.round(center.y)}:${brightRangePx}:${totalRangePx}:${shape}:${coneAngle}:${directionOffset}:${Math.round(rotation * 100) / 100}:${castShadows ? 1 : 0}__${castShadows ? wallPart : 'noshadow'}`;
       const cached = this.perLightCache.get(lightEnt.id);
 
       let brightPolygon: Point2D[];
@@ -147,17 +159,22 @@ export class LightManager {
         brightPolygon = cached.brightPolygon;
         totalPolygon = cached.totalPolygon;
       } else {
-        const segments = getSegments();
-        if (brightRangePx > 0) {
-          brightPolygon = computeVisibilityPolygon(center, brightRangePx, segments);
-        } else {
-          brightPolygon = [];
-        }
+        if (castShadows) {
+          const segments = getSegments();
+          if (brightRangePx > 0) {
+            brightPolygon = computeVisibilityPolygon(center, brightRangePx, segments);
+          } else {
+            brightPolygon = [];
+          }
 
-        if (totalRangePx > 0) {
-          totalPolygon = computeVisibilityPolygon(center, totalRangePx, segments);
+          if (totalRangePx > 0) {
+            totalPolygon = computeVisibilityPolygon(center, totalRangePx, segments);
+          } else {
+            totalPolygon = brightPolygon;
+          }
         } else {
-          totalPolygon = brightPolygon;
+          brightPolygon = brightRangePx > 0 ? makeNoShadowCirclePolygon(center, brightRangePx) : [];
+          totalPolygon = totalRangePx > 0 ? makeNoShadowCirclePolygon(center, totalRangePx) : brightPolygon;
         }
 
         if (shape === 'cone') {

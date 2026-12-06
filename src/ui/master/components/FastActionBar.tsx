@@ -1,9 +1,10 @@
-import React from 'react';
-import { Eye, EyeOff, Lock, Unlock, Copy, Trash2, Sparkles, FlipHorizontal, FlipVertical, RotateCcw, Play, Pause, Volume2, VolumeX } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Eye, EyeOff, Lock, Unlock, Copy, Trash2, Sparkles, FlipHorizontal, FlipVertical, RotateCcw, Play, Pause, Volume2, VolumeX, ArrowUpToLine, ArrowDownToLine, ZoomIn, Skull, Swords } from 'lucide-react';
 import { useGameStore } from '../../../stores/useGameStore';
 import { useUIStore } from '../../../stores/useUIStore';
 import { worldToScreen, localToWorld } from '../../../pixi/utils/coordinates';
 import { crossTrapManager } from '../../../modules/traps/crossTrapManager';
+import { DeathCinematicPopover } from './DeathCinematicPopover';
 
 import type { PixiRenderer } from '../../../pixi/PixiRenderer';
 
@@ -31,8 +32,17 @@ export const FastActionBar: React.FC<FastActionBarProps> = ({
   const removeEntities = useGameStore((s) => s.removeEntities);
   const resetTokenMovement = useGameStore((s) => s.resetTokenMovement);
   const adjustTokenMovement = useGameStore((s) => s.adjustTokenMovement);
+  const bringEntityToFront = useGameStore((s) => s.bringEntityToFront);
+  const sendEntityToBack = useGameStore((s) => s.sendEntityToBack);
+  const openTokenSpotlight = useGameStore((s) => s.openTokenSpotlight);
   const setEditingTokenStatusesId = useUIStore((s) => s.setEditingTokenStatusesId);
+  const startDtpAttackTargeting = useUIStore((s) => s.startDtpAttackTargeting);
   const addToast = useUIStore((s) => s.addToast);
+  const [showDeathMenu, setShowDeathMenu] = useState(false);
+
+  useEffect(() => {
+    setShowDeathMenu(false);
+  }, [selectedEntityId, isDragging]);
 
   if (!entity || entity.type === 'wall') return null;
 
@@ -269,6 +279,50 @@ export const FastActionBar: React.FC<FastActionBarProps> = ({
         <FlipVertical className="w-4 h-4" />
       </button>
 
+      {/* Botón Ver en grande (Spotlight) para tokens, objetos y efectos con imagen */}
+      {(entity.type === 'token' || entity.type === 'object' || entity.type === 'effect') && Boolean(entity.assetId) && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            openTokenSpotlight(entity.id);
+          }}
+          className="p-1.5 rounded-md text-slate-300 hover:text-sky-300 hover:bg-slate-800 transition-colors"
+          title="Ver en grande (doble clic)"
+        >
+          <ZoomIn className="w-4 h-4" />
+        </button>
+      )}
+
+      {/* Botones de orden de capa (Traer arriba / Enviar abajo) para tokens, objetos y efectos/trampas */}
+      {(entity.type === 'token' || entity.type === 'object' || entity.type === 'effect') && (
+        <>
+          <div className="w-[1px] h-4 bg-slate-700/80 mx-0.5" />
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              bringEntityToFront(entity.id);
+            }}
+            className="p-1.5 rounded-md text-slate-300 hover:text-sky-300 hover:bg-slate-800 transition-colors"
+            title="Traer arriba (poner encima de otros tokens/trampas)"
+          >
+            <ArrowUpToLine className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              sendEntityToBack(entity.id);
+            }}
+            className="p-1.5 rounded-md text-slate-300 hover:text-sky-300 hover:bg-slate-800 transition-colors"
+            title="Enviar abajo (poner debajo de otros tokens/trampas)"
+          >
+            <ArrowDownToLine className="w-4 h-4" />
+          </button>
+        </>
+      )}
+
       {/* Botón Borrar */}
       <button
         type="button"
@@ -363,10 +417,24 @@ export const FastActionBar: React.FC<FastActionBarProps> = ({
         </>
       )}
 
-      {/* Botón Estados (Solo tokens) */}
+      {/* Botón Estados, Atacar y Matar (Solo tokens) */}
       {isToken && (
         <>
           <div className="w-[1px] h-4 bg-slate-700/80 mx-0.5" />
+          {/* Botón Atacar (abre selección de objetivo -> Calculadora D100) */}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              startDtpAttackTargeting(entity.id);
+              addToast(`Ataque de ${entity.name}: haz clic en el objetivo (Esc para cancelar)`, 'info', 3000);
+            }}
+            className="p-1.5 rounded-md text-emerald-300 hover:text-white hover:bg-emerald-700/70 transition-colors"
+            title="Atacar con este token (clic en el objetivo para abrir Calculadora D100)"
+          >
+            <Swords className="w-4 h-4" />
+          </button>
+
           <button
             type="button"
             onClick={handleOpenStatuses}
@@ -384,6 +452,34 @@ export const FastActionBar: React.FC<FastActionBarProps> = ({
               </span>
             )}
           </button>
+
+          {/* Botón Matar (Cinemática de muerte a elegir) */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setShowDeathMenu((prev) => !prev);
+              }}
+              className={`p-1.5 rounded-md transition-colors ${
+                showDeathMenu
+                  ? 'text-rose-200 bg-rose-700/80 border border-rose-400/60'
+                  : 'text-rose-300 hover:text-rose-200 hover:bg-rose-950/60'
+              }`}
+              title="Matar token con cinemática (sangre, huesos, polvo, fuego, espectral)"
+            >
+              <Skull className="w-4 h-4" />
+            </button>
+            {showDeathMenu && (
+              <DeathCinematicPopover
+                entityId={entity.id}
+                entityName={entity.name}
+                radius={Math.max(28, (Math.max(width * Math.abs(sx), height * Math.abs(sy)) || 70) * 0.55)}
+                onClose={() => setShowDeathMenu(false)}
+                placement={topClamped > canvasHeight * 0.55 ? 'above' : 'below'}
+              />
+            )}
+          </div>
 
           {/* Control rápido de movimiento del token: SOLO si tiene controlledBy */}
           {Boolean(entity.controlledBy && entity.controlledBy.trim()) && (

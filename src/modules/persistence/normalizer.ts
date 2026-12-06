@@ -1,8 +1,60 @@
 import { Entity, getDefaultSnapToGrid } from '../../types/entity';
-import { GameState } from '../../types/game';
+import { GameState, TokenSpotlightState, DeathAnimationEvent, DeathCinematicType } from '../../types/game';
+import { normalizeTokenDtp } from '../dtp/tokenDtpHelpers';
 import { safeClip } from '../vision/safeClip';
 import { parseColor, colorToHex } from '../../utils/color';
 import { fitMapInViewport, isPlayerCameraOutOfBounds } from '../camera/cameraUtils';
+
+const VALID_DEATH_TYPES = new Set<DeathCinematicType>([
+  'blood_explosion',
+  'bone_explosion',
+  'turn_to_dust',
+  'incinerate',
+  'spectral_fade'
+]);
+
+/**
+ * Elimina los campos temporales/efímeros del estado antes de guardarlo en Dexie,
+ * Supabase (saved_games / games) o archivos .vttsave / .vtt.
+ */
+export function stripEphemeralGameState(state: GameState): GameState {
+  const { spotlight: _spotlight, deathAnimations: _deathAnimations, ...persisted } = state;
+  return persisted;
+}
+
+function normalizeDeathAnimations(raw: DeathAnimationEvent[] | undefined): DeathAnimationEvent[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (ev): ev is DeathAnimationEvent =>
+      Boolean(ev) &&
+      typeof ev.id === 'string' &&
+      typeof ev.entityId === 'string' &&
+      typeof ev.x === 'number' &&
+      Number.isFinite(ev.x) &&
+      typeof ev.y === 'number' &&
+      Number.isFinite(ev.y) &&
+      typeof ev.radius === 'number' &&
+      Number.isFinite(ev.radius) &&
+      VALID_DEATH_TYPES.has(ev.type) &&
+      typeof ev.startedAt === 'number' &&
+      typeof ev.durationMs === 'number' &&
+      ev.durationMs > 0
+  );
+}
+
+function normalizeSpotlight(raw: TokenSpotlightState | null | undefined): TokenSpotlightState | null {
+  if (!raw || typeof raw !== 'object' || !raw.entityId || !raw.assetId) {
+    return null;
+  }
+  return {
+    entityId: String(raw.entityId),
+    assetId: String(raw.assetId),
+    name: typeof raw.name === 'string' ? raw.name : '',
+    showOnPlayers: Boolean(raw.showOnPlayers),
+    chromaKey: raw.chromaKey ? { ...raw.chromaKey } : undefined,
+    openedAt: typeof raw.openedAt === 'number' && Number.isFinite(raw.openedAt) ? raw.openedAt : Date.now()
+  };
+}
 
 /**
  * Normaliza una entidad individual.
@@ -69,6 +121,16 @@ export function normalizeEntity(entity: Entity): Entity {
       ...entity,
       statuses
     };
+
+    if (entity.dtp !== undefined) {
+      const normalizedDtp = normalizeTokenDtp(entity.dtp);
+      if (normalizedDtp) {
+        entity = { ...entity, dtp: normalizedDtp };
+      } else {
+        const { dtp: _removed, ...withoutDtp } = entity;
+        entity = withoutDtp;
+      }
+    }
 
     if (!entity.light) {
       entity = {
@@ -218,6 +280,7 @@ export function normalizeEntity(entity: Entity): Entity {
         dimRadiusInSquares: entity.light.dimRadiusInSquares ?? 2,
         edgeHardness: entity.light.edgeHardness ?? 0.5,
         flicker: entity.light.flicker ?? false,
+        castShadows: entity.light.castShadows !== false,
         shape: entity.light.shape === 'cone' ? ('cone' as const) : ('circle' as const),
         coneAngle: typeof entity.light.coneAngle === 'number' ? Math.max(10, Math.min(180, entity.light.coneAngle)) : 60,
         directionOffset: typeof entity.light.directionOffset === 'number' ? ((entity.light.directionOffset % 360) + 360) % 360 : 0
@@ -471,10 +534,13 @@ export function normalizeGameState(game: GameState): GameState {
       tokenNameVisibility: (game.tokenNameVisibility === 'all' || game.tokenNameVisibility === 'none')
         ? game.tokenNameVisibility
         : 'master_only',
+      tokenStatusPosition: game.tokenStatusPosition === 'above' ? 'above' : 'center',
       cloudSavedId: game.cloudSavedId ?? null,
       cloudSavedName: game.cloudSavedName ?? null,
       cloudSavedOwner: game.cloudSavedOwner ?? null,
       remotePlayersFrozen: Boolean(game.remotePlayersFrozen ?? false),
-      onlineRoomOpen: Boolean(game.onlineRoomOpen ?? false)
+      onlineRoomOpen: Boolean(game.onlineRoomOpen ?? false),
+      spotlight: normalizeSpotlight(game.spotlight),
+      deathAnimations: normalizeDeathAnimations(game.deathAnimations)
     };
 }

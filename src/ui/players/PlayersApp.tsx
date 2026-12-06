@@ -5,7 +5,12 @@ import { PixiCanvas } from '../../pixi/PixiCanvas';
 import { CanvasErrorBoundary } from '../common/CanvasErrorBoundary';
 import { syncChannel } from '../../modules/sync/syncChannel';
 import { invalidateCachedTexture } from '../../pixi/utils/textureCache';
+import {
+  PERF_REFRESH_INTERVAL_MS,
+  performanceMonitor
+} from '../../modules/performance/performanceMonitor';
 import { DiceRollOverlay } from '../dice/DiceRollOverlay';
+import { TokenSpotlightModal } from '../common/TokenSpotlightModal';
 import { Maximize2, Minimize2, Tv } from 'lucide-react';
 
 export const PlayersApp: React.FC = () => {
@@ -31,6 +36,15 @@ export const PlayersApp: React.FC = () => {
   useEffect(() => {
     const t = setTimeout(() => setShowHint(false), 6000);
     return () => clearTimeout(t);
+  }, []);
+
+  // Reportar FPS de la TV al máster cada 2 segundos por el canal de sync (nada por frame)
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const snap = performanceMonitor.sampleLocalFps();
+      syncChannel.sendTvPerfReport(snap.currentFps, snap.avgFps);
+    }, PERF_REFRESH_INTERVAL_MS);
+    return () => clearInterval(timer);
   }, []);
 
   // Escuchar cambios de fullscreen y reportar tamaño de ventana
@@ -111,11 +125,22 @@ export const PlayersApp: React.FC = () => {
       }
     });
 
-    // 1b. Recibir sincronización ligera de movimiento durante arrastre
+    // 1b. Recibir sincronización ligera de movimiento durante arrastre (individual y en grupo)
     const cleanupEntityPos = syncChannel.onEntityPos(({ id, x, y }) => {
       const exists = useGameStore.getState().game.entities.some((ent) => ent.id === id);
       if (!exists) return;
       useGameStore.getState().updateEntity(id, { x, y }, false);
+    });
+
+    const cleanupEntitiesPos = syncChannel.onEntitiesPos((positions) => {
+      if (!positions || positions.length === 0) return;
+      const entityIds = new Set(useGameStore.getState().game.entities.map((ent) => ent.id));
+      const updates = positions
+        .filter((p) => entityIds.has(p.id))
+        .map((p) => ({ id: p.id, partial: { x: p.x, y: p.y } }));
+      if (updates.length > 0) {
+        useGameStore.getState().updateEntitiesBatch(updates, false);
+      }
     });
 
     // 2. Recibir sincronización de regla desde el máster
@@ -162,6 +187,7 @@ export const PlayersApp: React.FC = () => {
     return () => {
       cleanupState();
       cleanupEntityPos();
+      cleanupEntitiesPos();
       cleanupRuler();
       cleanupCamera();
       cleanupAsset();
@@ -212,6 +238,9 @@ export const PlayersApp: React.FC = () => {
 
       {/* Overlay de tiradas de dados en la esquina */}
       <DiceRollOverlay />
+
+      {/* Vista ampliada de token proyectada por el máster */}
+      <TokenSpotlightModal isMaster={false} allowLocalDismiss={false} />
 
       {/* Banner flotante de fin de turno del jugador remoto */}
       {turnNotice && (

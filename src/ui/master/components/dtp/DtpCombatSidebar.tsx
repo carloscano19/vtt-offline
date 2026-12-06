@@ -1,0 +1,1281 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  BookOpen,
+  Calculator,
+  ChevronDown,
+  ChevronRight,
+  Database,
+  Edit3,
+  HelpCircle,
+  Mail,
+  Maximize2,
+  PanelLeftClose,
+  PanelLeftOpen,
+  QrCode,
+  RefreshCw,
+  Skull,
+  Swords,
+  Users
+} from 'lucide-react';
+import { useGameStore } from '../../../../stores/useGameStore';
+import { useUIStore } from '../../../../stores/useUIStore';
+import { getAsset } from '../../../../db/dexie';
+import { ARMOR_NAMES } from '../../../../modules/dtp/dtpTables';
+import { BestiaryLoadResult, loadBestiary } from '../../../../modules/dtp/bestiaryService';
+import { resolveTokenDisplayName } from '../../../../utils/tokenName';
+import {
+  normalizePlayerKey,
+  privateMessagingManager
+} from '../../../../modules/online/privateMessagingManager';
+import { DtpTokenSheetEditor } from './DtpTokenSheetEditor';
+import { DtpCalculatorPanel } from './DtpCalculatorPanel';
+import { DeathCinematicPopover } from '../DeathCinematicPopover';
+import type { Entity } from '../../../../types/entity';
+
+export function isPureToken(entity: Entity): boolean {
+  return entity.type === 'token';
+}
+
+export function partitionDtpTokens(entities: readonly Entity[]): {
+  pjs: Entity[];
+  enemies: Entity[];
+  others: Entity[];
+} {
+  const pjs: Entity[] = [];
+  const enemies: Entity[] = [];
+  const others: Entity[] = [];
+  for (const e of entities) {
+    if (!isPureToken(e)) continue;
+    if (e.side === 'jugador') {
+      pjs.push(e);
+    } else if (e.side === 'enemigo') {
+      enemies.push(e);
+    } else {
+      others.push(e);
+    }
+  }
+  return { pjs, enemies, others };
+}
+
+const TokenMiniAvatar: React.FC<{ entity: Entity; displayName: string }> = ({ entity, displayName }) => {
+  const [url, setUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!entity.assetId) {
+      setUrl(null);
+      return;
+    }
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    getAsset(entity.assetId)
+      .then((asset) => {
+        if (cancelled || !asset?.blob) return;
+        if (asset.type === 'video' || asset.mimeType.startsWith('video/')) return;
+        objectUrl = URL.createObjectURL(asset.blob);
+        setUrl(objectUrl);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      if (objectUrl) {
+        try {
+          URL.revokeObjectURL(objectUrl);
+        } catch {}
+      }
+    };
+  }, [entity.assetId]);
+
+  const borderClass =
+    entity.side === 'jugador'
+      ? 'border-emerald-500/70'
+      : entity.side === 'enemigo'
+      ? 'border-rose-500/70'
+      : 'border-slate-500/70';
+
+  if (url) {
+    return (
+      <img
+        src={url}
+        alt={displayName}
+        className={`w-9 h-9 rounded-full object-cover border-2 ${borderClass} shrink-0 bg-slate-950`}
+        draggable={false}
+      />
+    );
+  }
+
+  return (
+    <div
+      className={`w-9 h-9 rounded-full border-2 ${borderClass} bg-slate-800 flex items-center justify-center text-sm font-bold text-slate-200 shrink-0`}
+    >
+      {(displayName || '?').slice(0, 1).toUpperCase()}
+    </div>
+  );
+};
+
+export const DtpCombatSidebar: React.FC = () => {
+  const entities = useGameStore((s) => s.game.entities);
+  const gridSize = useGameStore((s) => s.game.grid.size || 70);
+  const adjustTokenPv = useGameStore((s) => s.adjustTokenPv);
+  const adjustTokenPp = useGameStore((s) => s.adjustTokenPp);
+  const patchTokenDtp = useGameStore((s) => s.patchTokenDtp);
+  const updateEntity = useGameStore((s) => s.updateEntity);
+  const setMasterCamera = useGameStore((s) => s.setMasterCamera);
+
+  const dtpPanelOpen = useUIStore((s) => s.dtpPanelOpen);
+  const setDtpPanelOpen = useUIStore((s) => s.setDtpPanelOpen);
+  const dtpPanelWidth = useUIStore((s) => s.dtpPanelWidth);
+  const setDtpPanelWidth = useUIStore((s) => s.setDtpPanelWidth);
+  const dtpCalculatorOpen = useUIStore((s) => s.dtpCalculatorOpen);
+  const setDtpCalculatorOpen = useUIStore((s) => s.setDtpCalculatorOpen);
+  const setDtpCalculatorModalOpen = useUIStore((s) => s.setDtpCalculatorModalOpen);
+  const openDtpBestiaryLinker = useUIStore((s) => s.openDtpBestiaryLinker);
+  const dtpAttackerId = useUIStore((s) => s.dtpAttackerId);
+  const dtpTargetingAttackerId = useUIStore((s) => s.dtpTargetingAttackerId);
+  const startDtpAttackTargeting = useUIStore((s) => s.startDtpAttackTargeting);
+  const selectDtpCombatPair = useUIStore((s) => s.selectDtpCombatPair);
+  const cancelDtpAttackTargeting = useUIStore((s) => s.cancelDtpAttackTargeting);
+  const selectEntity = useUIStore((s) => s.selectEntity);
+  const selectedEntityIds = useUIStore((s) => s.selectedEntityIds);
+  const setHoveredDtpEntityId = useUIStore((s) => s.setHoveredDtpEntityId);
+  const openPrivateMessagesModal = useUIStore((s) => s.openPrivateMessagesModal);
+  const openPlayerLinkModal = useUIStore((s) => s.openPlayerLinkModal);
+
+  const [pmConnectedKeys, setPmConnectedKeys] = useState<string[]>(
+    () => privateMessagingManager.getMasterSnapshot().connectedPlayerKeys
+  );
+  const [pmUnreadByPlayer, setPmUnreadByPlayer] = useState<Record<string, number>>(
+    () => privateMessagingManager.getMasterSnapshot().unreadByPlayer
+  );
+
+  useEffect(() => {
+    return privateMessagingManager.onMasterUpdate((snap) => {
+      setPmConnectedKeys(snap.connectedPlayerKeys);
+      setPmUnreadByPlayer(snap.unreadByPlayer);
+    });
+  }, []);
+
+  const [pjsOpen, setPjsOpen] = useState(true);
+  const [enemiesOpen, setEnemiesOpen] = useState(true);
+  const [othersOpen, setOthersOpen] = useState(false);
+  const [editingSheetId, setEditingSheetId] = useState<string | null>(null);
+  const [openActionsId, setOpenActionsId] = useState<string | null>(null);
+  const [killPopoverId, setKillPopoverId] = useState<string | null>(null);
+  const [isResizing, setIsResizing] = useState(false);
+  const [assetNamesById, setAssetNamesById] = useState<Record<string, string>>({});
+  const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  // Cancelar modo selección de objetivo al pulsar Esc desde cualquier sitio
+  useEffect(() => {
+    if (!dtpTargetingAttackerId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        cancelDtpAttackTargeting();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [dtpTargetingAttackerId, cancelDtpAttackTargeting]);
+
+  // Limpiar hover al desmontar o plegar el panel
+  useEffect(() => {
+    if (!dtpPanelOpen) {
+      setHoveredDtpEntityId(null);
+    }
+    return () => setHoveredDtpEntityId(null);
+  }, [dtpPanelOpen, setHoveredDtpEntityId]);
+
+  // Resolver nombres de asset para tokens cuyo nombre esté vacío
+  useEffect(() => {
+    const missingAssetIds = Array.from(
+      new Set(
+        entities
+          .filter((e) => isPureToken(e) && (!e.name || e.name.trim() === '') && e.assetId)
+          .map((e) => e.assetId as string)
+          .filter((id) => assetNamesById[id] === undefined)
+      )
+    );
+    if (missingAssetIds.length === 0) return;
+
+    let cancelled = false;
+    Promise.all(
+      missingAssetIds.map(async (id) => {
+        try {
+          const asset = await getAsset(id);
+          return [id, asset?.name || ''] as const;
+        } catch {
+          return [id, ''] as const;
+        }
+      })
+    ).then((pairs) => {
+      if (cancelled) return;
+      setAssetNamesById((prev) => {
+        const next = { ...prev };
+        for (const [id, name] of pairs) {
+          next[id] = name;
+        }
+        return next;
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [entities, assetNamesById]);
+
+  // Al seleccionar un token en el mapa, acercar suavemente su tarjeta si está visible en el panel
+  useEffect(() => {
+    if (!dtpPanelOpen || selectedEntityIds.length !== 1) return;
+    const node = cardRefs.current[selectedEntityIds[0]];
+    if (node && typeof node.scrollIntoView === 'function') {
+      node.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [dtpPanelOpen, selectedEntityIds]);
+
+  const getDisplayName = useCallback(
+    (ent: Entity) =>
+      resolveTokenDisplayName(ent.name, ent.assetId ? assetNamesById[ent.assetId] : undefined),
+    [assetNamesById]
+  );
+
+  const handleCardSelectAndCenter = useCallback(
+    (ent: Entity, e?: React.MouseEvent) => {
+      if (e) {
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('button, input, select, textarea, form, a')) {
+          return;
+        }
+      }
+      selectEntity(ent.id);
+      setMasterCamera({ x: ent.x, y: ent.y });
+    },
+    [selectEntity, setMasterCamera]
+  );
+
+  // Estado del bestiario visible siempre en la parte superior del panel
+  const [bestiaryState, setBestiaryState] = useState<BestiaryLoadResult | null>(null);
+  const [bestiaryLoading, setBestiaryLoading] = useState(false);
+
+  const refreshBestiaryStatus = useCallback(async (forceRefresh = false) => {
+    setBestiaryLoading(true);
+    try {
+      const res = await loadBestiary({ forceRefresh });
+      setBestiaryState(res);
+    } finally {
+      setBestiaryLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (dtpPanelOpen && !bestiaryState && !bestiaryLoading) {
+      refreshBestiaryStatus(false);
+    }
+  }, [dtpPanelOpen, bestiaryState, bestiaryLoading, refreshBestiaryStatus]);
+
+  // Arrastre del borde derecho para redimensionar el panel y guardar ancho en localStorage
+  const resizeOriginRef = useRef<{ startX: number; startWidth: number } | null>(null);
+
+  const handleResizePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    resizeOriginRef.current = { startX: e.clientX, startWidth: dtpPanelWidth };
+    setIsResizing(true);
+
+    const onMove = (ev: PointerEvent) => {
+      if (!resizeOriginRef.current) return;
+      const nextWidth = resizeOriginRef.current.startWidth + (ev.clientX - resizeOriginRef.current.startX);
+      setDtpPanelWidth(nextWidth);
+    };
+
+    const onUp = () => {
+      resizeOriginRef.current = null;
+      setIsResizing(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const { pjs, enemies, others } = useMemo(() => partitionDtpTokens(entities), [entities]);
+
+  const handleMakeEnemy = (tok: Entity) => {
+    updateEntity(
+      tok.id,
+      {
+        side: 'enemigo',
+        showRing: true
+      },
+      true
+    );
+  };
+
+  const handleMakePj = (tok: Entity) => {
+    updateEntity(
+      tok.id,
+      {
+        side: 'jugador',
+        showRing: true,
+        vision: {
+          active: true,
+          brightRangeInSquares: tok.vision?.brightRangeInSquares ?? 4,
+          dimRangeInSquares: tok.vision?.dimRangeInSquares ?? 2,
+          hardness: tok.vision?.hardness ?? 0.5,
+          shape: tok.vision?.shape ?? 'circle',
+          coneAngle: tok.vision?.coneAngle ?? 60,
+          directionOffset: tok.vision?.directionOffset ?? 0,
+          illuminates: tok.vision?.illuminates ?? true
+        }
+      },
+      true
+    );
+  };
+
+  // Modo plegado: pestaña vertical discreta a la izquierda
+  if (!dtpPanelOpen) {
+    return (
+      <aside
+        aria-label="Panel DTP plegado"
+        className="w-11 shrink-0 bg-slate-900/95 border-r border-slate-800 flex flex-col items-center py-2.5 gap-3 z-20 select-none"
+      >
+        <button
+          type="button"
+          onClick={() => setDtpPanelOpen(true)}
+          className="p-2 rounded-lg bg-slate-800/80 hover:bg-sky-600 text-sky-400 hover:text-white border border-slate-700 transition-colors cursor-pointer"
+          title="Abrir panel de Combate DTP (PJs, Enemigos y Calculadora D100)"
+        >
+          <PanelLeftOpen className="w-5 h-5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setDtpPanelOpen(true)}
+          className="flex flex-col items-center gap-1 text-xs text-emerald-400 hover:text-emerald-300 cursor-pointer"
+          title={`${pjs.length} PJs en el tablero`}
+        >
+          <Users className="w-4 h-4" />
+          <span className="font-mono font-bold">{pjs.length}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setDtpPanelOpen(true)}
+          className="flex flex-col items-center gap-1 text-xs text-rose-400 hover:text-rose-300 cursor-pointer"
+          title={`${enemies.length} Enemigos en el tablero`}
+        >
+          <Swords className="w-4 h-4" />
+          <span className="font-mono font-bold">{enemies.length}</span>
+        </button>
+
+        {others.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setDtpPanelOpen(true)}
+            className="flex flex-col items-center gap-1 text-xs text-slate-400 hover:text-slate-200 cursor-pointer"
+            title={`${others.length} Otros (sin bando)`}
+          >
+            <HelpCircle className="w-4 h-4" />
+            <span className="font-mono font-bold">{others.length}</span>
+          </button>
+        )}
+      </aside>
+    );
+  }
+
+  const isSupabaseBestiary = bestiaryState?.source === 'supabase';
+  const bestiaryCount = bestiaryState?.monsters.length ?? 0;
+
+  return (
+    <aside
+      aria-label="Panel lateral DTP"
+      style={{ width: `${dtpPanelWidth}px` }}
+      className="relative shrink-0 bg-slate-900 border-r border-slate-800 flex flex-col h-full overflow-hidden z-20 select-none text-slate-200"
+    >
+      {/* Cabecera del panel izquierdo */}
+      <div className="px-3.5 py-2.5 bg-slate-950/90 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <Swords className="w-5 h-5 text-amber-400 shrink-0" />
+          <h2 className="text-[15px] font-bold text-white uppercase tracking-wider truncate">
+            Combate DTP
+          </h2>
+          <span className="text-xs font-mono text-slate-400 shrink-0">
+            {pjs.length} PJ · {enemies.length} EN
+            {others.length > 0 ? ` · ${others.length} ?` : ''}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setDtpPanelOpen(false)}
+          className="p-2 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white transition-colors cursor-pointer"
+          title="Plegar panel DTP"
+        >
+          <PanelLeftClose className="w-5 h-5" />
+        </button>
+      </div>
+
+      {/* Indicador permanente del origen del Bestiario arriba del panel */}
+      <div
+        aria-label="Estado del bestiario"
+        className={`px-3.5 py-2 border-b text-xs shrink-0 flex items-start justify-between gap-2 ${
+          !bestiaryState
+            ? 'bg-slate-950/70 border-slate-800 text-slate-400'
+            : isSupabaseBestiary
+            ? 'bg-emerald-950/40 border-emerald-800/50 text-emerald-200'
+            : 'bg-rose-950/70 border-rose-700/70 text-rose-100'
+        }`}
+      >
+        <div className="flex items-start gap-2 min-w-0">
+          {!bestiaryState ? (
+            <Database className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+          ) : isSupabaseBestiary ? (
+            <Database className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+          ) : (
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+          )}
+          <div className="min-w-0">
+            {!bestiaryState ? (
+              <span>Cargando bestiario...</span>
+            ) : isSupabaseBestiary ? (
+              <span className="font-bold">
+                Bestiario: Supabase ({bestiaryCount} criaturas)
+              </span>
+            ) : (
+              <>
+                <div className="font-bold text-rose-200">
+                  Bestiario local ({bestiaryCount}): no se pudo leer Supabase
+                </div>
+                {bestiaryState.warning && (
+                  <div className="text-[11px] text-rose-300/95 leading-snug mt-0.5 break-words">
+                    {bestiaryState.warning}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => refreshBestiaryStatus(true)}
+          disabled={bestiaryLoading}
+          className="p-1.5 rounded bg-slate-800/90 hover:bg-slate-700 text-slate-200 cursor-pointer shrink-0"
+          title="Recargar bestiario desde Supabase"
+          aria-label="Recargar bestiario"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${bestiaryLoading ? 'animate-spin' : ''}`} />
+        </button>
+      </div>
+
+      {/* Cuerpo desplazable: PJs + Enemigos + Otros (sin bando) + Calculadora D100 */}
+      <div className="flex-1 overflow-y-auto p-3 space-y-4">
+        {/* ── SECCIÓN PJs ──────────────────────────────────────────────── */}
+        <section className="space-y-2">
+          <button
+            type="button"
+            onClick={() => setPjsOpen((v) => !v)}
+            className="w-full flex items-center justify-between text-xs font-bold uppercase tracking-wider text-emerald-400 px-1 py-1 hover:text-emerald-300 cursor-pointer"
+          >
+            <span className="flex items-center gap-1.5">
+              {pjsOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+              <span>Personajes (PJs)</span>
+              <span className="text-xs font-mono px-2 py-0.5 rounded bg-emerald-950/80 border border-emerald-700/50 text-emerald-300">
+                {pjs.length}
+              </span>
+            </span>
+          </button>
+
+          {pjsOpen && (
+            <div className="space-y-2.5">
+              {pjs.length === 0 ? (
+                <div className="text-sm text-slate-400 bg-slate-950/50 border border-slate-800/70 rounded-lg p-3 text-center">
+                  No hay tokens con bando <strong>Jugador</strong> en el tablero.
+                </div>
+              ) : (
+                pjs.map((pj) => {
+                  const dtp = pj.dtp;
+                  const pvPct =
+                    dtp && dtp.pvMax > 0
+                      ? Math.max(0, Math.min(100, (dtp.pvCurrent / dtp.pvMax) * 100))
+                      : 0;
+                  const ppMax = dtp?.ppMax ?? 0;
+                  const ppCur = dtp?.ppCurrent ?? 0;
+                  const ppPct = ppMax > 0 ? Math.max(0, Math.min(100, (ppCur / ppMax) * 100)) : 0;
+                  const isSelected = selectedEntityIds.includes(pj.id);
+                  const isAttacker = dtpAttackerId === pj.id;
+                  const isTargetingThisAsAttacker = dtpTargetingAttackerId === pj.id;
+                  const canBeTargetedNow = Boolean(
+                    dtpTargetingAttackerId && dtpTargetingAttackerId !== pj.id
+                  );
+                  const displayName = getDisplayName(pj);
+
+                  return (
+                    <div
+                      key={pj.id}
+                      ref={(el) => {
+                        cardRefs.current[pj.id] = el;
+                      }}
+                      data-entity-card-id={pj.id}
+                      data-selected={isSelected ? 'true' : 'false'}
+                      onMouseEnter={() => setHoveredDtpEntityId(pj.id)}
+                      onMouseLeave={() => setHoveredDtpEntityId(null)}
+                      onClick={(e) => handleCardSelectAndCenter(pj, e)}
+                      className={`rounded-xl p-3 border transition-all cursor-pointer ${
+                        isSelected
+                          ? 'bg-sky-950/60 border-sky-400 ring-2 ring-sky-400/40 shadow-lg shadow-sky-950/50'
+                          : isTargetingThisAsAttacker
+                          ? 'bg-emerald-950/50 border-emerald-400 ring-2 ring-emerald-400/40'
+                          : 'bg-slate-950/65 border-slate-800 hover:border-amber-400/50 hover:bg-slate-900/90'
+                      }`}
+                    >
+                      {/* Primera línea: Avatar + Nombre en grande */}
+                      <div className="flex items-center gap-2.5 min-w-0 mb-2">
+                        <TokenMiniAvatar entity={pj} displayName={displayName} />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[16px] font-bold text-white truncate leading-tight">
+                            {displayName}
+                          </div>
+                          {pj.controlledBy && pj.controlledBy.trim() && (() => {
+                            const ctrlName = pj.controlledBy.trim();
+                            const ctrlKey = normalizePlayerKey(ctrlName);
+                            const isOnline = pmConnectedKeys.includes(ctrlKey);
+                            return (
+                              <div className="flex items-center gap-1.5 mt-0.5 text-[11px] text-slate-400">
+                                <span
+                                  className={`w-2 h-2 rounded-full shrink-0 ${
+                                    isOnline ? 'bg-emerald-400' : 'bg-slate-600'
+                                  }`}
+                                  title={isOnline ? 'Móvil conectado en privado' : 'Móvil desconectado'}
+                                />
+                                <span className="truncate">{ctrlName}</span>
+                              </div>
+                            );
+                          })()}
+                        </div>
+                      </div>
+
+                      {/* Botón contextual destacado "🎯 Atacar a este" cuando otro token inició ataque */}
+                      {canBeTargetedNow && (
+                        <button
+                          type="button"
+                          onClick={() => selectDtpCombatPair(dtpTargetingAttackerId!, pj.id)}
+                          className="w-full mb-2.5 py-2.5 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-sm shadow-lg ring-2 ring-rose-300/70 transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                        >
+                          <span>🎯 Atacar a este</span>
+                        </button>
+                      )}
+
+                      {/* Segunda línea: Resumen stats + botones de acción */}
+                      <div className="flex items-center justify-between gap-2 mb-2.5">
+                        {dtp ? (
+                          <div className="text-xs text-slate-300 font-mono truncate">
+                            BD {dtp.BD} · {ARMOR_NAMES[dtp.armor || 'cuero']}
+                            {dtp.BO !== 0 ? ` · BO ${dtp.BO}` : ''}
+                          </div>
+                        ) : (
+                          <div className="text-xs text-amber-400 font-medium">
+                            Sin ficha
+                          </div>
+                        )}
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              isTargetingThisAsAttacker
+                                ? cancelDtpAttackTargeting()
+                                : startDtpAttackTargeting(pj.id)
+                            }
+                            className={`h-9 w-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                              isTargetingThisAsAttacker
+                                ? 'bg-emerald-500 text-slate-950 ring-2 ring-emerald-300'
+                                : isAttacker
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-slate-800 hover:bg-emerald-700/70 text-emerald-300'
+                            }`}
+                            title="Atacar con este"
+                            aria-label="Atacar con este"
+                          >
+                            <Swords className="w-4 h-4" />
+                          </button>
+                          {(() => {
+                            const ctrlName = pj.controlledBy?.trim() || '';
+                            const ctrlKey = normalizePlayerKey(ctrlName);
+                            const unread = ctrlKey ? pmUnreadByPlayer[ctrlKey] || 0 : 0;
+                            return (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => openPrivateMessagesModal(ctrlName || displayName)}
+                                  className={`relative h-9 w-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                                    unread > 0
+                                      ? 'bg-indigo-600 text-white ring-1 ring-emerald-400'
+                                      : 'bg-slate-800 hover:bg-indigo-700/70 text-indigo-300'
+                                  }`}
+                                  title={
+                                    ctrlName
+                                      ? `Enviar mensaje privado a ${ctrlName}`
+                                      : `Enviar mensaje privado (${displayName})`
+                                  }
+                                  aria-label="Enviar mensaje privado"
+                                >
+                                  <Mail className="w-4 h-4" />
+                                  {unread > 0 && (
+                                    <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-emerald-400 text-slate-950 text-[9px] font-extrabold flex items-center justify-center">
+                                      {unread}
+                                    </span>
+                                  )}
+                                </button>
+                                {ctrlName && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openPlayerLinkModal(ctrlName, displayName)}
+                                    className="h-9 px-2 rounded-lg flex items-center gap-1 bg-slate-800 hover:bg-sky-700/70 text-sky-300 hover:text-white text-[11px] font-semibold cursor-pointer"
+                                    title={`Enlace del jugador y código QR personal de ${ctrlName}`}
+                                    aria-label={`Enlace del jugador de ${ctrlName}`}
+                                  >
+                                    <QrCode className="w-3.5 h-3.5 shrink-0" />
+                                    <span className="hidden sm:inline">Enlace</span>
+                                  </button>
+                                )}
+                              </>
+                            );
+                          })()}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditingSheetId((curr) => (curr === pj.id ? null : pj.id))
+                            }
+                            className="h-9 w-9 rounded-lg flex items-center justify-center bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white cursor-pointer"
+                            title="Editar ficha"
+                            aria-label="Editar ficha"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {!dtp ? (
+                        <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-2.5 flex items-center justify-between gap-2">
+                          <span className="text-sm text-slate-400">Sin ficha DTP</span>
+                          <button
+                            type="button"
+                            onClick={() => setEditingSheetId(pj.id)}
+                            className="px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-sm transition-colors cursor-pointer"
+                          >
+                            Rellenar ficha
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {/* Vida (PV) del PJ */}
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="text-[15px] font-bold text-rose-300 shrink-0">
+                                Vida (PV)
+                              </span>
+                              <div className="flex items-center gap-1 font-mono">
+                                <button
+                                  type="button"
+                                  onClick={() => adjustTokenPv(pj.id, -5)}
+                                  className="h-8 px-2 rounded-md bg-rose-950/80 hover:bg-rose-800 text-rose-200 text-xs font-bold cursor-pointer"
+                                >
+                                  −5
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => adjustTokenPv(pj.id, -1)}
+                                  className="h-8 px-2 rounded-md bg-rose-950/80 hover:bg-rose-800 text-rose-200 text-xs font-bold cursor-pointer"
+                                >
+                                  −1
+                                </button>
+                                <input
+                                  type="number"
+                                  aria-label={`Vida (PV) actual de ${pj.name}`}
+                                  value={dtp.pvCurrent}
+                                  onChange={(e) => {
+                                    const n = parseInt(e.target.value, 10);
+                                    if (Number.isFinite(n)) {
+                                      patchTokenDtp(pj.id, { pvCurrent: Math.max(0, n) });
+                                    }
+                                  }}
+                                  className="w-14 h-8 bg-slate-900 border border-slate-700 rounded-md px-1 text-center text-[15px] text-white font-bold focus:outline-none focus:border-rose-400"
+                                />
+                                <span className="text-slate-500 text-sm">/</span>
+                                <input
+                                  type="number"
+                                  aria-label={`Vida (PV) máxima de ${pj.name}`}
+                                  min={1}
+                                  value={dtp.pvMax}
+                                  onChange={(e) => {
+                                    const n = parseInt(e.target.value, 10);
+                                    if (Number.isFinite(n) && n >= 1) {
+                                      patchTokenDtp(pj.id, { pvMax: n });
+                                    }
+                                  }}
+                                  className="w-14 h-8 bg-slate-900 border border-slate-800 rounded-md px-1 text-center text-[15px] text-slate-300 focus:outline-none focus:border-rose-400"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => adjustTokenPv(pj.id, 1)}
+                                  className="h-8 px-2 rounded-md bg-emerald-950/80 hover:bg-emerald-800 text-emerald-200 text-xs font-bold cursor-pointer"
+                                >
+                                  +1
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => adjustTokenPv(pj.id, 5)}
+                                  className="h-8 px-2 rounded-md bg-emerald-950/80 hover:bg-emerald-800 text-emerald-200 text-xs font-bold cursor-pointer"
+                                >
+                                  +5
+                                </button>
+                              </div>
+                            </div>
+                            <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+                              <div
+                                className={`h-full transition-all ${
+                                  pvPct <= 25 ? 'bg-rose-500' : pvPct <= 55 ? 'bg-amber-500' : 'bg-emerald-500'
+                                }`}
+                                style={{ width: `${pvPct}%` }}
+                              />
+                            </div>
+                          </div>
+
+                          {/* Poder (PP) del PJ */}
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="text-[15px] font-bold text-sky-300 shrink-0">
+                                Poder (PP)
+                              </span>
+                              <div className="flex items-center gap-1 font-mono">
+                                <button
+                                  type="button"
+                                  onClick={() => adjustTokenPp(pj.id, -1)}
+                                  className="h-8 px-2.5 rounded-md bg-sky-950/80 hover:bg-sky-800 text-sky-200 text-xs font-bold cursor-pointer"
+                                >
+                                  −1
+                                </button>
+                                <input
+                                  type="number"
+                                  aria-label={`Poder (PP) actual de ${pj.name}`}
+                                  min={0}
+                                  value={ppCur}
+                                  onChange={(e) => {
+                                    const n = parseInt(e.target.value, 10);
+                                    if (Number.isFinite(n)) {
+                                      patchTokenDtp(pj.id, { ppCurrent: Math.max(0, n) });
+                                    }
+                                  }}
+                                  className="w-14 h-8 bg-slate-900 border border-slate-700 rounded-md px-1 text-center text-[15px] text-sky-200 font-bold focus:outline-none focus:border-sky-400"
+                                />
+                                <span className="text-slate-500 text-sm">/</span>
+                                <input
+                                  type="number"
+                                  aria-label={`Poder (PP) máximo de ${pj.name}`}
+                                  min={0}
+                                  value={ppMax}
+                                  onChange={(e) => {
+                                    const n = parseInt(e.target.value, 10);
+                                    if (Number.isFinite(n) && n >= 0) {
+                                      patchTokenDtp(pj.id, { ppMax: n });
+                                    }
+                                  }}
+                                  className="w-14 h-8 bg-slate-900 border border-slate-800 rounded-md px-1 text-center text-[15px] text-slate-300 focus:outline-none focus:border-sky-400"
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => adjustTokenPp(pj.id, 1)}
+                                  className="h-8 px-2.5 rounded-md bg-sky-950/80 hover:bg-sky-800 text-sky-200 text-xs font-bold cursor-pointer"
+                                >
+                                  +1
+                                </button>
+                              </div>
+                            </div>
+                            {ppMax > 0 && (
+                              <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                                <div
+                                  className="h-full bg-sky-400 transition-all"
+                                  style={{ width: `${ppPct}%` }}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {editingSheetId === pj.id && (
+                        <DtpTokenSheetEditor entity={pj} onClose={() => setEditingSheetId(null)} />
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* ── SECCIÓN ENEMIGOS (SOLO MÁSTER) ───────────────────────────── */}
+        <section className="space-y-2 pt-2 border-t border-slate-800/80">
+          <button
+            type="button"
+            onClick={() => setEnemiesOpen((v) => !v)}
+            className="w-full flex items-center justify-between text-xs font-bold uppercase tracking-wider text-rose-400 px-1 py-1 hover:text-rose-300 cursor-pointer"
+          >
+            <span className="flex items-center gap-1.5">
+              {enemiesOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+              <span>Enemigos</span>
+              <span className="text-xs font-mono px-2 py-0.5 rounded bg-rose-950/80 border border-rose-700/50 text-rose-300">
+                {enemies.length}
+              </span>
+            </span>
+          </button>
+
+          {enemiesOpen && (
+            <div className="space-y-2.5">
+              {enemies.length === 0 ? (
+                <div className="text-sm text-slate-400 bg-slate-950/50 border border-slate-800/70 rounded-lg p-3 text-center">
+                  No hay enemigos en el tablero. Puedes soltar uno desde la pestaña{' '}
+                  <strong className="text-amber-300">🐉 Bestiario</strong>.
+                </div>
+              ) : (
+                enemies.map((enemy) => {
+                  const dtp = enemy.dtp;
+                  const pvPct =
+                    dtp && dtp.pvMax > 0
+                      ? Math.max(0, Math.min(100, (dtp.pvCurrent / dtp.pvMax) * 100))
+                      : 0;
+                  const isZeroPv = Boolean(dtp && dtp.pvCurrent <= 0);
+                  const isSelected = selectedEntityIds.includes(enemy.id);
+                  const isAttacker = dtpAttackerId === enemy.id;
+                  const isTargetingThisAsAttacker = dtpTargetingAttackerId === enemy.id;
+                  const canBeTargetedNow = Boolean(
+                    dtpTargetingAttackerId && dtpTargetingAttackerId !== enemy.id
+                  );
+                  const hasActions = Boolean(
+                    dtp &&
+                      ((dtp.actions && dtp.actions.length > 0) ||
+                        (dtp.specials && dtp.specials.length > 0) ||
+                        dtp.resistanceLabel)
+                  );
+                  const displayName = getDisplayName(enemy);
+
+                  return (
+                    <div
+                      key={enemy.id}
+                      ref={(el) => {
+                        cardRefs.current[enemy.id] = el;
+                      }}
+                      data-entity-card-id={enemy.id}
+                      data-selected={isSelected ? 'true' : 'false'}
+                      onMouseEnter={() => setHoveredDtpEntityId(enemy.id)}
+                      onMouseLeave={() => setHoveredDtpEntityId(null)}
+                      onClick={(e) => handleCardSelectAndCenter(enemy, e)}
+                      className={`rounded-xl p-3 border transition-all cursor-pointer ${
+                        isSelected
+                          ? 'bg-sky-950/60 border-sky-400 ring-2 ring-sky-400/40 shadow-lg shadow-sky-950/50'
+                          : isTargetingThisAsAttacker
+                          ? 'bg-emerald-950/50 border-emerald-400 ring-2 ring-emerald-400/40'
+                          : isZeroPv
+                          ? 'bg-rose-950/40 border-rose-500/80'
+                          : 'bg-slate-950/65 border-slate-800 hover:border-amber-400/50 hover:bg-slate-900/90'
+                      }`}
+                    >
+                      {/* Primera línea: Avatar + Nombre en grande */}
+                      <div className="flex items-center gap-2.5 min-w-0 mb-2">
+                        <TokenMiniAvatar entity={enemy} displayName={displayName} />
+                        <div className="min-w-0 flex-1 flex items-center gap-1.5">
+                          <div className="text-[16px] font-bold text-white truncate leading-tight">
+                            {displayName}
+                          </div>
+                          {!enemy.visibleToPlayers && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-700/50 shrink-0">
+                              Oculto
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Botón contextual destacado "🎯 Atacar a este" cuando otro token inició ataque */}
+                      {canBeTargetedNow && (
+                        <button
+                          type="button"
+                          onClick={() => selectDtpCombatPair(dtpTargetingAttackerId!, enemy.id)}
+                          className="w-full mb-2.5 py-2.5 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-sm shadow-lg ring-2 ring-rose-300/70 transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                        >
+                          <span>🎯 Atacar a este</span>
+                        </button>
+                      )}
+
+                      {/* Segunda línea: Resumen stats + iconos de acción */}
+                      <div className="flex items-center justify-between gap-2 mb-2.5">
+                        {dtp ? (
+                          <div className="text-xs text-slate-300 font-mono truncate">
+                            BO {dtp.BO} · BD {dtp.BD} · {ARMOR_NAMES[dtp.armor || 'cuero']}
+                          </div>
+                        ) : (
+                          <div className="text-xs text-amber-400 font-medium">
+                            Sin ficha
+                          </div>
+                        )}
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              isTargetingThisAsAttacker
+                                ? cancelDtpAttackTargeting()
+                                : startDtpAttackTargeting(enemy.id)
+                            }
+                            className={`h-9 w-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                              isTargetingThisAsAttacker
+                                ? 'bg-emerald-500 text-slate-950 ring-2 ring-emerald-300'
+                                : isAttacker
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-slate-800 hover:bg-emerald-700/70 text-emerald-300'
+                            }`}
+                            title="Atacar con este"
+                            aria-label="Atacar con este"
+                          >
+                            <Swords className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenActionsId((curr) => (curr === enemy.id ? null : enemy.id))
+                            }
+                            className={`h-9 w-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                              openActionsId === enemy.id
+                                ? 'bg-amber-600 text-white'
+                                : hasActions
+                                ? 'bg-slate-800 hover:bg-amber-700/70 text-amber-300'
+                                : 'bg-slate-800/60 text-slate-500 hover:text-slate-300'
+                            }`}
+                            title="Ver acciones"
+                            aria-label="Ver acciones"
+                          >
+                            <BookOpen className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditingSheetId((curr) => (curr === enemy.id ? null : enemy.id))
+                            }
+                            className="h-9 w-9 rounded-lg flex items-center justify-center bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white cursor-pointer"
+                            title="Editar ficha"
+                            aria-label="Editar ficha"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setKillPopoverId((curr) => (curr === enemy.id ? null : enemy.id))
+                            }
+                            className={`h-9 w-9 rounded-lg flex items-center justify-center transition-all cursor-pointer ${
+                              isZeroPv
+                                ? 'bg-rose-600 hover:bg-rose-500 text-white ring-2 ring-rose-400 animate-pulse'
+                                : 'bg-slate-800 hover:bg-rose-900/70 text-rose-300'
+                            }`}
+                            title="Matar"
+                            aria-label="Matar"
+                          >
+                            <Skull className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Sin ficha vs Vida (PV) del enemigo (solo máster) */}
+                      {!dtp ? (
+                        <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-2.5 space-y-2">
+                          <div className="text-xs text-slate-400">Sin ficha DTP</div>
+                          <button
+                            type="button"
+                            onClick={() => openDtpBestiaryLinker(enemy.id)}
+                            className="w-full py-2.5 px-3 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold text-sm transition-colors shadow cursor-pointer flex items-center justify-center gap-1.5"
+                          >
+                            <span>🐉 Vincular al bestiario</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingSheetId(enemy.id)}
+                            className="w-full py-2 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs transition-colors cursor-pointer"
+                          >
+                            Rellenar ficha manualmente
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="text-[15px] font-bold text-rose-300 shrink-0">
+                              Vida (PV)
+                            </span>
+                            <div className="flex items-center gap-1 font-mono">
+                              <button
+                                type="button"
+                                onClick={() => adjustTokenPv(enemy.id, -5)}
+                                className="h-8 px-2 rounded-md bg-rose-950/80 hover:bg-rose-800 text-rose-200 text-xs font-bold cursor-pointer"
+                              >
+                                −5
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => adjustTokenPv(enemy.id, -1)}
+                                className="h-8 px-2 rounded-md bg-rose-950/80 hover:bg-rose-800 text-rose-200 text-xs font-bold cursor-pointer"
+                              >
+                                −1
+                              </button>
+                              <input
+                                type="number"
+                                aria-label={`Vida (PV) actual de ${enemy.name}`}
+                                value={dtp.pvCurrent}
+                                onChange={(e) => {
+                                  const n = parseInt(e.target.value, 10);
+                                  if (Number.isFinite(n)) {
+                                    patchTokenDtp(enemy.id, { pvCurrent: Math.max(0, n) });
+                                  }
+                                }}
+                                className={`w-14 h-8 bg-slate-900 border rounded-md px-1 text-center text-[15px] font-bold focus:outline-none ${
+                                  isZeroPv
+                                    ? 'border-rose-500 text-rose-300'
+                                    : 'border-slate-700 text-white focus:border-rose-400'
+                                }`}
+                              />
+                              <span className="text-slate-500 text-sm">/</span>
+                              <input
+                                type="number"
+                                aria-label={`Vida (PV) máxima de ${enemy.name}`}
+                                min={1}
+                                value={dtp.pvMax}
+                                onChange={(e) => {
+                                  const n = parseInt(e.target.value, 10);
+                                  if (Number.isFinite(n) && n >= 1) {
+                                    patchTokenDtp(enemy.id, { pvMax: n });
+                                  }
+                                }}
+                                className="w-14 h-8 bg-slate-900 border border-slate-800 rounded-md px-1 text-center text-[15px] text-slate-300 focus:outline-none focus:border-rose-400"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => adjustTokenPv(enemy.id, 1)}
+                                className="h-8 px-2 rounded-md bg-emerald-950/80 hover:bg-emerald-800 text-emerald-200 text-xs font-bold cursor-pointer"
+                              >
+                                +1
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => adjustTokenPv(enemy.id, 5)}
+                                className="h-8 px-2 rounded-md bg-emerald-950/80 hover:bg-emerald-800 text-emerald-200 text-xs font-bold cursor-pointer"
+                              >
+                                +5
+                              </button>
+                            </div>
+                          </div>
+                          <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+                            <div
+                              className={`h-full transition-all ${
+                                isZeroPv ? 'bg-rose-600' : pvPct <= 35 ? 'bg-amber-500' : 'bg-rose-500'
+                              }`}
+                              style={{ width: `${pvPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Popover inline de acciones especiales (📖) */}
+                      {openActionsId === enemy.id && (
+                        <div className="mt-2.5 p-2.5 rounded-lg bg-amber-950/30 border border-amber-700/40 text-xs space-y-1 text-slate-200">
+                          {dtp?.resistanceLabel && (
+                            <div className="text-amber-300 font-semibold">
+                              Resistencia: {dtp.resistanceLabel}
+                            </div>
+                          )}
+                          {dtp?.actions && dtp.actions.length > 0 ? (
+                            dtp.actions.map((act, idx) => (
+                              <p key={idx} className="leading-snug">
+                                • {act}
+                              </p>
+                            ))
+                          ) : (
+                            <p className="text-slate-400 italic">
+                              Sin acciones registradas. Usa «Vincular al bestiario» para cargarlas.
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Popover inline de cinemática de muerte (💀) */}
+                      {killPopoverId === enemy.id && (
+                        <div className="mt-2.5">
+                          <DeathCinematicPopover
+                            entityId={enemy.id}
+                            entityName={enemy.name}
+                            radius={gridSize * 0.55}
+                            onClose={() => setKillPopoverId(null)}
+                            placement="inline"
+                          />
+                        </div>
+                      )}
+
+                      {/* Editor inline de ficha DTP */}
+                      {editingSheetId === enemy.id && (
+                        <DtpTokenSheetEditor
+                          entity={enemy}
+                          onClose={() => setEditingSheetId(null)}
+                        />
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* ── SECCIÓN OTROS (SIN BANDO / NEUTRAL) ─────────────────────── */}
+        {others.length > 0 && (
+          <section className="space-y-2 pt-2 border-t border-slate-800/80">
+            <button
+              type="button"
+              onClick={() => setOthersOpen((v) => !v)}
+              className="w-full flex items-center justify-between text-xs font-bold uppercase tracking-wider text-slate-300 px-1 py-1 hover:text-white cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5">
+                {othersOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                <span>Otros (sin bando)</span>
+                <span className="text-xs font-mono px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-300">
+                  {others.length}
+                </span>
+              </span>
+            </button>
+
+            {othersOpen && (
+              <div className="space-y-2">
+                {others.map((tok) => {
+                  const isSelected = selectedEntityIds.includes(tok.id);
+                  const displayName = getDisplayName(tok);
+                  return (
+                    <div
+                      key={tok.id}
+                      ref={(el) => {
+                        cardRefs.current[tok.id] = el;
+                      }}
+                      data-entity-card-id={tok.id}
+                      data-selected={isSelected ? 'true' : 'false'}
+                      onMouseEnter={() => setHoveredDtpEntityId(tok.id)}
+                      onMouseLeave={() => setHoveredDtpEntityId(null)}
+                      onClick={(e) => handleCardSelectAndCenter(tok, e)}
+                      className={`rounded-xl p-3 border transition-all cursor-pointer space-y-2.5 ${
+                        isSelected
+                          ? 'bg-sky-950/60 border-sky-400 ring-2 ring-sky-400/40 shadow-lg shadow-sky-950/50'
+                          : 'bg-slate-950/65 border-slate-800 hover:border-amber-400/50 hover:bg-slate-900/90'
+                      }`}
+                    >
+                      {/* Primera línea: Avatar + Nombre en grande */}
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <TokenMiniAvatar entity={tok} displayName={displayName} />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[16px] font-bold text-white truncate leading-tight">
+                            {displayName}
+                          </div>
+                          <div className="text-xs text-slate-400 mt-0.5">
+                            {tok.dtp ? 'Sin bando asignado' : 'Sin bando · Sin ficha'}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Botón contextual destacado "🎯 Atacar a este" si otro token inició ataque */}
+                      {dtpTargetingAttackerId && dtpTargetingAttackerId !== tok.id && (
+                        <button
+                          type="button"
+                          onClick={() => selectDtpCombatPair(dtpTargetingAttackerId, tok.id)}
+                          className="w-full py-2.5 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-sm shadow-lg ring-2 ring-rose-300/70 transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                        >
+                          <span>🎯 Atacar a este</span>
+                        </button>
+                      )}
+
+                      {/* Botón grande "Vincular al bestiario" para neutrales sin ficha */}
+                      {!tok.dtp && (
+                        <button
+                          type="button"
+                          onClick={() => openDtpBestiaryLinker(tok.id)}
+                          className="w-full py-2.5 px-3 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold text-sm transition-colors shadow cursor-pointer flex items-center justify-center gap-1.5"
+                        >
+                          <span>🐉 Vincular al bestiario</span>
+                        </button>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleMakeEnemy(tok)}
+                          className="py-2 px-3 rounded-lg bg-rose-900/75 hover:bg-rose-700 border border-rose-700/60 text-rose-100 font-semibold text-xs transition-colors cursor-pointer"
+                        >
+                          Hacer enemigo
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleMakePj(tok)}
+                          className="py-2 px-3 rounded-lg bg-emerald-900/75 hover:bg-emerald-700 border border-emerald-700/60 text-emerald-100 font-semibold text-xs transition-colors cursor-pointer"
+                        >
+                          Hacer PJ
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* ── DESPLEGABLE CALCULADORA D100 Y BOTÓN "ABRIR EN GRANDE" ───── */}
+        <section className="pt-2.5 border-t border-slate-800 space-y-2.5">
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={() => setDtpCalculatorOpen(!dtpCalculatorOpen)}
+              className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg bg-slate-950/80 hover:bg-slate-800/80 border border-slate-700/80 text-sm font-bold text-amber-300 transition-colors cursor-pointer"
+            >
+              <span className="flex items-center gap-2">
+                <Calculator className="w-4 h-4 text-amber-400" />
+                <span>Calculadora D100 · Bestiario · Tablas</span>
+              </span>
+              {dtpCalculatorOpen ? (
+                <ChevronDown className="w-4 h-4 text-slate-400" />
+              ) : (
+                <ChevronRight className="w-4 h-4 text-slate-400" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setDtpCalculatorModalOpen(true)}
+              className="w-full py-2.5 px-3 rounded-lg bg-sky-700/90 hover:bg-sky-600 border border-sky-500/60 text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors shadow cursor-pointer"
+            >
+              <Maximize2 className="w-4 h-4" />
+              <span>Abrir calculadora en grande</span>
+            </button>
+          </div>
+
+          {dtpCalculatorOpen && <DtpCalculatorPanel />}
+        </section>
+      </div>
+
+      {/* Tirador lateral derecho para redimensionar el panel arrastrando */}
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Redimensionar panel DTP"
+        onPointerDown={handleResizePointerDown}
+        title="Arrastra para cambiar el ancho del panel"
+        className={`absolute top-0 right-0 bottom-0 w-2 cursor-col-resize z-30 transition-colors ${
+          isResizing ? 'bg-sky-500/70' : 'hover:bg-sky-500/40 bg-transparent'
+        }`}
+      />
+    </aside>
+  );
+};

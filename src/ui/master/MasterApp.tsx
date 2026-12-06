@@ -3,6 +3,17 @@ import { useGameStore } from '../../stores/useGameStore';
 import { useUIStore } from '../../stores/useUIStore';
 import { TopToolbar } from './components/TopToolbar';
 import { Sidebar } from './components/Sidebar';
+import { DtpCombatSidebar } from './components/dtp/DtpCombatSidebar';
+import { DtpBestiaryLinkerModal } from './components/dtp/DtpBestiaryLinkerModal';
+import { DtpCalculatorModal } from './components/dtp/DtpCalculatorModal';
+import { DtpBestiaryPromptBanner } from './components/dtp/DtpBestiaryPromptBanner';
+import { PrivateMessagesModal } from './components/PrivateMessagesModal';
+import { PlayerLinkQrModal } from './components/PlayerLinkQrModal';
+import { PerformancePanel } from './components/PerformancePanel';
+import { onlineRoomManager } from '../../modules/online/onlineRoomManager';
+import { privateMessagingManager } from '../../modules/online/privateMessagingManager';
+import { performanceMonitor } from '../../modules/performance/performanceMonitor';
+import { resolveTokenDisplayName } from '../../utils/tokenName';
 import { PixiCanvas } from '../../pixi/PixiCanvas';
 import { CanvasErrorBoundary } from '../common/CanvasErrorBoundary';
 import { GridModal } from './components/GridModal';
@@ -25,6 +36,7 @@ import { audioManager } from '../../modules/audio/audioManager';
 import { cloudGameSync } from '../../modules/persistence/cloudGameSync';
 import { authManager } from '../../modules/auth/authManager';
 import { DiceRollOverlay } from '../dice/DiceRollOverlay';
+import { TokenSpotlightModal } from '../common/TokenSpotlightModal';
 import { ShieldAlert } from 'lucide-react';
 
 export const MasterApp: React.FC = () => {
@@ -55,14 +67,54 @@ export const MasterApp: React.FC = () => {
     });
   }, []);
 
+  // Sincronizar canales privados por jugador cuando la Sala Online está abierta
+  useEffect(() => {
+    const syncChannels = () => {
+      const code = onlineRoomManager.getRoomCode();
+      if (!code) {
+        privateMessagingManager.syncMasterChannels(null, []);
+        return;
+      }
+      const players: Array<{ playerName: string; tokenName?: string }> = [];
+      for (const ent of game.entities) {
+        if (ent.type === 'token' && ent.controlledBy && ent.controlledBy.trim()) {
+          players.push({
+            playerName: ent.controlledBy.trim(),
+            tokenName: resolveTokenDisplayName(ent.name)
+          });
+        }
+      }
+      privateMessagingManager.syncMasterChannels(code, players);
+    };
+
+    syncChannels();
+    const unsubStatus = onlineRoomManager.onConnectionStatus(() => syncChannels());
+    const unsubReply = privateMessagingManager.onMasterIncomingReply((msg) => {
+      if (!useUIStore.getState().showPrivateMessagesModal) {
+        useUIStore
+          .getState()
+          .addToast(`✉ Respuesta privada de ${msg.senderName}: ${msg.text.slice(0, 60)}`, 'info', 5000);
+      }
+    });
+
+    return () => {
+      unsubStatus();
+      unsubReply();
+    };
+  }, [game.entities, game.onlineRoomOpen]);
+
   // Detección de máster único por BroadcastChannel
   useEffect(() => {
     syncChannel.startMasterElection();
     const cleanupConflict = syncChannel.onConflict((conflict) => setHasConflict(conflict));
     const cleanupControl = syncChannel.onControl((ctrl) => setHasControl(ctrl));
+    const cleanupTvPerf = syncChannel.onTvPerfReport((report) => {
+      performanceMonitor.reportTvFps(report.currentFps, report.avgFps, report.timestamp);
+    });
     return () => {
       cleanupConflict();
       cleanupControl();
+      cleanupTvPerf();
     };
   }, []);
 
@@ -250,12 +302,23 @@ export const MasterApp: React.FC = () => {
         onOpenRulerModal={() => setIsRulerModalOpen(true)}
       />
 
-      {/* Área central: Tablero PixiJS y panel lateral derecho */}
+      {/* Área central: Panel izquierdo DTP plegable + Tablero PixiJS + Panel lateral derecho */}
       <div className="flex-1 flex overflow-hidden relative">
-        <main className="flex-1 h-full relative">
+        <DtpCombatSidebar />
+        <main className="flex-1 h-full relative min-w-0 overflow-hidden">
           <CanvasErrorBoundary fallbackTitle="Error en el tablero del Máster">
             <PixiCanvas isMaster={true} />
           </CanvasErrorBoundary>
+
+          {/* Indicador discreto de versión en esquina inferior izquierda del tablero */}
+          <button
+            type="button"
+            onClick={() => setShowCreditsModal(true)}
+            className="absolute bottom-2 left-2 z-20 pointer-events-auto text-[10px] text-slate-500 hover:text-slate-300 font-mono select-none px-1.5 py-0.5 rounded bg-slate-950/70 backdrop-blur-xs border border-slate-800/40 hover:border-slate-700 transition-colors cursor-pointer"
+            title={`Versión: ${__APP_VERSION__} (Compilación: ${__BUILD_TIME__}) · Clic para ver créditos y licencias`}
+          >
+            v{__APP_VERSION__} · Créditos
+          </button>
         </main>
         <Sidebar />
       </div>
@@ -270,16 +333,13 @@ export const MasterApp: React.FC = () => {
       <TokenStatusesModal />
       <ToastContainer />
       <DiceRollOverlay />
-
-      {/* Indicador discreto de versión en esquina inferior izquierda (abre créditos al pulsar) */}
-      <button
-        type="button"
-        onClick={() => setShowCreditsModal(true)}
-        className="fixed bottom-2 left-2 z-20 pointer-events-auto text-[10px] text-slate-500 hover:text-slate-300 font-mono select-none px-1.5 py-0.5 rounded bg-slate-950/70 backdrop-blur-xs border border-slate-800/40 hover:border-slate-700 transition-colors cursor-pointer"
-        title={`Versión: ${__APP_VERSION__} (Compilación: ${__BUILD_TIME__}) · Clic para ver créditos y licencias`}
-      >
-        v{__APP_VERSION__} · Créditos
-      </button>
+      <TokenSpotlightModal isMaster={true} />
+      <DtpBestiaryLinkerModal />
+      <DtpCalculatorModal />
+      <DtpBestiaryPromptBanner />
+      <PrivateMessagesModal />
+      <PlayerLinkQrModal />
+      <PerformancePanel />
 
       {/* Contador de FPS activado con tecla F */}
       {showFps && <FpsCounter />}

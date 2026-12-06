@@ -27,7 +27,12 @@ import {
   Check,
   RefreshCw,
   Sun,
-  UserCheck
+  UserCheck,
+  ArrowUpToLine,
+  ArrowDownToLine,
+  ZoomIn,
+  Skull,
+  QrCode
 } from 'lucide-react';
 import { TokenSide, recalculateDoorEndpoints, getDefaultSnapToGrid, ShowAnimationType, DoorType, SlidingMaterial } from '../../../types/entity';
 import { onlineRoomManager, RemoteUser } from '../../../modules/online/onlineRoomManager';
@@ -39,6 +44,7 @@ import { invalidateCachedTexture } from '../../../pixi/utils/textureCache';
 import { shouldTrimAsset, trimTokenImage, calculateEntityPositionShift } from '../../../utils/tokenImageTrimmer';
 import { EyeDropperButton } from '../../common/EyeDropperButton';
 import { crossTrapManager } from '../../../modules/traps/crossTrapManager';
+import { DeathCinematicPopover } from './DeathCinematicPopover';
 
 const EFFECT_PRESET_NAMES: Record<string, string> = {
   torch: 'Antorcha de pared',
@@ -59,7 +65,12 @@ const EFFECT_PRESET_NAMES: Record<string, string> = {
   blade_pendulum: 'Péndulo con cuchilla',
   saw_blade: 'Sierra giratoria',
   spike_trap: 'Trampa de pinchos',
-  cross_revolving_door: 'Puerta giratoria en X'
+  cross_revolving_door: 'Puerta giratoria en X',
+  death_blood_pool: 'Charco de sangre',
+  death_bone_pile: 'Restos de huesos',
+  death_ash_pile: 'Polvo y cenizas',
+  death_scorch_mark: 'Marca calcinada',
+  death_spectral_residue: 'Residuo espectral'
 };
 
 import { useShallow } from 'zustand/react/shallow';
@@ -83,7 +94,12 @@ export const PropertiesTab: React.FC = () => {
   const [showTrimModal, setShowTrimModal] = React.useState(false);
   const [isTrimming, setIsTrimming] = React.useState(false);
   const [trimFeedback, setTrimFeedback] = React.useState<string | null>(null);
+  const [showDeathOptions, setShowDeathOptions] = React.useState(false);
   const [connectedUsers, setConnectedUsers] = React.useState<RemoteUser[]>(onlineRoomManager.getConnectedUsers());
+
+  React.useEffect(() => {
+    setShowDeathOptions(false);
+  }, [selectedEntity?.id]);
 
   React.useEffect(() => {
     return onlineRoomManager.onConnectedUsers((users) => {
@@ -406,6 +422,78 @@ export const PropertiesTab: React.FC = () => {
         </div>
       )}
 
+      {/* Ver en grande (vista ampliada / Spotlight) y Matar (cinemática de muerte) */}
+      {(selectedEntity.type === 'token' || selectedEntity.type === 'object' || selectedEntity.type === 'effect') && Boolean(selectedEntity.assetId) && (
+        <button
+          type="button"
+          onClick={() => useGameStore.getState().openTokenSpotlight(selectedEntity.id)}
+          className="w-full py-2 px-3 bg-sky-600/20 hover:bg-sky-600/35 border border-sky-500/40 text-sky-200 hover:text-white rounded text-xs font-semibold flex items-center justify-center gap-2 transition-colors"
+          title="Abrir vista ampliada en el máster (con opción de mostrar en TV / Jugadores)"
+        >
+          <ZoomIn className="w-4 h-4 text-sky-400" />
+          <span>Ver en grande</span>
+        </button>
+      )}
+
+      {selectedEntity.type === 'token' && (
+        <div className="space-y-1.5">
+          <button
+            type="button"
+            onClick={() => setShowDeathOptions((prev) => !prev)}
+            className={`w-full py-2 px-3 rounded text-xs font-semibold flex items-center justify-center gap-2 border transition-colors ${
+              showDeathOptions
+                ? 'bg-rose-700/40 border-rose-400/60 text-rose-100'
+                : 'bg-rose-950/40 hover:bg-rose-900/50 border-rose-500/40 text-rose-200 hover:text-white'
+            }`}
+            title="Elegir cinemática de muerte para este token"
+          >
+            <Skull className="w-4 h-4 text-rose-400" />
+            <span>{showDeathOptions ? 'Ocultar cinemáticas' : 'Matar con cinemática...'}</span>
+          </button>
+          {showDeathOptions && (
+            <DeathCinematicPopover
+              entityId={selectedEntity.id}
+              entityName={selectedEntity.name}
+              radius={Math.max(28, (gridSizeSetting || 70) * 0.55)}
+              onClose={() => setShowDeathOptions(false)}
+              placement="inline"
+            />
+          )}
+        </div>
+      )}
+
+      {/* Orden de capa (Traer arriba / Enviar abajo) para tokens, objetos y efectos/trampas */}
+      {(selectedEntity.type === 'token' || selectedEntity.type === 'object' || selectedEntity.type === 'effect') && (
+        <div className="bg-slate-800/60 p-2.5 rounded border border-slate-700 space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-slate-300 font-medium">Orden de capa</span>
+            <span className="text-[11px] font-mono text-slate-400">
+              z: {selectedEntity.zIndex ?? (selectedEntity.type === 'effect' ? 25 : 10)}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => useGameStore.getState().bringEntityToFront(selectedEntity.id)}
+              className="py-1.5 px-2 bg-slate-800 hover:bg-slate-700 border border-slate-600/80 text-slate-200 rounded text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+              title="Poner encima de otros tokens, objetos y trampas"
+            >
+              <ArrowUpToLine className="w-3.5 h-3.5 text-sky-400" />
+              <span>Traer arriba</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => useGameStore.getState().sendEntityToBack(selectedEntity.id)}
+              className="py-1.5 px-2 bg-slate-800 hover:bg-slate-700 border border-slate-600/80 text-slate-200 rounded text-xs font-medium flex items-center justify-center gap-1.5 transition-colors"
+              title="Poner debajo de otros tokens, objetos y trampas"
+            >
+              <ArrowDownToLine className="w-3.5 h-3.5 text-sky-400" />
+              <span>Enviar abajo</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Selector de bando para tokens */}
       {selectedEntity.type === 'token' && (
         <div className="space-y-2">
@@ -573,47 +661,63 @@ export const PropertiesTab: React.FC = () => {
           </div>
 
           {Boolean(selectedEntity.controlledBy && selectedEntity.controlledBy.trim()) && (
-            <div className="grid grid-cols-2 gap-2 pt-1">
-              <div>
-                <label className="text-slate-400 text-xs font-medium block mb-1">Casillas / turno</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={99}
-                  value={selectedEntity.movementBudget ?? 7}
-                  onChange={(e) => {
-                    const num = Math.max(1, parseInt(e.target.value, 10) || 7);
-                    handleUpdate({
-                      movementBudget: num,
-                      movementState: {
-                        remaining: num,
-                        path: []
-                      }
-                    });
-                  }}
-                  className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-xs text-slate-200 focus:outline-none focus:border-sky-500 font-mono"
-                />
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  useUIStore
+                    .getState()
+                    .openPlayerLinkModal(selectedEntity.controlledBy!.trim(), selectedEntity.name)
+                }
+                className="w-full py-2 px-3 rounded-lg bg-sky-950/70 hover:bg-sky-900/80 border border-sky-600/60 text-sky-200 hover:text-white text-xs font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                title="Mostrar código QR y enlace personal de este jugador para su móvil"
+              >
+                <QrCode className="w-4 h-4 text-sky-400" />
+                <span>Enlace del jugador</span>
+              </button>
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <div>
+                  <label className="text-slate-400 text-xs font-medium block mb-1">Casillas / turno</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={99}
+                    value={selectedEntity.movementBudget ?? 7}
+                    onChange={(e) => {
+                      const num = Math.max(1, parseInt(e.target.value, 10) || 7);
+                      handleUpdate({
+                        movementBudget: num,
+                        movementState: {
+                          remaining: num,
+                          path: []
+                        }
+                      });
+                    }}
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2.5 py-1 text-xs text-slate-200 focus:outline-none focus:border-sky-500 font-mono"
+                  />
+                </div>
+                <div className="flex flex-col justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const budget = selectedEntity.movementBudget ?? 7;
+                      handleUpdate({
+                        movementState: {
+                          remaining: budget,
+                          path: []
+                        }
+                      });
+                    }}
+                    className="w-full py-1.5 px-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded text-xs font-medium flex items-center justify-center gap-1 transition-colors"
+                    title="Restablece el presupuesto y borra el camino verde de este token"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Reiniciar</span>
+                  </button>
+                </div>
               </div>
-              <div className="flex flex-col justify-end">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const budget = selectedEntity.movementBudget ?? 7;
-                    handleUpdate({
-                      movementState: {
-                        remaining: budget,
-                        path: []
-                      }
-                    });
-                  }}
-                  className="w-full py-1.5 px-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded text-xs font-medium flex items-center justify-center gap-1 transition-colors"
-                  title="Restablece el presupuesto y borra el camino verde de este token"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Reiniciar</span>
-                </button>
-              </div>
-            </div>
+            </>
           )}
         </div>
       )}

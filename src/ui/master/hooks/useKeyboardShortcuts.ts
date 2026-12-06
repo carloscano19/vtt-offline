@@ -23,14 +23,32 @@ export function useKeyboardShortcuts() {
       if ((e.key === 'Delete' || e.key === 'Backspace') && !isInput) {
         if (selectedEntityIds.length > 0) {
           e.preventDefault();
-          removeEntities(selectedEntityIds);
+          const idsToRemove =
+            selectedEntityIds.length > 1
+              ? selectedEntityIds.filter((id) => {
+                  const ent = game.entities.find((item) => item.id === id);
+                  return ent && !ent.locked;
+                })
+              : selectedEntityIds;
+          if (idsToRemove.length > 0) {
+            removeEntities(idsToRemove);
+          }
           clearSelection();
         }
         return;
       }
 
-      // 2. Escape: limpiar selección
+      // 2. Escape: cancelar objetivo de ataque DTP, cerrar vista ampliada si está abierta, o limpiar selección
       if (e.key === 'Escape' && !isInput) {
+        const uiState = useUIStore.getState();
+        if (uiState.dtpTargetingAttackerId) {
+          uiState.cancelDtpAttackTargeting();
+          return;
+        }
+        if (game.spotlight) {
+          useGameStore.getState().closeSpotlight();
+          return;
+        }
         clearSelection();
         return;
       }

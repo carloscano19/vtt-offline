@@ -1,8 +1,8 @@
 import { Container, Graphics, Sprite } from 'pixi.js';
 import { AmbientConfig, ExploredMultiPolygon } from '../../types/game';
 import { LightVisibility } from '../../modules/lights/lightManager';
-import { TokenVisibility } from '../../modules/vision/visibilityPolygon';
-import { visionToMulti, simplifyMulti } from '../../modules/vision/fogMemory';
+import { TokenVisibility, getApothemRadius } from '../../modules/vision/visibilityPolygon';
+import { visionToMulti, simplifyMulti, REALTIME_MASK_SIMPLIFY_TOLERANCE } from '../../modules/vision/fogMemory';
 import { safeClip } from '../../modules/vision/safeClip';
 import { parseColor, rgbComponents } from '../../utils/color';
 import { getDimRadialGradientTexture, getTintRadialGradientTexture, getConeTintGradientTexture } from '../utils/gradientTextures';
@@ -70,6 +70,13 @@ export class AmbientLayer extends Container {
 
   // Mapa de transición suave de visibilidad (0.6s) para cada luz en la tele
   private lightFadeMap = new Map<string, { current: number; target: number }>();
+
+  // Cache ligera para tick() a 60 fps sin recomputar claves ni hashes de polígonos
+  private lastTransitionDuration = 2.0;
+  private lastLights: LightVisibility[] = [];
+  private lastIlluminatingTokens: TokenVisibility[] = [];
+  private hasFlickeringLights = false;
+  private hasInitializedUpdate = false;
 
   private timeSec = 0;
 
@@ -157,11 +164,13 @@ export class AmbientLayer extends Container {
 
     // 2. Interpolar suavemente (2s para presets, 0.2s para ajustes manuales en custom)
     const transitionDuration = preset === 'custom' ? 0.2 : 2.0;
-    const factor = Math.min(1.0, deltaSeconds / transitionDuration);
-    this.currentR += (this.targetR - this.currentR) * factor;
-    this.currentG += (this.targetG - this.currentG) * factor;
-    this.currentB += (this.targetB - this.currentB) * factor;
-    this.currentDarkness += (this.targetDarkness - this.currentDarkness) * factor;
+    this.lastTransitionDuration = transitionDuration;
+    this.lastLights = lights;
+    this.lastIlluminatingTokens = illuminatingTokens;
+    this.hasFlickeringLights = lights.some((l) => Boolean(l.flicker));
+    this.hasInitializedUpdate = true;
+
+    this.stepColorTransition(deltaSeconds, transitionDuration);
 
     // 3. Clave para invalidar cálculo de polígonos (solo si cambian luces, tokens con visión o bounds)
     const bx = Number.isFinite(bounds.x) ? Math.round(bounds.x) : -2000;
@@ -210,8 +219,11 @@ export class AmbientLayer extends Container {
       let outsideMulti: ExploredMultiPolygon = worldBoxMulti;
 
       if (totalPolys.length > 0) {
-        totalMulti = simplifyMulti(safeClip.union(visionToMulti(totalPolys)));
-        outsideMulti = simplifyMulti(safeClip.difference(worldBoxMulti, totalMulti));
+        totalMulti = simplifyMulti(
+          safeClip.union(visionToMulti(totalPolys, REALTIME_MASK_SIMPLIFY_TOLERANCE)),
+          REALTIME_MASK_SIMPLIFY_TOLERANCE
+        );
+        outsideMulti = simplifyMulti(safeClip.difference(worldBoxMulti, totalMulti), REALTIME_MASK_SIMPLIFY_TOLERANCE);
       }
 
       this.cachedRegions = { outsideMulti, totalMulti };
@@ -258,7 +270,8 @@ export class AmbientLayer extends Container {
             (mask as any)._polygon = light.totalPolygon;
           }
 
-          const ratio = rTotal > 0 ? rBright / rTotal : 1.0;
+          const effectiveR = getApothemRadius(rTotal);
+          const ratio = effectiveR > 0 ? Math.min(1.0, rBright / effectiveR) : 1.0;
           const isCone = light.shape === 'cone';
           const coneAngle = light.coneAngle ?? 60;
           const totalAngleRad = (light.rotation || 0) + ((light.directionOffset || 0) * Math.PI) / 180;
@@ -276,8 +289,8 @@ export class AmbientLayer extends Container {
           }
           sprite.position.set(light.center.x, light.center.y);
           sprite.rotation = isCone ? totalAngleRad : 0;
-          sprite.width = rTotal * 2;
-          sprite.height = rTotal * 2;
+          sprite.width = effectiveR * 2;
+          sprite.height = effectiveR * 2;
           sprite.visible = true;
           group.visible = true;
           darkSpriteIdx++;
@@ -313,7 +326,8 @@ export class AmbientLayer extends Container {
             (mask as any)._polygon = token.totalPolygon;
           }
 
-          const ratio = rTotal > 0 ? rBright / rTotal : 1.0;
+          const effectiveR = getApothemRadius(rTotal);
+          const ratio = effectiveR > 0 ? Math.min(1.0, rBright / effectiveR) : 1.0;
           const isCone = token.shape === 'cone';
           const coneAngle = token.coneAngle ?? 60;
           const totalAngleRad = (token.rotation || 0) + ((token.directionOffset || 0) * Math.PI) / 180;
@@ -331,8 +345,8 @@ export class AmbientLayer extends Container {
           }
           sprite.position.set(token.center.x, token.center.y);
           sprite.rotation = isCone ? totalAngleRad : 0;
-          sprite.width = rTotal * 2;
-          sprite.height = rTotal * 2;
+          sprite.width = effectiveR * 2;
+          sprite.height = effectiveR * 2;
           sprite.visible = true;
           group.visible = true;
           darkSpriteIdx++;
@@ -376,7 +390,8 @@ export class AmbientLayer extends Container {
             (mask as any)._polygon = light.totalPolygon;
 
             sprite.blendMode = 'screen';
-            const ratio = rTotal > 0 ? rBright / rTotal : 1.0;
+            const effectiveR = getApothemRadius(rTotal);
+            const ratio = effectiveR > 0 ? Math.min(1.0, rBright / effectiveR) : 1.0;
             const isCone = light.shape === 'cone';
             const coneAngle = light.coneAngle ?? 60;
             const totalAngleRad = (light.rotation || 0) + ((light.directionOffset || 0) * Math.PI) / 180;
@@ -386,8 +401,8 @@ export class AmbientLayer extends Container {
               : getTintRadialGradientTexture(ratio);
             sprite.position.set(light.center.x, light.center.y);
             sprite.rotation = isCone ? totalAngleRad : 0;
-            sprite.width = rTotal * 2;
-            sprite.height = rTotal * 2;
+            sprite.width = effectiveR * 2;
+            sprite.height = effectiveR * 2;
             sprite.visible = true;
             group.visible = true;
             tintSpriteIdx++;
@@ -400,6 +415,64 @@ export class AmbientLayer extends Container {
     }
 
     // 6. Animación ligera por fotograma: alfas, tintes suaves y parpadeo (sin tocar geometría ni máscaras)
+    this.applyDynamicVisuals(lights, illuminatingTokens, deltaSeconds);
+  }
+
+  private stepColorTransition(deltaSeconds: number, transitionDuration: number) {
+    const factor = Math.min(1.0, deltaSeconds / transitionDuration);
+    this.currentR += (this.targetR - this.currentR) * factor;
+    this.currentG += (this.targetG - this.currentG) * factor;
+    this.currentB += (this.targetB - this.currentB) * factor;
+    this.currentDarkness += (this.targetDarkness - this.currentDarkness) * factor;
+
+    // Snap limpio al objetivo para evitar trabajo infinito en el ticker cuando ya convergió
+    if (Math.abs(this.targetR - this.currentR) < 0.25) this.currentR = this.targetR;
+    if (Math.abs(this.targetG - this.currentG) < 0.25) this.currentG = this.targetG;
+    if (Math.abs(this.targetB - this.currentB) < 0.25) this.currentB = this.targetB;
+    if (Math.abs(this.targetDarkness - this.currentDarkness) < 0.0005) this.currentDarkness = this.targetDarkness;
+  }
+
+  /**
+   * Actualización ligera para el ticker de 60 fps:
+   * solo corre si hay transición de oscuridad, parpadeo (flicker) o fade de visibilidad en curso.
+   * No recalcula claves ni hashes de polígonos.
+   */
+  public tick(deltaSeconds: number = 0.016): boolean {
+    if (!this.hasInitializedUpdate) return false;
+
+    const isTransitioning =
+      this.currentR !== this.targetR ||
+      this.currentG !== this.targetG ||
+      this.currentB !== this.targetB ||
+      this.currentDarkness !== this.targetDarkness;
+
+    let isFading = false;
+    if (!this.isMaster) {
+      for (const fade of this.lightFadeMap.values()) {
+        if (Math.abs(fade.target - fade.current) > 0.0005) {
+          isFading = true;
+          break;
+        }
+      }
+    }
+
+    if (!isTransitioning && !isFading && !this.hasFlickeringLights) {
+      return false;
+    }
+
+    this.timeSec += deltaSeconds;
+    if (isTransitioning) {
+      this.stepColorTransition(deltaSeconds, this.lastTransitionDuration);
+    }
+    this.applyDynamicVisuals(this.lastLights, this.lastIlluminatingTokens, deltaSeconds);
+    return true;
+  }
+
+  private applyDynamicVisuals(
+    lights: LightVisibility[],
+    illuminatingTokens: TokenVisibility[],
+    deltaSeconds: number
+  ) {
     const tintR = Math.round(this.currentR * 0.22);
     const tintG = Math.round(this.currentG * 0.22);
     const tintB = Math.round(this.currentB * 0.22);

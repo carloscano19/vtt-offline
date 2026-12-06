@@ -16,7 +16,7 @@ export const Sidebar: React.FC = () => {
   if (!activeSidebarTab) return null;
 
   return (
-    <aside className="w-[360px] h-[calc(100vh-3.5rem)] bg-slate-900/95 border-l border-slate-700/80 flex flex-col shadow-2xl z-20 backdrop-blur-sm">
+    <aside className="w-[360px] shrink-0 h-[calc(100vh-3.5rem)] bg-slate-900/95 border-l border-slate-700/80 flex flex-col shadow-2xl z-20 backdrop-blur-sm">
       {/* Encabezado del panel lateral en dos filas para garantizar espacio completo a todas las pestañas */}
       <div className="bg-slate-900 border-b border-slate-700/80 p-1.5 flex flex-col gap-1 select-none">
         {/* Fila 1: Herramientas de entidades + Botón cerrar */}

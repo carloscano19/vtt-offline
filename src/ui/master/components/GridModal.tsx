@@ -14,6 +14,8 @@ export const GridModal: React.FC<GridModalProps> = ({ isOpen, onClose }) => {
   const setGridConfig = useGameStore((s) => s.setGridConfig);
   const tokenNameVisibility = useGameStore((s) => s.game.tokenNameVisibility ?? 'master_only');
   const setTokenNameVisibility = useGameStore((s) => s.setTokenNameVisibility);
+  const tokenStatusPosition = useGameStore((s) => s.game.tokenStatusPosition ?? 'center');
+  const setTokenStatusPosition = useGameStore((s) => s.setTokenStatusPosition);
   const [zoomSensitivity, setZoomSensState] = useState(() => getZoomSensitivity());
 
   const handleSensitivityChange = (val: number) => {
@@ -174,6 +176,24 @@ export const GridModal: React.FC<GridModalProps> = ({ isOpen, onClose }) => {
           </select>
           <p className="text-[10px] text-slate-500">
             Controla qué pantallas muestran los nombres de los tokens sobre el tablero.
+          </p>
+        </div>
+
+        {/* Posición de estados en los tokens */}
+        <div className="pt-2 border-t border-slate-700/80 space-y-1.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-slate-300 font-medium">Estados sobre los tokens</span>
+          </div>
+          <select
+            value={tokenStatusPosition}
+            onChange={(e) => setTokenStatusPosition(e.target.value as any)}
+            className="w-full bg-slate-800 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-sky-500 cursor-pointer"
+          >
+            <option value="center">Sobre el token (grande, por defecto)</option>
+            <option value="above">Arriba del token</option>
+          </select>
+          <p className="text-[10px] text-slate-500">
+            Muestra los estados grandes en el centro del token para verlos bien en pantalla o TV, o arriba del borde.
           </p>
         </div>
 

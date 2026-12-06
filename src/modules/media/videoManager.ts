@@ -3,6 +3,25 @@ import { getAsset } from '../../db/dexie';
 import { applyChromaKeyToImageData } from '../filters/chromaKey';
 import { EntityChromaKey } from '../../types/entity';
 
+export interface AssetMediaInfo {
+  type?: string | null;
+  mimeType?: string | null;
+  name?: string | null;
+}
+
+/**
+ * Devuelve true si el asset corresponde a un vídeo (WebM, MP4, MOV) o a un GIF animado.
+ */
+export function isVideoOrAnimatedAsset(asset?: AssetMediaInfo | null): boolean {
+  if (!asset) return false;
+  const type = (asset.type || '').toLowerCase();
+  if (type === 'video' || type === 'gif') return true;
+  const mime = (asset.mimeType || '').toLowerCase();
+  if (mime.startsWith('video/') || mime === 'image/gif') return true;
+  const name = asset.name || '';
+  return /\.(webm|mp4|mov|gif)$/i.test(name);
+}
+
 interface VideoInstance {
   video: HTMLVideoElement;
   texture: Texture;
@@ -17,14 +36,36 @@ interface VideoInstance {
   destroyed: boolean;
 }
 
+export interface VideoRuntimeMetrics {
+  width: number;
+  height: number;
+  fps: number;
+  paused: boolean;
+}
+
 class VideoManager {
   private instances = new Map<string, VideoInstance>();
   private loadingPromises = new Map<string, Promise<{ texture: Texture; video: HTMLVideoElement } | null>>();
   private activeEntityVideos = new Set<string>(); // IDs de entidades que están usando vídeo
+  private entityAssetIds = new Map<string, string>(); // entityId -> assetId
+  private pausedEntityIds = new Set<string>(); // IDs pausados manualmente o por Modo ligero
+  private videoFrameSamples = new Map<string, { frames: number; timeMs: number; fps: number }>();
   private warningListeners = new Set<(showWarning: boolean, count: number) => void>();
 
   constructor() {
     this.setupGlobalResumeListeners();
+  }
+
+  private isAssetFullyPaused(assetId: string): boolean {
+    let uses = 0;
+    let paused = 0;
+    for (const [entId, aId] of this.entityAssetIds.entries()) {
+      if (aId === assetId && this.activeEntityVideos.has(entId)) {
+        uses++;
+        if (this.pausedEntityIds.has(entId)) paused++;
+      }
+    }
+    return uses > 0 && paused === uses;
   }
 
   /**
@@ -37,7 +78,7 @@ class VideoManager {
     const resumeAll = () => {
       for (const inst of this.instances.values()) {
         if (!inst.destroyed && inst.video) {
-          if (inst.video.paused) {
+          if (inst.video.paused && !this.isAssetFullyPaused(inst.assetId)) {
             inst.video.play().catch(() => {});
           }
         }
@@ -66,14 +107,17 @@ class VideoManager {
   }
 
   private notifyWarning() {
-    const count = this.activeEntityVideos.size;
+    const count = this.getActiveVideoCount();
     const show = count > 6;
     for (const listener of this.warningListeners) {
       listener(show, count);
     }
   }
 
-  public registerActiveEntityVideo(entityId: string) {
+  public registerActiveEntityVideo(entityId: string, assetId?: string) {
+    if (assetId) {
+      this.entityAssetIds.set(entityId, assetId);
+    }
     if (!this.activeEntityVideos.has(entityId)) {
       this.activeEntityVideos.add(entityId);
       this.notifyWarning();
@@ -81,14 +125,122 @@ class VideoManager {
   }
 
   public unregisterActiveEntityVideo(entityId: string) {
+    this.entityAssetIds.delete(entityId);
+    this.pausedEntityIds.delete(entityId);
     if (this.activeEntityVideos.has(entityId)) {
       this.activeEntityVideos.delete(entityId);
       this.notifyWarning();
     }
   }
 
+  public syncActiveEntityVideo(entityId: string, isPlaying: boolean, assetId?: string) {
+    if (isPlaying) {
+      this.registerActiveEntityVideo(entityId, assetId);
+    } else {
+      this.unregisterActiveEntityVideo(entityId);
+    }
+  }
+
+  public pauseEntityVideo(entityId: string, assetId?: string) {
+    if (assetId) this.entityAssetIds.set(entityId, assetId);
+    if (!this.pausedEntityIds.has(entityId)) {
+      this.pausedEntityIds.add(entityId);
+      const targetAsset = assetId || this.entityAssetIds.get(entityId);
+      if (targetAsset) {
+        this.applyPauseStateForAsset(targetAsset);
+      }
+      this.notifyWarning();
+    }
+  }
+
+  public resumeEntityVideo(entityId: string, assetId?: string) {
+    if (assetId) this.entityAssetIds.set(entityId, assetId);
+    if (this.pausedEntityIds.has(entityId)) {
+      this.pausedEntityIds.delete(entityId);
+      const targetAsset = assetId || this.entityAssetIds.get(entityId);
+      if (targetAsset) {
+        this.applyPauseStateForAsset(targetAsset);
+      }
+      this.notifyWarning();
+    }
+  }
+
+  public isEntityVideoPaused(entityId: string): boolean {
+    return this.pausedEntityIds.has(entityId);
+  }
+
+  private applyPauseStateForAsset(assetId: string) {
+    const shouldPause = this.isAssetFullyPaused(assetId);
+    for (const inst of this.instances.values()) {
+      if (inst.assetId === assetId && !inst.destroyed && inst.video) {
+        try {
+          if (shouldPause) {
+            inst.video.pause();
+          } else if (inst.video.paused) {
+            inst.video.play().catch(() => {});
+          }
+        } catch {}
+      }
+    }
+  }
+
+  public getVideoMetrics(assetId?: string | null, entityId?: string): VideoRuntimeMetrics | null {
+    if (!assetId) return null;
+    for (const inst of this.instances.values()) {
+      if (inst.assetId === assetId && !inst.destroyed && inst.video) {
+        const vid = inst.video;
+        const paused = Boolean(vid.paused || (entityId && this.pausedEntityIds.has(entityId)));
+        let fps = paused ? 0 : 30;
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const quality = typeof (vid as any).getVideoPlaybackQuality === 'function'
+          ? (vid as any).getVideoPlaybackQuality()
+          : null;
+        if (quality && typeof quality.totalVideoFrames === 'number') {
+          const prev = this.videoFrameSamples.get(assetId);
+          if (prev && now > prev.timeMs + 250) {
+            const deltaFrames = quality.totalVideoFrames - prev.frames;
+            const deltaSec = (now - prev.timeMs) / 1000;
+            const measured = deltaSec > 0 && deltaFrames >= 0 ? Math.round(deltaFrames / deltaSec) : prev.fps;
+            fps = paused ? 0 : Math.max(0, Math.min(120, measured));
+            this.videoFrameSamples.set(assetId, { frames: quality.totalVideoFrames, timeMs: now, fps });
+          } else if (prev) {
+            fps = paused ? 0 : prev.fps;
+          } else {
+            this.videoFrameSamples.set(assetId, { frames: quality.totalVideoFrames, timeMs: now, fps });
+          }
+        }
+        return {
+          width: vid.videoWidth || 0,
+          height: vid.videoHeight || 0,
+          fps,
+          paused
+        };
+      }
+    }
+    return null;
+  }
+
   public getActiveVideoCount(): number {
-    return this.activeEntityVideos.size;
+    let playing = 0;
+    for (const id of this.activeEntityVideos) {
+      if (!this.pausedEntityIds.has(id)) playing++;
+    }
+    return playing;
+  }
+
+  public getActiveVideoEntityIds(): string[] {
+    return Array.from(this.activeEntityVideos).filter((id) => !this.pausedEntityIds.has(id));
+  }
+
+  public clearActiveEntityVideos() {
+    const hadAny = this.activeEntityVideos.size > 0 || this.pausedEntityIds.size > 0;
+    this.activeEntityVideos.clear();
+    this.entityAssetIds.clear();
+    this.pausedEntityIds.clear();
+    this.videoFrameSamples.clear();
+    if (hadAny) {
+      this.notifyWarning();
+    }
   }
 
   private getInstanceKey(assetId: string, chromaKey?: EntityChromaKey): string {

@@ -1,9 +1,31 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useGameStore } from '../../../stores/useGameStore';
 import { useUIStore } from '../../../stores/useUIStore';
 import { Lock, Unlock, Eye, EyeOff, Map as MapIcon, User, Box, ArrowUp, ArrowDown, Trash2, BrickWall, Sparkles, DoorClosed, Flame } from 'lucide-react';
-import { syncChannel } from '../../../modules/sync/syncChannel';
 import { useShallow } from 'zustand/react/shallow';
+import { getAllAssets } from '../../../db/dexie';
+import { isVideoOrAnimatedAsset, type AssetMediaInfo } from '../../../modules/media/videoManager';
+import { resolveTokenDisplayName } from '../../../utils/tokenName';
+import type { Entity } from '../../../types/entity';
+
+function getEntityFallbackName(type: Entity['type']): string {
+  switch (type) {
+    case 'map':
+      return 'Mapa sin nombre';
+    case 'object':
+      return 'Objeto sin nombre';
+    case 'effect':
+      return 'Efecto sin nombre';
+    case 'door':
+      return 'Puerta sin nombre';
+    case 'light':
+      return 'Luz sin nombre';
+    case 'wall':
+      return 'Pared sin nombre';
+    default:
+      return 'Token sin nombre';
+  }
+}
 
 export const LayersTab: React.FC = () => {
   const entities = useGameStore(
@@ -17,6 +39,33 @@ export const LayersTab: React.FC = () => {
   const selectedEntityIds = useUIStore((s) => s.selectedEntityIds);
   const selectEntity = useUIStore((s) => s.selectEntity);
   const clearSelection = useUIStore((s) => s.clearSelection);
+
+  const [assetsById, setAssetsById] = useState<Record<string, AssetMediaInfo>>({});
+
+  const assetIdsKey = useMemo(
+    () =>
+      Array.from(new Set(entities.map((e) => e.assetId).filter(Boolean)))
+        .sort()
+        .join('|'),
+    [entities]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    getAllAssets()
+      .then((assets) => {
+        if (cancelled) return;
+        const map: Record<string, AssetMediaInfo> = {};
+        for (const a of assets) {
+          map[a.id] = { name: a.name, type: a.type, mimeType: a.mimeType };
+        }
+        setAssetsById(map);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [assetIdsKey]);
 
   // Mostrar entidades en orden inverso (mayor zIndex arriba)
   const reversedEntities = [...entities].reverse();
@@ -67,6 +116,13 @@ export const LayersTab: React.FC = () => {
         {reversedEntities.map((entity, index) => {
           const isSelected = selectedEntityIds.includes(entity.id);
           const originalIndex = entities.length - 1 - index;
+          const assetInfo = entity.assetId ? assetsById[entity.assetId] : undefined;
+          const isVideo = isVideoOrAnimatedAsset(assetInfo);
+          const displayName = resolveTokenDisplayName(
+            entity.name,
+            assetInfo?.name,
+            getEntityFallbackName(entity.type)
+          );
 
           return (
             <div
@@ -79,9 +135,20 @@ export const LayersTab: React.FC = () => {
               }`}
             >
               {/* Icono y Nombre */}
-              <div className="flex items-center gap-2 min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 min-w-0 flex-1">
                 {getEntityIcon(entity.type)}
-                <span className="truncate font-medium text-xs">{entity.name}</span>
+                {isVideo && (
+                  <span
+                    className="shrink-0 text-[12px] leading-none"
+                    title="Asset de vídeo o GIF animado (WebM / MP4 / GIF)"
+                    aria-label="Vídeo"
+                  >
+                    🎞
+                  </span>
+                )}
+                <span className="truncate font-medium text-xs" title={displayName}>
+                  {displayName}
+                </span>
               </div>
 
               {/* Acciones: Ojo, Candado, Reordenar, Borrar */}

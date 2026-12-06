@@ -5,6 +5,7 @@ import { onlineRoomManager } from '../online/onlineRoomManager';
 export type SyncMessage =
   | { type: 'STATE_SYNC'; state: GameState; appVersion?: string; appBuildTime?: number }
   | { type: 'ENTITY_POS_SYNC'; id: string; x: number; y: number }
+  | { type: 'ENTITIES_POS_SYNC'; positions: Array<{ id: string; x: number; y: number }> }
   | { type: 'RULER_SYNC'; ruler: RulerState }
   | { type: 'CAMERA_SYNC'; camera: CameraState }
   | { type: 'PLAYER_CAMERA_CHANGED'; camera: CameraState }
@@ -15,6 +16,7 @@ export type SyncMessage =
   | { type: 'APP_RELOAD_REQUEST'; version?: string }
   | { type: 'DICE_ROLL_SYNC'; roll: DiceRollResult }
   | { type: 'TURN_ENDED_NOTICE'; message: string }
+  | { type: 'TV_PERF_REPORT'; currentFps: number; avgFps: number; timestamp: number }
   | { type: 'MASTER_HELLO'; id: string }
   | { type: 'MASTER_PRESENT'; id: string }
   | { type: 'MASTER_TAKEOVER'; id: string }
@@ -22,10 +24,34 @@ export type SyncMessage =
 
 const CHANNEL_NAME = 'vtt_offline_sync_channel';
 
+/**
+ * Filtra el estado antes de enviarlo a la pantalla de jugadores (TV):
+ * - Si la vista ampliada (spotlight) solo está abierta en el máster, no se envía a la TV.
+ * - Elimina `entity.dtp` de todas las entidades (estadísticas DTP son exclusivas del máster).
+ * - Filtra animaciones de muerte de tokens ocultos.
+ */
+export function filterStateForPlayers(state: GameState): GameState {
+  const sanitizedEntities = (state.entities || []).map((ent) => {
+    if (!('dtp' in ent)) return ent;
+    const { dtp: _dtp, ...rest } = ent;
+    return rest;
+  });
+
+  return {
+    ...state,
+    entities: sanitizedEntities,
+    spotlight: state.spotlight?.showOnPlayers ? { ...state.spotlight } : null,
+    deathAnimations: Array.isArray(state.deathAnimations)
+      ? state.deathAnimations.filter((ev) => ev.visibleToPlayers !== false)
+      : []
+  };
+}
+
 class SyncManager {
   private channel: BroadcastChannel | null = null;
   private stateListeners: Set<(state: GameState) => void> = new Set();
   private entityPosListeners: Set<(pos: { id: string; x: number; y: number }) => void> = new Set();
+  private entitiesPosListeners: Set<(positions: Array<{ id: string; x: number; y: number }>) => void> = new Set();
   private rulerListeners: Set<(ruler: RulerState) => void> = new Set();
   private cameraListeners: Set<(camera: CameraState) => void> = new Set();
   private playerCameraChangedListeners: Set<(camera: CameraState) => void> = new Set();
@@ -36,6 +62,7 @@ class SyncManager {
   private playerVersionListeners: Set<(info: { appVersion: string; appBuildTime: number }) => void> = new Set();
   private diceRollListeners: Set<(roll: DiceRollResult) => void> = new Set();
   private turnEndedNoticeListeners: Set<(message: string) => void> = new Set();
+  private tvPerfListeners: Set<(report: { currentFps: number; avgFps: number; timestamp: number }) => void> = new Set();
   private isDraggingActive = false;
 
   // Control de pestaña máster única
@@ -95,6 +122,9 @@ class SyncManager {
           case 'ENTITY_POS_SYNC':
             this.entityPosListeners.forEach((listener) => listener({ id: msg.id, x: msg.x, y: msg.y }));
             break;
+          case 'ENTITIES_POS_SYNC':
+            this.entitiesPosListeners.forEach((listener) => listener(msg.positions));
+            break;
           case 'RULER_SYNC':
             this.rulerListeners.forEach((listener) => listener(msg.ruler));
             break;
@@ -128,6 +158,15 @@ class SyncManager {
             break;
           case 'TURN_ENDED_NOTICE':
             this.turnEndedNoticeListeners.forEach((listener) => listener(msg.message));
+            break;
+          case 'TV_PERF_REPORT':
+            this.tvPerfListeners.forEach((listener) =>
+              listener({
+                currentFps: msg.currentFps,
+                avgFps: msg.avgFps,
+                timestamp: msg.timestamp
+              })
+            );
             break;
         }
       };
@@ -238,12 +277,13 @@ class SyncManager {
       try {
         const version = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : undefined;
         const buildTime = typeof __APP_BUILD_TIME__ !== 'undefined' ? Number(__APP_BUILD_TIME__) : undefined;
+        const playerState = filterStateForPlayers(state);
         this.channel.postMessage({
           type: 'STATE_SYNC',
           state: {
-            ...state,
-            appVersion: state.appVersion || version,
-            appBuildTime: state.appBuildTime || buildTime
+            ...playerState,
+            appVersion: playerState.appVersion || version,
+            appBuildTime: playerState.appBuildTime || buildTime
           },
           appVersion: version,
           appBuildTime: buildTime
@@ -276,6 +316,28 @@ class SyncManager {
   public onEntityPos(callback: (pos: { id: string; x: number; y: number }) => void): () => void {
     this.entityPosListeners.add(callback);
     return () => this.entityPosListeners.delete(callback);
+  }
+
+  public sendEntitiesPos(positions: Array<{ id: string; x: number; y: number }>) {
+    if (!this.canEmit || positions.length === 0) return;
+    if (this.channel) {
+      try {
+        this.channel.postMessage({ type: 'ENTITIES_POS_SYNC', positions });
+      } catch (err) {
+        console.error('[SyncManager] Error al enviar ENTITIES_POS_SYNC:', err);
+      }
+    }
+
+    if (onlineRoomManager.isRoomActive()) {
+      for (const pos of positions) {
+        onlineRoomManager.broadcastEntityPos(pos.id, pos.x, pos.y);
+      }
+    }
+  }
+
+  public onEntitiesPos(callback: (positions: Array<{ id: string; x: number; y: number }>) => void): () => void {
+    this.entitiesPosListeners.add(callback);
+    return () => this.entitiesPosListeners.delete(callback);
   }
 
   public sendRuler(ruler: RulerState) {
@@ -425,6 +487,26 @@ class SyncManager {
   public onTurnEndedNotice(callback: (message: string) => void): () => void {
     this.turnEndedNoticeListeners.add(callback);
     return () => this.turnEndedNoticeListeners.delete(callback);
+  }
+
+  public sendTvPerfReport(currentFps: number, avgFps: number) {
+    if (this.channel) {
+      try {
+        this.channel.postMessage({
+          type: 'TV_PERF_REPORT',
+          currentFps,
+          avgFps,
+          timestamp: Date.now()
+        });
+      } catch {}
+    }
+  }
+
+  public onTvPerfReport(
+    callback: (report: { currentFps: number; avgFps: number; timestamp: number }) => void
+  ): () => void {
+    this.tvPerfListeners.add(callback);
+    return () => this.tvPerfListeners.delete(callback);
   }
 }
 

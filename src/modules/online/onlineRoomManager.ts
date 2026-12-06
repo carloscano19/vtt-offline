@@ -104,13 +104,14 @@ export async function decompressString(base64Str: string): Promise<string> {
  * - Omite cualquier entidad con visibleToPlayers === false.
  * - Enmascara puertas con llave como puertas normales cerradas.
  * - Filtra estados de tokens no visibles.
+ * - Elimina `entity.dtp` de todas las entidades (ficha DTP es exclusiva del máster).
  * - Elimina masterCamera, historial (past, future).
  */
 export function filterStateForRemote(game: GameState): GameState {
   const filteredEntities = (game.entities || [])
     .filter((ent) => ent.visibleToPlayers !== false)
     .map((ent) => {
-      const copy = { ...ent };
+      const { dtp: _dtp, ...copy } = ent;
       if (copy.type === 'door' && copy.door) {
         copy.door = {
           ...copy.door,
@@ -126,7 +127,11 @@ export function filterStateForRemote(game: GameState): GameState {
   return {
     ...game,
     entities: filteredEntities,
-    masterCamera: { ...game.playerCamera }
+    masterCamera: { ...game.playerCamera },
+    spotlight: game.spotlight?.showOnPlayers ? { ...game.spotlight } : null,
+    deathAnimations: Array.isArray(game.deathAnimations)
+      ? game.deathAnimations.filter((ev) => ev.visibleToPlayers !== false)
+      : []
   };
 }
 
@@ -319,6 +324,11 @@ class OnlineRoomManager {
     const neededAssetIds = new Set<string>();
     for (const ent of filteredGame.entities) {
       if (ent.assetId) neededAssetIds.add(ent.assetId);
+    }
+
+    // 1b. Extraer assetId de la vista ampliada si está activa para jugadores
+    if (filteredGame.spotlight?.showOnPlayers && filteredGame.spotlight.assetId) {
+      neededAssetIds.add(filteredGame.spotlight.assetId);
     }
 
     // 2. Extraer assetId de la pista de música que esté sonando
@@ -636,6 +646,9 @@ class OnlineRoomManager {
         });
 
         invalidateCachedTexture(id);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('vtt:asset-downloaded', { detail: { assetId: id } }));
+        }
       } catch (err) {
         console.warn(`[onlineRoomManager] Error descargando asset ${id}:`, err);
       }

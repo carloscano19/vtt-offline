@@ -1,7 +1,7 @@
 import { Container, Sprite, Graphics, Text, TextStyle, Texture, ColorMatrixFilter } from 'pixi.js';
 import { Entity, TokenSide, Point2D, EntityAnimations, computePivotTransform } from '../../types/entity';
-import { ExploredMultiPolygon, TokenNameVisibility } from '../../types/game';
-import { getTextureForAsset, getGifDataForAsset, getCachedTexture } from '../utils/textureCache';
+import { ExploredMultiPolygon, TokenNameVisibility, TokenStatusPosition } from '../../types/game';
+import { getTextureForAsset, getGifDataForAsset, getCachedTexture, isAssetPlayingVideo } from '../utils/textureCache';
 import { TokenVisibility } from '../../modules/vision/visibilityPolygon';
 import { isPointInMultiPolygon } from '../../modules/vision/fogRegions';
 import { getFrameTextureForTime, AnimatedGifData } from '../../modules/media/gifDecoder';
@@ -46,6 +46,41 @@ const STATUS_ABBREVIATIONS: Record<string, string> = {
   Acelerado: 'Acel'
 };
 
+export const STATUS_DEFAULT_CUSTOM_COLOR = 0x475569;
+
+export const STATUS_COLORS: Record<string, number> = {
+  Sangrando: 0xdc2626,
+  Quemado: 0xea580c,
+  Inconsciente: 0x881337,
+  Envenenado: 0x9333ea,
+  Aturdido: 0xeab308,
+  Cegado: 0xb45309,
+  Ensordecido: 0xa16207,
+  Asustado: 0xa21caf,
+  Derribado: 0xc2410c,
+  Paralizado: 0xbe123c,
+  Petrificado: 0x57534e,
+  Incapacitado: 0x9f1239,
+  Restringido: 0x92400e,
+  Agarrado: 0x9a3412,
+  Agotamiento: 0x7f1d1d,
+  Congelado: 0x0284c7,
+  Hechizado: 0x7c3aed,
+  Invisible: 0x4f46e5,
+  Bendecido: 0xca8a04,
+  Acelerado: 0x059669
+};
+
+export function getStatusFillColor(statusType: string): number {
+  return STATUS_COLORS[statusType] ?? STATUS_DEFAULT_CUSTOM_COLOR;
+}
+
+function getStatusTextColor(statusType: string): string {
+  // Amarillo vivo (Aturdido) necesita texto oscuro para alto contraste
+  if (statusType === 'Aturdido') return '#0f172a';
+  return '#ffffff';
+}
+
 export class TokensLayer extends Container {
   private isMaster: boolean;
   private containerMap: Map<string, Container> = new Map();
@@ -54,13 +89,107 @@ export class TokensLayer extends Container {
   private animTime = 0;
   private gridSize = 70;
   private cameraZoom = 1.0;
+  private playfieldLayer: Container | null = null;
   private highlightLayer: Container | null = null;
   private showAnimCtrl = new ShowAnimationController();
   private prevVisibleMap = new Map<string, boolean>();
   private tokenNameVisibility: TokenNameVisibility = 'master_only';
+  private tokenStatusPosition: TokenStatusPosition = 'center';
+  private deathFadeMap = new Map<string, number>();
+  private hoveredEntityId: string | null = null;
+  private lastEntityMap = new Map<string, Entity>();
+  private lastSelectedIdSet = new Set<string>();
+  private lastIsPlayerPreview = false;
+
+  public setHoveredEntityId(id: string | null) {
+    const nextId = this.isMaster ? id : null;
+    if (this.hoveredEntityId === nextId) return;
+    const prevId = this.hoveredEntityId;
+    this.hoveredEntityId = nextId;
+
+    // Redibujar únicamente el token que perdió y el que ganó el resaltado (sin recalcular visión/niebla)
+    for (const targetId of [prevId, nextId]) {
+      if (!targetId) continue;
+      const container = this.containerMap.get(targetId);
+      const entity = this.lastEntityMap.get(targetId);
+      if (container && !container.destroyed && entity) {
+        this.updateEntityVisuals(
+          container,
+          entity,
+          this.lastSelectedIdSet.has(targetId),
+          this.lastIsPlayerPreview
+        );
+      }
+    }
+  }
+
+  public applyDeathFade(entityId: string, alphaMult: number) {
+    const clamped = Math.max(0, Math.min(1, alphaMult));
+    this.deathFadeMap.set(entityId, clamped);
+    const container = this.containerMap.get(entityId);
+    if (container && !container.destroyed) {
+      const baseAlpha = (container as any)._baseAlpha ?? container.alpha;
+      container.alpha = baseAlpha * clamped;
+    }
+  }
+
+  /**
+   * Fase de anticipación de cinemática de muerte: el token tiembla, se encoge ligeramente
+   * y se tiñe/ilumina con el color del efecto antes de estallar.
+   */
+  public applyDeathAnticipation(
+    entityId: string,
+    opts: { offsetX: number; offsetY: number; scaleMult: number; tintColor?: number } | null
+  ) {
+    const container = this.containerMap.get(entityId);
+    if (!container || container.destroyed) return;
+    const entity = this.lastEntityMap.get(entityId);
+    const sprite = container.getChildByLabel('sprite') as Sprite | null;
+
+    if (!opts) {
+      if (entity) {
+        container.x = entity.x;
+        container.y = entity.y;
+        container.scale.set(entity.scaleX, entity.scaleY);
+      }
+      if (sprite) {
+        sprite.tint = 0xffffff;
+      }
+      return;
+    }
+
+    const baseX = entity ? entity.x : container.x;
+    const baseY = entity ? entity.y : container.y;
+    const baseSx = entity ? entity.scaleX : container.scale.x;
+    const baseSy = entity ? entity.scaleY : container.scale.y;
+
+    container.x = baseX + opts.offsetX;
+    container.y = baseY + opts.offsetY;
+    container.scale.set(baseSx * opts.scaleMult, baseSy * opts.scaleMult);
+    if (sprite && typeof opts.tintColor === 'number') {
+      sprite.tint = opts.tintColor;
+    }
+  }
+
+  public clearDeathFade(entityId: string) {
+    this.applyDeathAnticipation(entityId, null);
+    if (!this.deathFadeMap.has(entityId)) return;
+    this.deathFadeMap.delete(entityId);
+    const container = this.containerMap.get(entityId);
+    if (container && !container.destroyed) {
+      const baseAlpha = (container as any)._baseAlpha;
+      if (typeof baseAlpha === 'number') {
+        container.alpha = baseAlpha;
+      }
+    }
+  }
 
   public setTokenNameVisibility(visibility: TokenNameVisibility) {
     this.tokenNameVisibility = visibility;
+  }
+
+  public setTokenStatusPosition(position: TokenStatusPosition) {
+    this.tokenStatusPosition = position;
   }
 
   constructor(isMaster: boolean) {
@@ -76,6 +205,10 @@ export class TokensLayer extends Container {
         }
       });
     }
+  }
+
+  public setPlayfieldLayer(layer: Container) {
+    this.playfieldLayer = layer;
   }
 
   public setHighlightLayer(layer: Container) {
@@ -130,7 +263,13 @@ export class TokensLayer extends Container {
   ) {
     this.gridSize = gridSize > 0 ? gridSize : 70;
     this.cameraZoom = cameraZoom > 0 ? cameraZoom : 1.0;
+    this.lastSelectedIdSet = new Set(selectedIds);
+    this.lastIsPlayerPreview = isPlayerPreview;
     const tokenEntities = entities.filter((e) => e.type === 'token' || e.type === 'object');
+    this.lastEntityMap.clear();
+    for (const ent of tokenEntities) {
+      this.lastEntityMap.set(ent.id, ent);
+    }
     const currentIds = new Set<string>();
     this.currentEntityIds = currentIds;
 
@@ -174,7 +313,8 @@ export class TokensLayer extends Container {
         entityContainer = new Container();
         entityContainer.label = entity.id;
         this.containerMap.set(entity.id, entityContainer);
-        const targetParent = (entity.highlightInDarkness && this.highlightLayer) ? this.highlightLayer : this;
+        const defaultParent = this.playfieldLayer || this;
+        const targetParent = (entity.highlightInDarkness && this.highlightLayer) ? this.highlightLayer : defaultParent;
         targetParent.addChild(entityContainer);
 
         const ck = entity.chromaKey;
@@ -190,6 +330,7 @@ export class TokensLayer extends Container {
         if (initialTex && entity.assetId) {
           (entityContainer as any)._loadedAssetId = entity.assetId;
           (entityContainer as any)._loadedCkKey = currentCkKey;
+          videoManager.syncActiveEntityVideo(entity.id, isAssetPlayingVideo(entity.assetId), entity.assetId);
         }
 
         // Crear Graphics para anillo de bando y selección
@@ -238,7 +379,9 @@ export class TokensLayer extends Container {
           currentLoadedAssetId !== entity.assetId ||
           prevCkKey !== currentCkKey);
 
-      if (needsReload) {
+      if (!entity.assetId) {
+        videoManager.unregisterActiveEntityVideo(entity.id);
+      } else if (needsReload) {
         (entityContainer as any)._isLoadingAssetId = entity.assetId;
         (entityContainer as any)._isLoadingCkKey = currentCkKey;
 
@@ -250,22 +393,27 @@ export class TokensLayer extends Container {
           (entityContainer as any)._loadedCkKey = currentCkKey;
           (entityContainer as any)._isLoadingAssetId = null;
           (entityContainer as any)._isLoadingCkKey = null;
+          videoManager.syncActiveEntityVideo(entity.id, isAssetPlayingVideo(entity.assetId), entity.assetId);
           this.updateEntityVisuals(entityContainer, entity, selectedIds.includes(entity.id));
         } else {
+          const targetAssetId = entity.assetId!;
           // Comprobar si es un GIF animado
-          getGifDataForAsset(entity.assetId!, ck).then((gifData) => {
+          getGifDataForAsset(targetAssetId, ck).then((gifData) => {
             if (gifData && entityContainer && !entityContainer.destroyed) {
               (entityContainer as any)._gifData = gifData;
+              if (gifData.textures.length > 1) {
+                videoManager.registerActiveEntityVideo(entity.id, targetAssetId);
+              }
             }
           });
 
-          // Registrar vídeo si aplica
-          videoManager.registerActiveEntityVideo(entity.id);
-
-          getTextureForAsset(entity.assetId!, ck).then((tex) => {
+          getTextureForAsset(targetAssetId, ck).then((tex) => {
             (entityContainer as any)._isLoadingAssetId = null;
             (entityContainer as any)._isLoadingCkKey = null;
             if (tex && entityContainer && !entityContainer.destroyed) {
+              (entityContainer as any)._loadedAssetId = targetAssetId;
+              (entityContainer as any)._loadedCkKey = currentCkKey;
+              videoManager.syncActiveEntityVideo(entity.id, isAssetPlayingVideo(targetAssetId), targetAssetId);
               const innerSp = entityContainer.getChildByLabel('sprite') as Sprite;
               if (innerSp) {
                 innerSp.texture = tex;
@@ -296,7 +444,8 @@ export class TokensLayer extends Container {
       }
 
       // Si cambia el ajuste highlightInDarkness, mover el contenedor a la capa adecuada
-      const targetParent = (entity.highlightInDarkness && this.highlightLayer) ? this.highlightLayer : this;
+      const defaultParent = this.playfieldLayer || this;
+      const targetParent = (entity.highlightInDarkness && this.highlightLayer) ? this.highlightLayer : defaultParent;
       if (entityContainer.parent !== targetParent) {
         if (entityContainer.parent) {
           entityContainer.parent.removeChild(entityContainer);
@@ -308,13 +457,18 @@ export class TokensLayer extends Container {
       const entityOpacity = typeof entity.opacity === 'number' ? entity.opacity : 1.0;
       (entityContainer as any)._entityOpacity = entityOpacity;
 
+      const deathMult = this.deathFadeMap.get(entity.id) ?? 1.0;
       if (this.isMaster && !isPlayerPreview) {
-        entityContainer.alpha = (entity.visibleToPlayers ? 1.0 : 0.45) * entityOpacity;
+        const baseAlpha = (entity.visibleToPlayers ? 1.0 : 0.45) * entityOpacity;
+        (entityContainer as any)._baseAlpha = baseAlpha;
+        entityContainer.alpha = baseAlpha * deathMult;
         entityContainer.visible = true;
       } else {
         const fade = this.fadeMap.get(entity.id);
         const f = fade ? fade.current : 1.0;
-        entityContainer.alpha = entityOpacity * f;
+        const baseAlpha = entityOpacity * f;
+        (entityContainer as any)._baseAlpha = baseAlpha;
+        entityContainer.alpha = baseAlpha * deathMult;
         entityContainer.visible = f > 0.001;
       }
 
@@ -408,6 +562,17 @@ export class TokensLayer extends Container {
       }
     }
 
+    // 2.b. Resaltado en el mapa al pasar el ratón por su tarjeta en el panel DTP (solo máster)
+    if (this.isMaster && !isPlayerPreview && this.hoveredEntityId === entity.id) {
+      const outerStroke = Math.max(4, (10 / cameraZoom) * invSx);
+      const innerStroke = Math.max(2, (4 / cameraZoom) * invSx);
+      const hoverOffset = (6 / cameraZoom) * invSx;
+      ring.circle(0, 0, radius + hoverOffset);
+      ring.stroke({ width: outerStroke, color: 0xfbbf24, alpha: 0.38 });
+      ring.circle(0, 0, radius + hoverOffset);
+      ring.stroke({ width: innerStroke, color: 0xfef08a, alpha: 1.0 });
+    }
+
     // 3. Gestión de estados para tokens (borde rojo sutil y badges apilados)
     let statusesContainer = container.getChildByLabel('statuses') as Container;
     if (!statusesContainer) {
@@ -429,75 +594,162 @@ export class TokensLayer extends Container {
         ring.stroke({ width: redStroke, color: 0xef4444, alpha: 0.9 });
       }
 
-      statusesContainer.removeChildren();
       if (visibleStatuses.length > 0) {
         statusesContainer.visible = true;
         statusesContainer.rotation = -entity.rotation;
         statusesContainer.scale.x = (entity.scaleX < 0 ? -1 : 1) * invSx;
         statusesContainer.scale.y = (entity.scaleY < 0 ? -1 : 1) * invSy;
 
-        // Situar el contenedor ENCIMA del token en el espacio del mundo
-        const gap = Math.max(6, 8 / cameraZoom);
-        const worldDy = worldRadius + gap;
-        const rot = entity.rotation;
-        const cosR = Math.cos(rot);
-        const sinR = Math.sin(rot);
-        statusesContainer.x = (-worldDy * sinR) / entity.scaleX;
-        statusesContainer.y = (-worldDy * cosR) / entity.scaleY;
-
-        // Altura de texto: ~0.11 * gridSize (la mitad del anterior, mínimo 7 px en pantalla)
-        const targetTextHeight = Math.max(7 / cameraZoom, 0.11 * gridSize);
-        const fontSize = Math.round(targetTextHeight);
-        const pillH = Math.round(fontSize * 1.35);
-        const pillPadX = Math.round(fontSize * 0.4);
-
-        const compactLabel = visibleStatuses
-          .map((s) => {
-            const abbrev = STATUS_ABBREVIATIONS[s.type] || (s.type.length > 4 ? s.type.slice(0, 4) : s.type);
-            const turnsText = s.turnsRemaining !== null ? s.turnsRemaining : '∞';
-            return `${abbrev} ${turnsText}`;
-          })
-          .join(' · ');
-
-        const t = new Text({
-          text: compactLabel,
-          style: new TextStyle({
-            fontFamily: 'system-ui, -apple-system, sans-serif',
-            fontSize,
-            fontWeight: 'bold',
-            fill: '#ffffff'
-          })
-        });
-
-        const measuredW = typeof document !== 'undefined' ? t.width : compactLabel.length * (fontSize * 0.6);
-        const measuredH = typeof document !== 'undefined' ? t.height : fontSize * 1.2;
-        const pillW = Math.round(measuredW + pillPadX * 2);
-        const bg = new Graphics();
-        const cornerRadius = Math.max(3, Math.round(fontSize * 0.3));
-        bg.roundRect(0, 0, pillW, pillH, cornerRadius);
-        bg.fill({ color: 0xdc2626, alpha: 0.9 });
-        bg.stroke({ width: Math.max(1, 1 / cameraZoom), color: 0xffffff, alpha: 0.4 });
-
-        const badgeItem = new Container();
-        badgeItem.addChild(bg);
-        t.x = pillPadX;
-        t.y = Math.round((pillH - measuredH) / 2);
-        badgeItem.addChild(t);
-
-        // Centrado horizontalmente y colocado encima del token
-        badgeItem.x = -Math.round(pillW / 2);
-        badgeItem.y = -pillH;
-
-        if (this.isMaster && !isPlayerPreview && visibleStatuses.every((s) => !s.visibleToPlayers)) {
-          badgeItem.alpha = 0.55;
+        const isCentered = this.tokenStatusPosition !== 'above';
+        if (isCentered) {
+          // Centrado directamente sobre el token para máxima legibilidad en máster y TV
+          statusesContainer.x = 0;
+          statusesContainer.y = 0;
+        } else {
+          // Modo "Arriba del token": sobre el borde superior en el espacio del mundo
+          const gap = Math.max(6, 8 / cameraZoom);
+          const worldDy = worldRadius + gap;
+          const rot = entity.rotation;
+          const cosR = Math.cos(rot);
+          const sinR = Math.sin(rot);
+          statusesContainer.x = (-worldDy * sinR) / entity.scaleX;
+          statusesContainer.y = (-worldDy * cosR) / entity.scaleY;
         }
 
-        statusesContainer.addChild(badgeItem);
+        // Tamaño grande en el centro del token (~0.24 * gridSize, mín. 13 px en pantalla)
+        // o compacto pero legible arriba del token (~0.16 * gridSize, mín. 10 px)
+        const targetTextHeight = isCentered
+          ? Math.max(13 / cameraZoom, 0.24 * gridSize)
+          : Math.max(10 / cameraZoom, 0.16 * gridSize);
+        const fontSize = Math.round(targetTextHeight);
+        const pillPadX = Math.round(fontSize * (isCentered ? 0.45 : 0.4));
+        const pillPadY = Math.round(fontSize * (isCentered ? 0.26 : 0.2));
+        const strokeW = Math.max(isCentered ? 1.5 : 1, Math.round(((isCentered ? 2 : 1.2) / cameraZoom) * 10) / 10);
+        const cornerRadius = Math.max(4, Math.round(fontSize * 0.35));
+
+        type CachedStatusPill = {
+          badgeItem: Container;
+          bg: Graphics;
+          text: Text;
+          lastKey: string;
+          width: number;
+          height: number;
+        };
+
+        let pillPool = (statusesContainer as any)._pillPool as CachedStatusPill[] | undefined;
+        if (!pillPool) {
+          pillPool = [];
+          (statusesContainer as any)._pillPool = pillPool;
+        }
+
+        const activePills: CachedStatusPill[] = [];
+        for (let i = 0; i < visibleStatuses.length; i++) {
+          const s = visibleStatuses[i];
+          const abbrev = STATUS_ABBREVIATIONS[s.type] || (s.type.length > 4 ? s.type.slice(0, 4) : s.type);
+          const turnsText = s.turnsRemaining !== null ? s.turnsRemaining : '∞';
+          const label = `${abbrev} ${turnsText}`;
+          const fillColor = getStatusFillColor(s.type);
+          const textColor = getStatusTextColor(s.type);
+          const pillAlpha =
+            this.isMaster && !isPlayerPreview && s.visibleToPlayers === false ? 0.55 : 1.0;
+
+          const pillKey = `${this.tokenStatusPosition}|${label}|${fontSize}|${fillColor}|${textColor}|${strokeW}|${pillAlpha}`;
+
+          let pill = pillPool[i];
+          if (!pill) {
+            const badgeItem = new Container();
+            const bg = new Graphics();
+            const text = new Text({
+              text: label,
+              style: new TextStyle({
+                fontFamily: 'system-ui, -apple-system, sans-serif',
+                fontSize,
+                fontWeight: 'bold',
+                fill: textColor,
+                align: 'center'
+              })
+            });
+            badgeItem.addChild(bg);
+            badgeItem.addChild(text);
+            statusesContainer.addChild(badgeItem);
+            pill = { badgeItem, bg, text, lastKey: '', width: 0, height: 0 };
+            pillPool.push(pill);
+          }
+
+          pill.badgeItem.visible = true;
+
+          if (pill.lastKey !== pillKey) {
+            pill.lastKey = pillKey;
+            if (pill.text.text !== label) {
+              pill.text.text = label;
+            }
+            if (pill.text.style.fontSize !== fontSize) {
+              pill.text.style.fontSize = fontSize;
+            }
+            if (pill.text.style.fill !== textColor) {
+              pill.text.style.fill = textColor;
+            }
+
+            const measuredW = typeof document !== 'undefined' ? pill.text.width : label.length * (fontSize * 0.6);
+            const measuredH = typeof document !== 'undefined' ? pill.text.height : fontSize * 1.2;
+            const pillW = Math.round(measuredW + pillPadX * 2);
+            const pillH = Math.round(measuredH + pillPadY * 2);
+
+            pill.bg.clear();
+            pill.bg.roundRect(0, 0, pillW, pillH, cornerRadius);
+            pill.bg.fill({ color: fillColor, alpha: isCentered ? 0.94 : 0.92 });
+            pill.bg.stroke({ width: strokeW, color: 0xffffff, alpha: isCentered ? 0.9 : 0.55 });
+
+            pill.text.x = Math.round((pillW - measuredW) / 2);
+            pill.text.y = Math.round((pillH - measuredH) / 2);
+            pill.badgeItem.alpha = pillAlpha;
+            (pill.badgeItem as any)._fillColor = fillColor;
+            (pill.bg as any)._fillColor = fillColor;
+
+            pill.width = pillW;
+            pill.height = pillH;
+          }
+
+          activePills.push(pill);
+        }
+
+        // Ocultar píldoras sobrantes del pool sin destruir ni filtrar texturas GPU
+        for (let i = visibleStatuses.length; i < pillPool.length; i++) {
+          pillPool[i].badgeItem.visible = false;
+        }
+
+        // Distribuir en 1 fila (1-2 estados) o en 2 filas (3 o más estados)
+        const rows: CachedStatusPill[][] =
+          activePills.length >= 3
+            ? [
+                activePills.slice(0, Math.ceil(activePills.length / 2)),
+                activePills.slice(Math.ceil(activePills.length / 2))
+              ]
+            : [activePills];
+
+        const gapX = Math.max(3, Math.round(fontSize * 0.25));
+        const gapY = Math.max(3, Math.round(fontSize * 0.22));
+        const rowHeights = rows.map((r) => Math.max(...r.map((p) => p.height)));
+        const totalHeight = rowHeights.reduce((a, b) => a + b, 0) + gapY * (rows.length - 1);
+
+        let curY = isCentered ? -Math.round(totalHeight / 2) : -totalHeight;
+        for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+          const row = rows[rIdx];
+          const rowW = row.reduce((acc, p) => acc + p.width, 0) + gapX * (row.length - 1);
+          let curX = -Math.round(rowW / 2);
+          const rowH = rowHeights[rIdx];
+
+          for (const pill of row) {
+            pill.badgeItem.x = curX;
+            pill.badgeItem.y = curY + Math.round((rowH - pill.height) / 2);
+            curX += pill.width + gapX;
+          }
+          curY += rowH + gapY;
+        }
       } else {
         statusesContainer.visible = false;
       }
     } else {
-      statusesContainer.removeChildren();
       statusesContainer.visible = false;
     }
 
@@ -532,7 +784,9 @@ export class TokensLayer extends Container {
     }
 
     if (nameText) {
-      nameText.text = entity.name;
+      if (nameText.text !== entity.name) {
+        nameText.text = entity.name;
+      }
       let showName = entity.type === 'token';
       if (entity.hideName) {
         showName = false;
@@ -545,22 +799,30 @@ export class TokensLayer extends Container {
       }
       nameText.visible = showName;
 
-      nameText.rotation = -entity.rotation;
-      nameText.scale.x = (entity.scaleX < 0 ? -1 : 1) * invSx;
-      nameText.scale.y = (entity.scaleY < 0 ? -1 : 1) * invSy;
+      if (showName) {
+        nameText.rotation = -entity.rotation;
+        nameText.scale.x = (entity.scaleX < 0 ? -1 : 1) * invSx;
+        nameText.scale.y = (entity.scaleY < 0 ? -1 : 1) * invSy;
 
-      // Situar el nombre debajo del token en el espacio del mundo
-      const nameGap = Math.max(5, 6 / cameraZoom);
-      const worldDy = worldRadius + nameGap;
-      const rot = entity.rotation;
-      const cosR = Math.cos(rot);
-      const sinR = Math.sin(rot);
-      nameText.x = (worldDy * sinR) / entity.scaleX;
-      nameText.y = (worldDy * cosR) / entity.scaleY;
+        // Situar el nombre debajo del token en el espacio del mundo
+        const nameGap = Math.max(5, 6 / cameraZoom);
+        const worldDy = worldRadius + nameGap;
+        const rot = entity.rotation;
+        const cosR = Math.cos(rot);
+        const sinR = Math.sin(rot);
+        nameText.x = (worldDy * sinR) / entity.scaleX;
+        nameText.y = (worldDy * cosR) / entity.scaleY;
 
-      const nameFontSize = Math.max(11 / cameraZoom, 0.18 * gridSize);
-      nameText.style.fontSize = Math.round(nameFontSize);
-      nameText.style.stroke = { color: '#000000', width: Math.max(2, 3 / cameraZoom) };
+        const roundedNameFontSize = Math.round(Math.max(11 / cameraZoom, 0.18 * gridSize));
+        const strokeWidth = Math.round(Math.max(2, 3 / cameraZoom) * 10) / 10;
+        if (nameText.style.fontSize !== roundedNameFontSize) {
+          nameText.style.fontSize = roundedNameFontSize;
+        }
+        if ((nameText as any)._lastStrokeWidth !== strokeWidth) {
+          (nameText as any)._lastStrokeWidth = strokeWidth;
+          nameText.style.stroke = { color: '#000000', width: strokeWidth };
+        }
+      }
     }
   }
 
@@ -573,11 +835,11 @@ export class TokensLayer extends Container {
     const now = Date.now();
     const effectiveGrid = gridSize > 0 ? gridSize : 70;
 
-    for (const [, container] of this.containerMap.entries()) {
-      // 1. Frame sincronizado de GIF
+    for (const [id, container] of this.containerMap.entries()) {
+      // 1. Frame sincronizado de GIF (respeta pausa desde panel Rendimiento / Modo ligero)
       const gifData = (container as any)._gifData as AnimatedGifData | undefined;
       const sprite = container.getChildByLabel('sprite') as Sprite;
-      if (gifData && sprite && gifData.textures.length > 0) {
+      if (gifData && sprite && gifData.textures.length > 0 && !videoManager.isEntityVideoPaused(id)) {
         sprite.texture = getFrameTextureForTime(gifData, now);
       }
 

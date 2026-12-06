@@ -1,10 +1,12 @@
 import { Texture } from 'pixi.js';
 
+export const GRADIENT_TEXTURE_SIZE = 512;
+
 const dimGradientCache = new Map<number, Texture>();
 const tintGradientCache = new Map<number, Texture>();
 
 /**
- * Genera o recupera de caché una textura continua de degradado radial (256x256):
+ * Genera o recupera de caché una textura continua de degradado radial (512x512):
  * - Desde r = 0 hasta r = ratio: completamente transparente (alpha = 0).
  * - Desde r = ratio hasta r = 1: transición continua suave (curva coseno C1 sin escalones ni líneas) de 0 a 1.
  * - En r = 1 y fuera de r = 1 (esquinas del canvas): alpha = 1.0 (opaco total).
@@ -21,7 +23,7 @@ export function getDimRadialGradientTexture(ratio: number): Texture {
     return Texture.WHITE;
   }
 
-  const size = 256;
+  const size = GRADIENT_TEXTURE_SIZE;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -35,7 +37,7 @@ export function getDimRadialGradientTexture(ratio: number): Texture {
   const r1 = cx;
 
   const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r1);
-  const steps = 64;
+  const steps = 128;
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
     let smoothAlpha = 0;
@@ -70,7 +72,7 @@ export function getTintRadialGradientTexture(ratio: number): Texture {
     return Texture.WHITE;
   }
 
-  const size = 256;
+  const size = GRADIENT_TEXTURE_SIZE;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -84,7 +86,7 @@ export function getTintRadialGradientTexture(ratio: number): Texture {
   const r1 = cx;
 
   const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r1);
-  const steps = 64;
+  const steps = 128;
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
     let smoothAlpha = 1.0;
@@ -129,7 +131,7 @@ export function getConeTintGradientTexture(ratio: number, coneAngleDeg: number):
     return Texture.WHITE;
   }
 
-  const size = 256;
+  const size = GRADIENT_TEXTURE_SIZE;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;

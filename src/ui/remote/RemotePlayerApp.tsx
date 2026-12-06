@@ -8,13 +8,23 @@ import { movementManager } from '../../modules/movement/movementManager';
 import { movementSound } from '../../modules/movement/movementSound';
 import { DicePanel } from '../dice/DicePanel';
 import { DiceRollOverlay } from '../dice/DiceRollOverlay';
-import { Maximize2, Minimize2, Volume2, VolumeX, Crosshair, User, AlertCircle, Wifi, WifiOff, Dices, Pause, CheckCircle2 } from 'lucide-react';
+import { TokenSpotlightModal } from '../common/TokenSpotlightModal';
+import { RemotePrivateMessageLayer } from './RemotePrivateMessageLayer';
+import {
+  clearPersonalPlayerSession,
+  loadPersonalPlayerSession,
+  privateMessagingManager,
+  savePersonalPlayerSession,
+  type PlayerPrivateSnapshot
+} from '../../modules/online/privateMessagingManager';
+import { Maximize2, Minimize2, Volume2, VolumeX, Crosshair, User, AlertCircle, Wifi, WifiOff, Dices, Pause, CheckCircle2, Mail, MessageSquare } from 'lucide-react';
 
 interface RemotePlayerAppProps {
   roomCode: string;
+  initialSecret?: string;
 }
 
-export const RemotePlayerApp: React.FC<RemotePlayerAppProps> = ({ roomCode }) => {
+export const RemotePlayerApp: React.FC<RemotePlayerAppProps> = ({ roomCode, initialSecret }) => {
   const setGame = useGameStore((s) => s.setGame);
   const setPlayerCamera = useGameStore((s) => s.setPlayerCamera);
   const playerCamera = useGameStore((s) => s.game.playerCamera);
@@ -22,7 +32,27 @@ export const RemotePlayerApp: React.FC<RemotePlayerAppProps> = ({ roomCode }) =>
   const music = useGameStore((s) => s.game.music);
   const remotePlayersFrozen = useGameStore((s) => s.game.remotePlayersFrozen);
 
+  // Resolver secreto personal (de la URL ?p=... o de localStorage si coincide con la sala)
+  const [personalSecret, setPersonalSecret] = useState<string | null>(() => {
+    const saved = loadPersonalPlayerSession();
+    if (initialSecret && initialSecret.trim()) {
+      return initialSecret.trim();
+    }
+    if (saved && saved.roomCode === roomCode && saved.secret) {
+      return saved.secret;
+    }
+    return null;
+  });
+
+  // En RemotePlayerApp ("Jugador remoto (con mapa)"), la preferencia guardada es con mapa (messagesOnly: false)
+  // salvo que el usuario cambie explícitamente a solo mensajes desde dentro de la app.
+  const [messagesOnly, setMessagesOnly] = useState<boolean>(false);
+
   const [savedName, setSavedName] = useState<string>(() => {
+    const saved = loadPersonalPlayerSession();
+    if (saved && saved.roomCode === roomCode && saved.playerName) {
+      return saved.playerName;
+    }
     try {
       return localStorage.getItem('vtt_remote_player_name') || '';
     } catch {
@@ -30,7 +60,13 @@ export const RemotePlayerApp: React.FC<RemotePlayerAppProps> = ({ roomCode }) =>
     }
   });
   const [nameInput, setNameInput] = useState(savedName);
-  const [isJoined, setIsJoined] = useState(Boolean(savedName));
+  // Si el móvil entra con su enlace personal (?play=CÓDIGO&p=SECRETO), entra automáticamente sin pedir nombre
+  const [isJoined, setIsJoined] = useState(Boolean(savedName || personalSecret));
+
+  const [pmSnapshot, setPmSnapshot] = useState<PlayerPrivateSnapshot>(() =>
+    privateMessagingManager.getPlayerSnapshot()
+  );
+  const [showPmDrawer, setShowPmDrawer] = useState(false);
 
   const [connectionStatus, setConnectionStatus] = useState<'connected' | 'connecting' | 'disconnected'>('connecting');
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -40,23 +76,111 @@ export const RemotePlayerApp: React.FC<RemotePlayerAppProps> = ({ roomCode }) =>
 
   const hasCenteredInitiallyRef = useRef(false);
 
+  // Guardar enlace personal en localStorage al recibirlo para reconexión automática al reabrir la app
+  useEffect(() => {
+    if (!personalSecret) return;
+    const prev = loadPersonalPlayerSession();
+    savePersonalPlayerSession({
+      roomCode,
+      secret: personalSecret,
+      playerName: savedName || prev?.playerName,
+      tokenName: pmSnapshot.tokenName || prev?.tokenName,
+      messagesOnly,
+      savedAt: Date.now()
+    });
+  }, [roomCode, personalSecret, savedName, messagesOnly, pmSnapshot.tokenName]);
+
+  // Conectar al canal privado exclusivo de este jugador (si tiene enlace personal)
+  useEffect(() => {
+    if (!personalSecret) return;
+
+    const unsub = privateMessagingManager.onPlayerUpdate((snap) => {
+      setPmSnapshot(snap);
+      if (snap.playerName && snap.playerName.trim()) {
+        setSavedName((prev) => {
+          if (prev !== snap.playerName) {
+            try {
+              localStorage.setItem('vtt_remote_player_name', snap.playerName!);
+            } catch {}
+            return snap.playerName!;
+          }
+          return prev;
+        });
+        setNameInput(snap.playerName);
+        setIsJoined(true);
+      }
+    });
+
+    privateMessagingManager
+      .connectPlayerPrivateChannel(roomCode, personalSecret, savedName || undefined)
+      .catch(() => {});
+
+    return () => {
+      unsub();
+      privateMessagingManager.disconnectPlayerPrivateChannel();
+    };
+  }, [roomCode, personalSecret]);
+
+  const handleToggleMessagesOnly = (next: boolean) => {
+    setMessagesOnly(next);
+    try {
+      localStorage.setItem('vtt_remote_messages_only', next ? '1' : '0');
+    } catch {}
+    if (personalSecret) {
+      const prev = loadPersonalPlayerSession();
+      savePersonalPlayerSession({
+        roomCode,
+        secret: personalSecret,
+        playerName: savedName || prev?.playerName,
+        tokenName: pmSnapshot.tokenName || prev?.tokenName,
+        messagesOnly: next,
+        savedAt: Date.now()
+      });
+    }
+  };
+
+  const handleUnlinkSession = () => {
+    clearPersonalPlayerSession();
+    privateMessagingManager.disconnectPlayerPrivateChannel();
+    onlineRoomManager.closeRoom();
+    setPersonalSecret(null);
+    setMessagesOnly(false);
+    try {
+      localStorage.removeItem('vtt_remote_messages_only');
+      if (typeof window !== 'undefined' && window.location.search) {
+        window.history.replaceState({}, '', '/');
+        window.location.reload();
+      }
+    } catch {}
+  };
+
   // Guardar nombre y conectar
-  const handleJoin = (e?: React.FormEvent) => {
+  const handleJoin = (e?: React.FormEvent, startMessagesOnly?: boolean) => {
     if (e) e.preventDefault();
     const trimmed = nameInput.trim();
     if (!trimmed) return;
     try {
       localStorage.setItem('vtt_remote_player_name', trimmed);
     } catch {}
+    if (typeof startMessagesOnly === 'boolean') {
+      handleToggleMessagesOnly(startMessagesOnly);
+    }
     setSavedName(trimmed);
     setIsJoined(true);
   };
 
-  // Conectar a la sala online
+  // Conectar a la sala online común (solo cuando NO estamos en modo "solo mensajes" con canal privado)
   useEffect(() => {
-    if (!isJoined || !savedName) return;
+    if (!isJoined) return;
+    if (messagesOnly && personalSecret) {
+      // En modo "solo mensajes" en móvil, no hace falta cargar el mapa ni el canal común
+      onlineRoomManager.closeRoom();
+      return;
+    }
+    const effectiveName = (savedName || pmSnapshot.playerName || 'Jugador').trim();
+    if (!effectiveName) return;
 
-    onlineRoomManager.connectAsPlayer(roomCode, savedName).catch((err) => {
+    onlineRoomManager.connectAsPlayer(roomCode, effectiveName).catch((err) => {
       console.error('[RemotePlayerApp] Error al conectar a la sala:', err);
       setWarningMessage('No se pudo conectar a la sala. Comprueba el código o la conexión.');
     });
@@ -77,7 +201,7 @@ export const RemotePlayerApp: React.FC<RemotePlayerAppProps> = ({ roomCode }) =>
       if (!hasCenteredInitiallyRef.current) {
         hasCenteredInitiallyRef.current = true;
         const myToken = incomingState.entities?.find(
-          (ent) => ent.type === 'token' && ent.controlledBy && ent.controlledBy.toLowerCase() === savedName.toLowerCase()
+          (ent) => ent.type === 'token' && ent.controlledBy && ent.controlledBy.toLowerCase() === effectiveName.toLowerCase()
         );
         if (myToken) {
           setPlayerCamera({ x: myToken.x, y: myToken.y, zoom: playerCamera.zoom || 1 });
@@ -98,7 +222,7 @@ export const RemotePlayerApp: React.FC<RemotePlayerAppProps> = ({ roomCode }) =>
       cleanupPos();
       onlineRoomManager.closeRoom();
     };
-  }, [isJoined, savedName, roomCode, setGame, setPlayerCamera]);
+  }, [isJoined, savedName, pmSnapshot.playerName, roomCode, messagesOnly, personalSecret, setGame, setPlayerCamera]);
 
   // Sincronizar música
   useEffect(() => {
@@ -348,6 +472,21 @@ export const RemotePlayerApp: React.FC<RemotePlayerAppProps> = ({ roomCode }) =>
     );
   }
 
+  // Modo "solo mensajes" para el móvil en mesa: pantalla limpia sin mapa ni PixiJS
+  if (isJoined && messagesOnly) {
+    return (
+      <RemotePrivateMessageLayer
+        snapshot={pmSnapshot}
+        playerName={savedName || pmSnapshot.playerName || 'Jugador'}
+        messagesOnly={true}
+        onToggleMessagesOnly={handleToggleMessagesOnly}
+        onUnlinkSession={handleUnlinkSession}
+        showDrawer={false}
+        onCloseDrawer={() => setShowPmDrawer(false)}
+      />
+    );
+  }
+
   return (
     <div className="w-screen h-screen bg-slate-950 overflow-hidden relative select-none">
       <CanvasErrorBoundary fallbackTitle="Error en el tablero remoto">
@@ -355,7 +494,7 @@ export const RemotePlayerApp: React.FC<RemotePlayerAppProps> = ({ roomCode }) =>
       </CanvasErrorBoundary>
 
       {/* Barra superior de estado y controles */}
-      <div className="absolute top-3 left-3 flex items-center gap-2 z-50 pointer-events-auto">
+      <div className="absolute top-3 left-3 right-14 flex flex-wrap items-center gap-2 z-50 pointer-events-auto">
         {/* Indicador de conexión */}
         <div className="bg-slate-900/90 border border-slate-700/70 rounded-lg px-3 py-1.5 shadow-lg backdrop-blur-xs flex items-center gap-2 text-xs">
           {connectionStatus === 'connected' ? (
@@ -438,6 +577,36 @@ export const RemotePlayerApp: React.FC<RemotePlayerAppProps> = ({ roomCode }) =>
           <Dices className="w-3.5 h-3.5 text-sky-400" />
           <span className="hidden sm:inline">Dados</span>
         </button>
+
+        {/* Botones de mensajes privados y modo "Solo mensajes" para móvil */}
+        {personalSecret && (
+          <>
+            <button
+              type="button"
+              onClick={() => setShowPmDrawer(true)}
+              className="relative bg-indigo-950/90 hover:bg-indigo-900 border border-indigo-500/70 text-indigo-200 hover:text-white px-3 py-1.5 rounded-lg shadow-lg backdrop-blur-xs text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer"
+              title="Ver historial de mensajes privados y contestar al máster"
+            >
+              <Mail className="w-3.5 h-3.5 text-indigo-300" />
+              <span>Mensajes</span>
+              {pmSnapshot.messages.length > 0 && (
+                <span className="px-1.5 rounded-full bg-indigo-500 text-white text-[10px] font-bold">
+                  {pmSnapshot.messages.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleToggleMessagesOnly(true)}
+              className="bg-slate-900/90 hover:bg-slate-800 border border-slate-700/70 text-slate-200 hover:text-white px-2.5 py-1.5 rounded-lg shadow-lg backdrop-blur-xs text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer"
+              title="Modo solo mensajes (pantalla limpia para el móvil en mesa, sin mapa)"
+            >
+              <MessageSquare className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Solo mensajes</span>
+            </button>
+          </>
+        )}
       </div>
 
       {/* Botón Pantalla Completa (arriba a la derecha) */}
@@ -460,13 +629,29 @@ export const RemotePlayerApp: React.FC<RemotePlayerAppProps> = ({ roomCode }) =>
       {/* Overlay de dados rodando en la esquina inferior derecha */}
       <DiceRollOverlay />
 
+      {/* Vista ampliada de token proyectada por el máster (con cierre local opcional) */}
+      <TokenSpotlightModal isMaster={false} allowLocalDismiss={true} />
+
       {/* Panel de lanzamiento de dados */}
       <DicePanel
         isOpen={showDicePanel}
         onClose={() => setShowDicePanel(false)}
         isMaster={false}
-        playerName={savedName}
+        playerName={savedName || pmSnapshot.playerName || 'Jugador'}
       />
+
+      {/* Mensajes privados (alerta pantalla completa + historial + revocación) */}
+      {personalSecret && (
+        <RemotePrivateMessageLayer
+          snapshot={pmSnapshot}
+          playerName={savedName || pmSnapshot.playerName || 'Jugador'}
+          messagesOnly={false}
+          onToggleMessagesOnly={handleToggleMessagesOnly}
+          onUnlinkSession={handleUnlinkSession}
+          showDrawer={showPmDrawer}
+          onCloseDrawer={() => setShowPmDrawer(false)}
+        />
+      )}
     </div>
   );
 };

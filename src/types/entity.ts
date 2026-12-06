@@ -1,3 +1,5 @@
+import type { DtpArmorKey, DtpAttackTableKey } from '../modules/dtp/dtpTables';
+
 export type EntityType = 'map' | 'token' | 'object' | 'door' | 'light' | 'wall' | 'effect';
 
 export type TokenSide = 'jugador' | 'enemigo' | 'neutral';
@@ -262,6 +264,7 @@ export interface LightConfig {
   dimRadiusInSquares: number; // Radio de luz tenue en casillas adicionales (default 2)
   edgeHardness: number; // 0.0 (suave) a 1.0 (nítido) (default 0.5)
   flicker: boolean; // Parpadeo estilo antorcha
+  castShadows?: boolean; // Si true (por defecto), proyecta sombras con paredes/puertas; si false, ahorra raycasting
   shape?: 'circle' | 'cone'; // Forma de la luz (default 'circle')
   coneAngle?: number; // Apertura en grados (10 a 180, default 60)
   directionOffset?: number; // Desfase de dirección en grados (0 a 360, default 0)
@@ -292,6 +295,29 @@ export interface TokenHp {
   visibleToPlayers: boolean;
 }
 
+export interface TokenDtpStats {
+  monsterId?: string;
+  levelRatio?: number; // 0 (min/débil) a 1 (max/demasiado fuerte)
+  pvCurrent: number;
+  pvMax: number;
+  ppCurrent?: number;
+  ppMax?: number;
+  BO: number;
+  BD: number;
+  BL: number;
+  BM: number;
+  BDM: number;
+  MM: number;
+  INI: number;
+  armor: DtpArmorKey;
+  defaultAttackType?: DtpAttackTableKey;
+  actions?: string[];
+  specials?: string[];
+  resistanceLabel?: string;
+  isIndestructible?: boolean;
+  notes?: string;
+}
+
 export type EffectPresetId =
   | 'torch'
   | 'campfire'
@@ -312,11 +338,20 @@ export type EffectPresetId =
   | 'saw_blade'
   | 'spike_trap'
   | 'cross_revolving_door'
+  | 'death_blood_pool'
+  | 'death_bone_pile'
+  | 'death_ash_pile'
+  | 'death_scorch_mark'
+  | 'death_spectral_residue'
+  | 'death_ice_shards'
+  | 'death_lightning_crater'
+  | 'death_acid_pool'
+  | 'death_void_rift'
   | 'custom';
 
 export interface EffectConfig {
   preset: EffectPresetId;
-  category?: 'lights' | 'fire' | 'smoke' | 'arcane' | 'traps';
+  category?: 'lights' | 'fire' | 'smoke' | 'arcane' | 'traps' | 'decals';
   color: string;           // Hex principal (ej: '#ff7700')
   secondaryColor?: string; // Hex secundario opcional
   intensity: number;       // 0 a 100 (%)
@@ -395,6 +430,8 @@ export interface Entity {
   highlightInDarkness?: boolean; // Si la entidad se dibuja por encima de la oscuridad ambiental
   statuses?: TokenStatus[];
   hp?: TokenHp;
+  /** Ficha de combate DTP (solo máster; se filtra antes de enviar a TV y jugadores remotos). */
+  dtp?: TokenDtpStats;
 
   // Control de jugador remoto y movimiento limitado
   controlledBy?: string;

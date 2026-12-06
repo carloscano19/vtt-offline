@@ -1,16 +1,18 @@
 import { db, StoredGame } from '../../db/dexie';
 import { GameState } from '../../types/game';
+import { stripEphemeralGameState } from './normalizer';
 
 export async function saveGameToDb(state: GameState): Promise<StoredGame> {
   const now = Date.now();
+  const cleanState = stripEphemeralGameState(state);
   const record: StoredGame = {
-    id: state.id,
-    name: state.name || 'Partida sin nombre',
+    id: cleanState.id,
+    name: cleanState.name || 'Partida sin nombre',
     data: {
-      ...state,
+      ...cleanState,
       updatedAt: now
     },
-    createdAt: state.createdAt || now,
+    createdAt: cleanState.createdAt || now,
     updatedAt: now
   };
 
@@ -20,7 +22,7 @@ export async function saveGameToDb(state: GameState): Promise<StoredGame> {
 
 export async function loadGameFromDb(id: string): Promise<GameState | null> {
   const record = await db.savedGames.get(id);
-  return record ? record.data : null;
+  return record ? stripEphemeralGameState(record.data) : null;
 }
 
 export async function listSavedGames(): Promise<StoredGame[]> {
@@ -34,12 +36,12 @@ export async function deleteSavedGame(id: string): Promise<void> {
 export async function saveAutoSaveToDb(state: GameState): Promise<void> {
   await db.autoSave.put({
     id: 'current',
-    data: state,
+    data: stripEphemeralGameState(state),
     updatedAt: Date.now()
   });
 }
 
 export async function loadAutoSaveFromDb(): Promise<GameState | null> {
   const record = await db.autoSave.get('current');
-  return record ? record.data : null;
+  return record ? stripEphemeralGameState(record.data) : null;
 }
