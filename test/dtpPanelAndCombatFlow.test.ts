@@ -13,6 +13,9 @@ import { Entity } from '../src/types/entity';
 import { INITIAL_BESTIARY, DtpMonster } from '../src/modules/dtp/dtpTables';
 import { findBestiaryMatchForTokenName } from '../src/modules/dtp/bestiaryService';
 import {
+  extractStatusesFromEffectText,
+  findRangeRowIndex,
+  formatDtpRange,
   inferDefaultAttackType,
   interpolateMonsterStats,
   parseMonsterActionAttack,
@@ -831,5 +834,52 @@ describe('Bloque 8.3 — Panel lateral DTP, flujo de ataque y aislamiento Máste
     expect(pjs.map((e) => e.id)).toEqual(['real_pj']);
     expect(enemies.map((e) => e.id)).toEqual(['real_enemy']);
     expect(others.map((e) => e.id)).toEqual(['real_neutral']);
+  });
+
+  it('16. Acciones del enemigo uniformes en tarjetas con botón "Usar (BO/BL/BM +N)" y tablas completas interactivas con override del máster', () => {
+    // Helpers de tabla completa y extracción de estados desde fila activa / elegida por el máster
+    const tajoRows = [
+      [-49, 5, 'Demasiado débil.'],
+      [6, 20, 'Corte superficial, 3 PV y sangrando 1 pv/asalto.'],
+      [21, 50, 'Aturdido 2 asaltos y derribado al suelo.'],
+      [51, 999, 'Inconsciente 3 asaltos y quemado.']
+    ] as const;
+
+    expect(findRangeRowIndex(tajoRows, 12)).toBe(1);
+    expect(findRangeRowIndex(tajoRows, 40)).toBe(2);
+    expect(formatDtpRange(-49, 5)).toBe('≤5');
+    expect(formatDtpRange(6, 20)).toBe('6–20');
+    expect(formatDtpRange(50, 50)).toBe('50');
+    expect(formatDtpRange(120, 999)).toBe('120+');
+
+    expect(extractStatusesFromEffectText(tajoRows[1][2])).toContain('Sangrando');
+    expect(extractStatusesFromEffectText(tajoRows[2][2])).toEqual(
+      expect.arrayContaining(['Aturdido', 'Derribado'])
+    );
+    expect(extractStatusesFromEffectText(tajoRows[3][2])).toEqual(
+      expect.arrayContaining(['Inconsciente', 'Quemado'])
+    );
+
+    const root = process.cwd();
+    const calcSrc = fs.readFileSync(
+      path.join(root, 'src/ui/master/components/dtp/DtpCalculatorPanel.tsx'),
+      'utf8'
+    );
+    const tableSrc = fs.readFileSync(
+      path.join(root, 'src/ui/master/components/dtp/DtpInteractiveTable.tsx'),
+      'utf8'
+    );
+
+    // 1. Acciones del enemigo: todas en el mismo formato de tarjeta + botón Usar (STAT +N)
+    expect(calcSrc).toContain('data-action-card={idx}');
+    expect(calcSrc).toContain('Usar ({parsed.stat}');
+
+    // 2. Tablas completas interactivas con auto-scroll, fila elegida por el máster y Volver a la calculada
+    expect(tableSrc).toContain("scrollIntoView({ block: 'center', behavior: 'smooth' })");
+    expect(tableSrc).toContain('Elegida por el máster');
+    expect(tableSrc).toContain('Volver a la calculada');
+    expect(calcSrc).toContain('<DtpInteractiveTable');
+    expect(calcSrc).toContain('WM-1 · Tabla completa de Maniobras');
+    expect(calcSrc).toContain('SOCIAL_FAIL_TABLES[socialTableKey].rows');
   });
 });

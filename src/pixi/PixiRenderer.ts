@@ -91,6 +91,9 @@ export class PixiRenderer {
   private lastSyncOnlineRoomOpen = false;
   private lastSyncScreenW = 0;
   private lastSyncScreenH = 0;
+  private baseWorldX = 0;
+  private baseWorldY = 0;
+  private hadDeathCameraShake = false;
 
   constructor(isMaster: boolean) {
     this.isMaster = isMaster;
@@ -274,6 +277,20 @@ export class PixiRenderer {
         this.ambientLayer?.tick(deltaSec);
         this.deathCinematicsLayer?.tick(deltaSec, this.tokensLayer);
 
+        // Aplicar temblor de cámara efímero durante el impacto de muertes (máster y TV)
+        if (this.worldContainer && this.deathCinematicsLayer) {
+          const shake = this.deathCinematicsLayer.getCameraShakeOffset();
+          if (shake.x !== 0 || shake.y !== 0) {
+            this.worldContainer.x = this.baseWorldX + shake.x;
+            this.worldContainer.y = this.baseWorldY + shake.y;
+            this.hadDeathCameraShake = true;
+          } else if (this.hadDeathCameraShake) {
+            this.worldContainer.x = this.baseWorldX;
+            this.worldContainer.y = this.baseWorldY;
+            this.hadDeathCameraShake = false;
+          }
+        }
+
         if (this.lastEntities && this.lastGridSize) {
           this.doorsLayer?.update(
             this.lastEntities,
@@ -378,8 +395,10 @@ export class PixiRenderer {
 
     if (this.worldContainer && this.lastCamera) {
       const zoom = Math.max(0.05, this.lastCamera.zoom);
-      this.worldContainer.x = w / 2 - this.lastCamera.x * zoom;
-      this.worldContainer.y = h / 2 - this.lastCamera.y * zoom;
+      this.baseWorldX = w / 2 - this.lastCamera.x * zoom;
+      this.baseWorldY = h / 2 - this.lastCamera.y * zoom;
+      this.worldContainer.x = this.baseWorldX;
+      this.worldContainer.y = this.baseWorldY;
     }
 
     return true;
@@ -418,8 +437,11 @@ export class PixiRenderer {
     const prevCamera = this.lastCamera;
     const zoom = Math.max(0.05, camera.zoom);
     this.worldContainer.scale.set(zoom);
-    this.worldContainer.x = width / 2 - camera.x * zoom;
-    this.worldContainer.y = height / 2 - camera.y * zoom;
+    this.baseWorldX = width / 2 - camera.x * zoom;
+    this.baseWorldY = height / 2 - camera.y * zoom;
+    const shake = this.deathCinematicsLayer?.getCameraShakeOffset();
+    this.worldContainer.x = this.baseWorldX + (shake?.x ?? 0);
+    this.worldContainer.y = this.baseWorldY + (shake?.y ?? 0);
 
     const isRoomOpen = Boolean(
       game.onlineRoomOpen ||

@@ -51,6 +51,7 @@ export const DeathCinematicPopover: React.FC<DeathCinematicPopoverProps> = ({
       removeToken: prefs.removeToken,
       leaveDecal: prefs.leaveDecal,
       soundEnabled: prefs.soundEnabled,
+      cameraShake: prefs.cameraShake,
       radius
     });
     addToast(`${entityName || 'Token'}: ${label} (Ctrl+Z para deshacer)`, 'info', 2500);
@@ -136,6 +137,15 @@ export const DeathCinematicPopover: React.FC<DeathCinematicPopoverProps> = ({
             type="checkbox"
             checked={prefs.leaveDecal}
             onChange={(e) => updatePref({ leaveDecal: e.target.checked })}
+            className="w-3.5 h-3.5 accent-rose-500 cursor-pointer"
+          />
+        </label>
+        <label className="flex items-center justify-between gap-2 text-[11px] text-slate-300 cursor-pointer hover:text-white">
+          <span>Temblor de cámara</span>
+          <input
+            type="checkbox"
+            checked={prefs.cameraShake}
+            onChange={(e) => updatePref({ cameraShake: e.target.checked })}
             className="w-3.5 h-3.5 accent-rose-500 cursor-pointer"
           />
         </label>

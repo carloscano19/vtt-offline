@@ -570,6 +570,66 @@ export function parseMovementSquares(movementText?: string): number | null {
 }
 
 /**
+ * Busca el índice de la fila `[min, max, text]` que corresponde a un resultado numérico.
+ * Devuelve `-1` si la tabla está vacía.
+ */
+export function findRangeRowIndex(
+  rows: readonly DtpRangeTextRow[],
+  value: number
+): number {
+  if (!rows || rows.length === 0) return -1;
+  for (let i = 0; i < rows.length; i++) {
+    if (value >= rows[i][0] && value <= rows[i][1]) return i;
+  }
+  return value < rows[0][0] ? 0 : rows.length - 1;
+}
+
+/**
+ * Formatea un rango `[min, max]` de tabla DTP de forma legible (ej: "≤5", "6–20", "50", "120+").
+ */
+export function formatDtpRange(min: number, max: number): string {
+  if (min <= 0) return `≤${max}`;
+  if (min === max) return `${min}`;
+  if (max >= 999) return `${min}+`;
+  return `${min}–${max}`;
+}
+
+const EFFECT_STATUS_PATTERNS: Array<{ status: string; pattern: RegExp }> = [
+  { status: 'Aturdido', pattern: /\baturdid[oa]s?\b/i },
+  { status: 'Sangrando', pattern: /\b(sangr\w*|hemorragia|desangr\w*|pv\s*por\s*asalto|pv\/asalto)\b/i },
+  { status: 'Inconsciente', pattern: /\b(inconsciente|coma|desmay\w*|sin\s+sentido)\b/i },
+  { status: 'Derribado', pattern: /\b(derribad[oa]|cae\s+al\s+suelo|al\s+suelo|tropieza|cae\s+y)\b/i },
+  { status: 'Quemado', pattern: /\b(quemad\w*|en\s+llamas|ardiendo|fuego|abrasad\w*)\b/i },
+  { status: 'Congelado', pattern: /\b(congelad\w*|escarch\w*|helad\w*|hipotermia)\b/i },
+  { status: 'Cegado', pattern: /\b(cegad[oa]|cieg[oa]|sin\s+visi[oó]n)\b/i },
+  { status: 'Envenenado', pattern: /\b(envenenad\w*|veneno|t[oó]xic\w*)\b/i },
+  { status: 'Paralizado', pattern: /\b(paralizad\w*|par[aá]lisis|inmoviliz\w*)\b/i },
+  { status: 'Agarrado', pattern: /\b(agarrad[oa]|atrapad[oa]|presa\s+en)\b/i },
+  { status: 'Restringido', pattern: /\b(restringid\w*|enredad\w*|trabadas?)\b/i },
+  { status: 'Asustado', pattern: /\b(asustad\w*|aterrorizad\w*|p[aá]nico|miedo|huye)\b/i }
+];
+
+/**
+ * Extrae estados de combate mencionados en el texto de un crítico o pifia
+ * para que los botones de aplicar estados reflejen exactamente la fila activa (calculada o elegida por el máster).
+ */
+export function extractStatusesFromEffectText(text: string): string[] {
+  if (!text || typeof text !== 'string') return [];
+  const norm = text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+  const found: string[] = [];
+  for (const { status, pattern } of EFFECT_STATUS_PATTERNS) {
+    if (pattern.test(norm) && !found.includes(status)) {
+      found.push(status);
+    }
+  }
+  return found;
+}
+
+/**
  * Normaliza texto para coincidencias de acciones sin acentos ni mayúsculas.
  */
 function normalizeActionText(text: string): string {

@@ -107,6 +107,10 @@ export interface DeathAnimationEvent {
   startedAt: number;
   durationMs: number;
   visibleToPlayers?: boolean;
+  /** Si es false, desactiva el temblor de cámara en máster y TV (por defecto true). */
+  cameraShake?: boolean;
+  /** Si es false, no hace fundido previo del rastro en el suelo durante la cinemática. */
+  leaveDecal?: boolean;
 }
 
 export interface GameState {

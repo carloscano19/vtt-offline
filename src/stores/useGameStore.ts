@@ -264,7 +264,7 @@ interface GameStoreState {
   triggerDeathAnimation: (
     entityId: string,
     type: DeathCinematicType,
-    options?: { radius?: number; durationMs?: number }
+    options?: { radius?: number; durationMs?: number; cameraShake?: boolean; leaveDecal?: boolean }
   ) => DeathAnimationEvent | null;
   finalizeTokenDeath: (
     eventId: string,
@@ -274,7 +274,13 @@ interface GameStoreState {
   killTokenWithCinematic: (
     entityId: string,
     type: DeathCinematicType,
-    options?: { removeToken?: boolean; leaveDecal?: boolean; radius?: number; soundEnabled?: boolean }
+    options?: {
+      removeToken?: boolean;
+      leaveDecal?: boolean;
+      radius?: number;
+      soundEnabled?: boolean;
+      cameraShake?: boolean;
+    }
   ) => DeathAnimationEvent | null;
   pruneExpiredDeathAnimations: (now?: number) => void;
 
@@ -1327,7 +1333,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       type,
       startedAt: now,
       durationMs,
-      visibleToPlayers: entity.visibleToPlayers !== false
+      visibleToPlayers: entity.visibleToPlayers !== false,
+      cameraShake: options?.cameraShake !== false,
+      leaveDecal: options?.leaveDecal !== false
     };
 
     const existing = (state.game.deathAnimations || []).filter(
@@ -1424,9 +1432,12 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const removeToken = options?.removeToken ?? true;
     const leaveDecal = options?.leaveDecal ?? true;
     const soundEnabled = options?.soundEnabled ?? true;
+    const cameraShake = options?.cameraShake ?? true;
 
     const event = get().triggerDeathAnimation(entityId, type, {
-      radius: options?.radius
+      radius: options?.radius,
+      cameraShake,
+      leaveDecal
     });
     if (!event) return null;
 

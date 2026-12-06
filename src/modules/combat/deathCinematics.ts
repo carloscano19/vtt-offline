@@ -18,9 +18,9 @@ export const DEATH_CINEMATICS: DeathCinematicMeta[] = [
     type: 'blood_explosion',
     label: 'Explosión de sangre',
     shortLabel: 'Sangre',
-    description: 'Onda carmesí y salpicaduras radiales',
+    description: 'Chorros arteriales, onda carmesí y salpicaduras',
     accentHex: '#ef4444',
-    durationMs: 1400,
+    durationMs: 2450,
     decalPreset: 'death_blood_pool',
     decalName: 'Charco de sangre',
     decalColor: '#991b1b'
@@ -29,9 +29,9 @@ export const DEATH_CINEMATICS: DeathCinematicMeta[] = [
     type: 'bone_explosion',
     label: 'Explosión de huesos',
     shortLabel: 'Huesos',
-    description: 'Fragmentos de hueso y calavera girando',
+    description: 'Ráfaga de huesos girando y calavera rebotando',
     accentHex: '#e2e8f0',
-    durationMs: 1450,
+    durationMs: 2500,
     decalPreset: 'death_bone_pile',
     decalName: 'Restos de huesos',
     decalColor: '#e2e8f0'
@@ -40,9 +40,9 @@ export const DEATH_CINEMATICS: DeathCinematicMeta[] = [
     type: 'turn_to_dust',
     label: 'Convertirse en polvo',
     shortLabel: 'Polvo',
-    description: 'Se desintegra en ceniza y polvo al viento',
+    description: 'Se desintegra en ceniza brillante al viento',
     accentHex: '#a8a29e',
-    durationMs: 1500,
+    durationMs: 2600,
     decalPreset: 'death_ash_pile',
     decalName: 'Polvo y cenizas',
     decalColor: '#a8a29e'
@@ -51,9 +51,9 @@ export const DEATH_CINEMATICS: DeathCinematicMeta[] = [
     type: 'incinerate',
     label: 'Calcinar',
     shortLabel: 'Fuego',
-    description: 'Fogonazo ardiente, brasas y humo oscuro',
+    description: 'Fogonazo solar, brasas ascendentes y humo denso',
     accentHex: '#f97316',
-    durationMs: 1450,
+    durationMs: 2550,
     decalPreset: 'death_scorch_mark',
     decalName: 'Marca calcinada',
     decalColor: '#f97316'
@@ -62,9 +62,9 @@ export const DEATH_CINEMATICS: DeathCinematicMeta[] = [
     type: 'spectral_fade',
     label: 'Desvanecimiento espectral',
     shortLabel: 'Espectral',
-    description: 'Espiral etérea cian y violácea ascendente',
+    description: 'Vórtice etéreo cian/violeta y espíritus ascendiendo',
     accentHex: '#38bdf8',
-    durationMs: 1450,
+    durationMs: 2550,
     decalPreset: 'death_spectral_residue',
     decalName: 'Residuo espectral',
     decalColor: '#38bdf8'
@@ -83,6 +83,7 @@ export interface DeathPreferences {
   removeToken: boolean;
   leaveDecal: boolean;
   soundEnabled: boolean;
+  cameraShake: boolean;
 }
 
 const PREFS_STORAGE_KEY = 'vtt_death_cinematic_prefs_v1';
@@ -90,7 +91,8 @@ const PREFS_STORAGE_KEY = 'vtt_death_cinematic_prefs_v1';
 const DEFAULT_DEATH_PREFS: DeathPreferences = {
   removeToken: true,
   leaveDecal: true,
-  soundEnabled: true
+  soundEnabled: true,
+  cameraShake: true
 };
 
 export function loadDeathPreferences(): DeathPreferences {
@@ -104,7 +106,8 @@ export function loadDeathPreferences(): DeathPreferences {
     return {
       removeToken: typeof parsed.removeToken === 'boolean' ? parsed.removeToken : DEFAULT_DEATH_PREFS.removeToken,
       leaveDecal: typeof parsed.leaveDecal === 'boolean' ? parsed.leaveDecal : DEFAULT_DEATH_PREFS.leaveDecal,
-      soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : DEFAULT_DEATH_PREFS.soundEnabled
+      soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : DEFAULT_DEATH_PREFS.soundEnabled,
+      cameraShake: typeof parsed.cameraShake === 'boolean' ? parsed.cameraShake : DEFAULT_DEATH_PREFS.cameraShake
     };
   } catch {
     return { ...DEFAULT_DEATH_PREFS };

@@ -67,7 +67,12 @@ import { useGameStore } from '../src/stores/useGameStore';
 import { Entity } from '../src/types/entity';
 import { DeathCinematicType } from '../src/types/game';
 import { DEATH_CINEMATICS, cancelAllPendingDeathFinalizers } from '../src/modules/combat/deathCinematics';
-import { DeathCinematicsLayer } from '../src/pixi/layers/DeathCinematicsLayer';
+import {
+  DeathCinematicsLayer,
+  buildDeathParticles,
+  computeCameraShakeOffset,
+  getDeathPhaseMetrics
+} from '../src/pixi/layers/DeathCinematicsLayer';
 import { TokensLayer } from '../src/pixi/layers/TokensLayer';
 import { filterStateForPlayers } from '../src/modules/sync/syncChannel';
 import { filterStateForRemote } from '../src/modules/online/onlineRoomManager';
@@ -325,5 +330,91 @@ describe('Bloque 7 — Cinemáticas de muerte y rastro en el suelo', () => {
     vi.advanceTimersByTime(3000);
     expect(useGameStore.getState().game.entities).toEqual([]);
     expect(useGameStore.getState().game.deathAnimations).toEqual([]);
+  });
+
+  it('5. Tres fases (~2.5 s), partículas abundantes con modo aditivo (glow) y temblor de cámara opcional', () => {
+    for (const meta of DEATH_CINEMATICS) {
+      expect(meta.durationMs).toBeGreaterThanOrEqual(2400);
+      expect(meta.durationMs).toBeLessThanOrEqual(2700);
+
+      const durSec = meta.durationMs / 1000;
+      const mAnticip = getDeathPhaseMetrics(0.15, durSec);
+      expect(mAnticip.phase).toBe('anticipation');
+      expect(mAnticip.anticipationDuration).toBeGreaterThanOrEqual(0.35);
+      expect(mAnticip.anticipationDuration).toBeLessThanOrEqual(0.45);
+
+      const mImpact = getDeathPhaseMetrics(0.65, durSec);
+      expect(mImpact.phase).toBe('impact');
+
+      const mFinale = getDeathPhaseMetrics(durSec - 0.3, durSec);
+      expect(mFinale.phase).toBe('finale');
+      expect(mFinale.finaleDuration).toBeGreaterThanOrEqual(0.95);
+
+      const particles = buildDeathParticles({
+        id: `test_${meta.type}`,
+        entityId: 'e1',
+        x: 100,
+        y: 100,
+        radius: 40,
+        type: meta.type,
+        startedAt: Date.now(),
+        durationMs: meta.durationMs
+      });
+      expect(particles.length).toBeGreaterThanOrEqual(100);
+      expect(particles.some((p) => p.additive)).toBe(true);
+    }
+
+    // Temblor de cámara activo en impacto y completamente apagado con cameraShake: false
+    const shakeOn = computeCameraShakeOffset('incinerate', 0.05, true);
+    expect(Math.hypot(shakeOn.x, shakeOn.y)).toBeGreaterThan(1);
+    const shakeOff = computeCameraShakeOffset('incinerate', 0.05, false);
+    expect(shakeOff).toEqual({ x: 0, y: 0 });
+    expect(computeCameraShakeOffset('incinerate', -0.1, true)).toEqual({ x: 0, y: 0 });
+
+    // Capa de glow aditivo ('add') y getCameraShakeOffset en DeathCinematicsLayer
+    const layer = new DeathCinematicsLayer(false); // vista TV
+    const now = Date.now();
+    layer.sync(
+      [
+        {
+          id: 'tv_shake_1',
+          entityId: 'enemy_1',
+          x: 200,
+          y: 200,
+          radius: 40,
+          type: 'blood_explosion',
+          startedAt: now - 450, // justo en impacto
+          durationMs: 2500,
+          visibleToPlayers: true,
+          cameraShake: true
+        }
+      ],
+      false
+    );
+    const rootChild = layer.children[0] as any;
+    expect(rootChild.children.some((c: any) => c.blendMode === 'add')).toBe(true);
+    const liveShake = layer.getCameraShakeOffset();
+    expect(Math.hypot(liveShake.x, liveShake.y)).toBeGreaterThan(0.5);
+
+    // Con cameraShake: false el temblor es exactamente 0 también en TV
+    layer.clearAll();
+    layer.sync(
+      [
+        {
+          id: 'tv_shake_off',
+          entityId: 'enemy_2',
+          x: 200,
+          y: 200,
+          radius: 40,
+          type: 'blood_explosion',
+          startedAt: now - 450,
+          durationMs: 2500,
+          visibleToPlayers: true,
+          cameraShake: false
+        }
+      ],
+      false
+    );
+    expect(layer.getCameraShakeOffset()).toEqual({ x: 0, y: 0 });
   });
 });

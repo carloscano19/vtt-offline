@@ -36,6 +36,9 @@ import {
   DEFAULT_MAGIC_MODS,
   DtpMagicMods,
   ParsedMonsterActionAttack,
+  extractStatusesFromEffectText,
+  findRangeRowIndex,
+  formatDtpRange,
   getMagicModTotal,
   inferDefaultAttackType,
   interpolateMonsterStats,
@@ -55,6 +58,7 @@ import { createTokenDtpFromMonster } from '../../../../modules/dtp/tokenDtpHelpe
 import { resolveTokenDisplayName } from '../../../../utils/tokenName';
 import { DeathCinematicPopover } from '../DeathCinematicPopover';
 import { DtpTokenSheetEditor } from './DtpTokenSheetEditor';
+import { DtpInteractiveTable } from './DtpInteractiveTable';
 import type { Entity } from '../../../../types/entity';
 
 const ARMOR_KEYS: DtpArmorKey[] = ['sa', 'cuero', 'cueroEnd', 'cmalla', 'coraza', 'pdur'];
@@ -137,6 +141,9 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   const [inlineCritRoll2, setInlineCritRoll2] = useState('');
   const [inlineFumbleRoll, setInlineFumbleRoll] = useState('');
   const [inlineFumbleMod, setInlineFumbleMod] = useState(0);
+  const [inlineCrit1OverrideIdx, setInlineCrit1OverrideIdx] = useState<number | null>(null);
+  const [inlineCrit2OverrideIdx, setInlineCrit2OverrideIdx] = useState<number | null>(null);
+  const [inlineFumbleOverrideIdx, setInlineFumbleOverrideIdx] = useState<number | null>(null);
   const [extraCritPv, setExtraCritPv] = useState('');
   const [showDefenderKillPopover, setShowDefenderKillPopover] = useState(false);
   const [quickEditEntityId, setQuickEditEntityId] = useState<string | null>(null);
@@ -373,25 +380,31 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     }
   }, [attackResult?.critTables?.join(',')]);
 
+  const inlineCrit1TableKey: DtpCritTableKey =
+    attackResult?.isMagic && attackResult.critTables.length > 0
+      ? attackResult.critTables[0]
+      : inlineCritTable;
+
+  const inlineCrit2TableKey: DtpCritTableKey | null =
+    attackResult?.isMagic && attackResult.critTables.length >= 2
+      ? attackResult.critTables[1]
+      : null;
+
   const inlineCritRes1 = useMemo(() => {
     if (!attackResult?.crit) return null;
     const r = parseOptInt(inlineCritRoll1);
     if (r === null) return null;
-    const targetTable =
-      attackResult.isMagic && attackResult.critTables.length > 0
-        ? attackResult.critTables[0]
-        : inlineCritTable;
-    return resolveCritical(targetTable, r, attackResult.crit);
-  }, [attackResult, inlineCritRoll1, inlineCritTable]);
+    return resolveCritical(inlineCrit1TableKey, r, attackResult.crit);
+  }, [attackResult, inlineCritRoll1, inlineCrit1TableKey]);
 
   const inlineCritRes2 = useMemo(() => {
-    if (!attackResult?.crit || !attackResult.isMagic || attackResult.critTables.length < 2) {
+    if (!attackResult?.crit || !inlineCrit2TableKey) {
       return null;
     }
     const r = parseOptInt(inlineCritRoll2);
     if (r === null) return null;
-    return resolveCritical(attackResult.critTables[1], r, attackResult.crit);
-  }, [attackResult, inlineCritRoll2]);
+    return resolveCritical(inlineCrit2TableKey, r, attackResult.crit);
+  }, [attackResult, inlineCritRoll2, inlineCrit2TableKey]);
 
   const inlineFumbleRes = useMemo(() => {
     if (!attackResult || attackResult.type !== 'pifia') return null;
@@ -399,6 +412,67 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     if (r === null) return null;
     return resolveFumble(attackResult.pifiaTable, r, inlineFumbleMod);
   }, [attackResult, inlineFumbleRoll, inlineFumbleMod]);
+
+  // Índices calculados y textos efectivos (respetando fila elegida por el máster)
+  const inlineCrit1CalcIdx = useMemo(() => {
+    if (!inlineCritRes1) return null;
+    const idx = findRangeRowIndex(CRIT_TABLES[inlineCrit1TableKey].rows, inlineCritRes1.finalRoll);
+    return idx >= 0 ? idx : null;
+  }, [inlineCritRes1, inlineCrit1TableKey]);
+
+  const inlineCrit2CalcIdx = useMemo(() => {
+    if (!inlineCritRes2 || !inlineCrit2TableKey) return null;
+    const idx = findRangeRowIndex(CRIT_TABLES[inlineCrit2TableKey].rows, inlineCritRes2.finalRoll);
+    return idx >= 0 ? idx : null;
+  }, [inlineCritRes2, inlineCrit2TableKey]);
+
+  const inlineFumbleCalcIdx = useMemo(() => {
+    if (!inlineFumbleRes || !attackResult || attackResult.type !== 'pifia') return null;
+    const idx = findRangeRowIndex(PIFIA_TABLES[attackResult.pifiaTable].rows, inlineFumbleRes.finalRoll);
+    return idx >= 0 ? idx : null;
+  }, [inlineFumbleRes, attackResult]);
+
+  useEffect(() => {
+    setInlineCrit1OverrideIdx(null);
+  }, [inlineCritRoll1, inlineCrit1TableKey, attackResult?.crit]);
+
+  useEffect(() => {
+    setInlineCrit2OverrideIdx(null);
+  }, [inlineCritRoll2, inlineCrit2TableKey, attackResult?.crit]);
+
+  useEffect(() => {
+    setInlineFumbleOverrideIdx(null);
+  }, [inlineFumbleRoll, inlineFumbleMod, attackResult?.pifiaTable]);
+
+  const effectiveInlineCrit1Text = useMemo(() => {
+    const rows = CRIT_TABLES[inlineCrit1TableKey].rows;
+    const idx = inlineCrit1OverrideIdx ?? inlineCrit1CalcIdx;
+    return idx !== null && rows[idx] ? rows[idx][2] : '';
+  }, [inlineCrit1TableKey, inlineCrit1OverrideIdx, inlineCrit1CalcIdx]);
+
+  const effectiveInlineCrit2Text = useMemo(() => {
+    if (!inlineCrit2TableKey) return '';
+    const rows = CRIT_TABLES[inlineCrit2TableKey].rows;
+    const idx = inlineCrit2OverrideIdx ?? inlineCrit2CalcIdx;
+    return idx !== null && rows[idx] ? rows[idx][2] : '';
+  }, [inlineCrit2TableKey, inlineCrit2OverrideIdx, inlineCrit2CalcIdx]);
+
+  const effectiveInlineFumbleText = useMemo(() => {
+    if (!attackResult || attackResult.type !== 'pifia') return '';
+    const rows = PIFIA_TABLES[attackResult.pifiaTable].rows;
+    const idx = inlineFumbleOverrideIdx ?? inlineFumbleCalcIdx;
+    return idx !== null && rows[idx] ? rows[idx][2] : '';
+  }, [attackResult, inlineFumbleOverrideIdx, inlineFumbleCalcIdx]);
+
+  const detectedCritStatuses = useMemo(() => {
+    const combined = `${effectiveInlineCrit1Text} ${effectiveInlineCrit2Text}`.trim();
+    return extractStatusesFromEffectText(combined);
+  }, [effectiveInlineCrit1Text, effectiveInlineCrit2Text]);
+
+  const detectedFumbleStatuses = useMemo(
+    () => extractStatusesFromEffectText(effectiveInlineFumbleText),
+    [effectiveInlineFumbleText]
+  );
 
   const handleApplyDamage = () => {
     if (!defender || !attackResult) return;
@@ -410,14 +484,14 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     setExtraCritPv('');
   };
 
-  const handleQuickAddStatus = (statusType: string) => {
-    if (!defender) return;
-    addTokenStatus(defender.id, {
+  const handleQuickAddStatus = (statusType: string, targetEntity: Entity | null = defender) => {
+    if (!targetEntity) return;
+    addTokenStatus(targetEntity.id, {
       type: statusType,
       turnsRemaining: null,
       visibleToPlayers: true
     });
-    addToast(`Estado "${statusType}" añadido a ${defender.name}`, 'success', 2000);
+    addToast(`Estado "${statusType}" añadido a ${resolveTokenDisplayName(targetEntity.name)}`, 'success', 2000);
   };
 
   // ── Estado de Subpestaña Bestiario ───────────────────────────────────────
@@ -507,7 +581,7 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   const [directCritTable, setDirectCritTable] = useState<DtpCritTableKey>('tajo');
   const [directCritLevel, setDirectCritLevel] = useState<DtpCritLevel>('C');
   const [directCritRoll, setDirectCritRoll] = useState('');
-  const [showFullCritTable, setShowFullCritTable] = useState(false);
+  const [directCritOverrideIdx, setDirectCritOverrideIdx] = useState<number | null>(null);
 
   const directCritResult = useMemo(() => {
     const r = parseOptInt(directCritRoll);
@@ -515,11 +589,33 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     return resolveCritical(directCritTable, r, directCritLevel);
   }, [directCritTable, directCritRoll, directCritLevel]);
 
+  const directCritCalcIdx = useMemo(() => {
+    if (!directCritResult) return null;
+    const idx = findRangeRowIndex(CRIT_TABLES[directCritTable].rows, directCritResult.finalRoll);
+    return idx >= 0 ? idx : null;
+  }, [directCritResult, directCritTable]);
+
+  useEffect(() => {
+    setDirectCritOverrideIdx(null);
+  }, [directCritTable, directCritRoll, directCritLevel]);
+
+  const directCritEffectiveText = useMemo(() => {
+    const rows = CRIT_TABLES[directCritTable].rows;
+    const idx = directCritOverrideIdx ?? directCritCalcIdx;
+    return idx !== null && rows[idx] ? rows[idx][2] : '';
+  }, [directCritTable, directCritOverrideIdx, directCritCalcIdx]);
+
+  const directCritStatuses = useMemo(
+    () => extractStatusesFromEffectText(directCritEffectiveText),
+    [directCritEffectiveText]
+  );
+
   // ── Estado de Subpestaña Maniobras (WM-1) ────────────────────────────────
   const [maneuverDiff, setManeuverDiff] = useState<DtpManeuverDifficultyId>('media');
   const [maneuverMm, setManeuverMm] = useState('0');
   const [maneuverExtra, setManeuverExtra] = useState('0');
   const [maneuverRoll, setManeuverRoll] = useState('');
+  const [maneuverOverrideIdx, setManeuverOverrideIdx] = useState<number | null>(null);
 
   useEffect(() => {
     if (selectedToken?.dtp) {
@@ -527,15 +623,13 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     }
   }, [selectedToken?.id, selectedToken?.dtp?.MM]);
 
-  const maneuverResult = useMemo(() => {
-    const r = parseOptInt(maneuverRoll);
-    if (r === null) return null;
-    return resolveManeuver(
-      maneuverDiff,
-      r,
-      parseOptInt(maneuverMm) ?? 0,
-      parseOptInt(maneuverExtra) ?? 0
-    );
+  const maneuverCalcIdx = useMemo(() => {
+    const idx = MANEUVER_TABLE.findIndex((r) => r.id === maneuverDiff);
+    return idx >= 0 ? idx : null;
+  }, [maneuverDiff]);
+
+  useEffect(() => {
+    setManeuverOverrideIdx(null);
   }, [maneuverDiff, maneuverRoll, maneuverMm, maneuverExtra]);
 
   // ── Estado de Subpestaña Pifias / Social ─────────────────────────────────
@@ -543,8 +637,10 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   const [fumbleTableKey, setFumbleTableKey] = useState<DtpPifiaTableKey>('empunada');
   const [fumbleMod, setFumbleMod] = useState(0);
   const [fumbleRollStr, setFumbleRollStr] = useState('');
+  const [directFumbleOverrideIdx, setDirectFumbleOverrideIdx] = useState<number | null>(null);
   const [socialTableKey, setSocialTableKey] = useState<DtpSocialFailTableKey>('elocuencia');
   const [socialRollStr, setSocialRollStr] = useState('');
+  const [directSocialOverrideIdx, setDirectSocialOverrideIdx] = useState<number | null>(null);
 
   const directFumbleResult = useMemo(() => {
     const r = parseOptInt(fumbleRollStr);
@@ -552,10 +648,41 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     return resolveFumble(fumbleTableKey, r, fumbleMod);
   }, [fumbleTableKey, fumbleRollStr, fumbleMod]);
 
+  const directFumbleCalcIdx = useMemo(() => {
+    if (!directFumbleResult) return null;
+    const idx = findRangeRowIndex(PIFIA_TABLES[fumbleTableKey].rows, directFumbleResult.finalRoll);
+    return idx >= 0 ? idx : null;
+  }, [directFumbleResult, fumbleTableKey]);
+
+  useEffect(() => {
+    setDirectFumbleOverrideIdx(null);
+  }, [fumbleTableKey, fumbleRollStr, fumbleMod]);
+
+  const directFumbleEffectiveText = useMemo(() => {
+    const rows = PIFIA_TABLES[fumbleTableKey].rows;
+    const idx = directFumbleOverrideIdx ?? directFumbleCalcIdx;
+    return idx !== null && rows[idx] ? rows[idx][2] : '';
+  }, [fumbleTableKey, directFumbleOverrideIdx, directFumbleCalcIdx]);
+
+  const directFumbleStatuses = useMemo(
+    () => extractStatusesFromEffectText(directFumbleEffectiveText),
+    [directFumbleEffectiveText]
+  );
+
   const directSocialResult = useMemo(() => {
     const r = parseOptInt(socialRollStr);
     if (r === null) return null;
     return resolveSocialFail(socialTableKey, r);
+  }, [socialTableKey, socialRollStr]);
+
+  const directSocialCalcIdx = useMemo(() => {
+    if (!directSocialResult) return null;
+    const idx = findRangeRowIndex(SOCIAL_FAIL_TABLES[socialTableKey].rows, directSocialResult.rawRoll);
+    return idx >= 0 ? idx : null;
+  }, [directSocialResult, socialTableKey]);
+
+  useEffect(() => {
+    setDirectSocialOverrideIdx(null);
   }, [socialTableKey, socialRollStr]);
 
   const TABS: Array<{ id: DtpToolTab; label: string }> = [
@@ -782,45 +909,50 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
               </div>
             )}
 
-            {/* Acciones especiales del atacante (clicables si contienen bonus BO/BL/BM) */}
+            {/* Acciones del atacante: SIEMPRE todas las acciones completas con el mismo formato de tarjeta */}
             {attacker?.dtp?.actions && attacker.dtp.actions.length > 0 && (
               <div className="bg-amber-950/30 border border-amber-700/40 rounded-lg p-2 text-[11px] text-amber-100/90 space-y-1.5">
                 <div className="font-semibold text-amber-300 flex items-center gap-1.5">
                   <BookOpen className="w-3.5 h-3.5" />
                   <span>Acciones de {attackerDisplayName}</span>
                 </div>
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   {attacker.dtp.actions.map((act, idx) => {
                     const parsed = parseMonsterActionAttack(act);
-                    if (!parsed) {
-                      return (
-                        <p key={idx} className="leading-snug text-slate-300 px-1">
-                          • {act}
-                        </p>
-                      );
-                    }
                     const isActiveAction = activeActionIndex === idx;
-                    const tableLabel = parsed.tableKey
+                    const tableLabel = parsed?.tableKey
                       ? TABLE_META[parsed.tableKey].shortName
                       : null;
                     return (
-                      <button
+                      <div
                         key={idx}
-                        type="button"
-                        onClick={() => handleApplyMonsterAction(parsed, idx)}
-                        className={`w-full text-left px-2 py-1.5 rounded-md border transition-colors cursor-pointer flex flex-col gap-0.5 ${
+                        data-action-card={idx}
+                        className={`w-full px-2.5 py-2 rounded-md border transition-colors flex items-start justify-between gap-2 ${
                           isActiveAction
-                            ? 'bg-emerald-900/50 border-emerald-400 text-white'
-                            : 'bg-slate-900/80 hover:bg-amber-900/40 border-amber-700/40 hover:border-amber-400/80 text-slate-100'
+                            ? 'bg-emerald-900/45 border-emerald-400 text-white'
+                            : 'bg-slate-900/85 border-amber-700/40 text-slate-100'
                         }`}
-                        title={`Usar ${parsed.stat} ${parsed.bonus >= 0 ? `+${parsed.bonus}` : parsed.bonus}${tableLabel ? ` · ${tableLabel}` : ''}`}
                       >
-                        <span className="leading-snug">{act}</span>
-                        <span className="text-[10px] font-mono text-emerald-300 font-semibold">
-                          → {parsed.stat} {parsed.bonus >= 0 ? `+${parsed.bonus}` : parsed.bonus}
-                          {tableLabel ? ` · ${tableLabel}` : ' · (mantiene tabla actual)'}
-                        </span>
-                      </button>
+                        <p className="leading-snug flex-1 min-w-0">{act}</p>
+                        {parsed && (
+                          <button
+                            type="button"
+                            onClick={() => handleApplyMonsterAction(parsed, idx)}
+                            className={`px-2 py-1 rounded text-[10px] font-bold font-mono shrink-0 transition-colors cursor-pointer ${
+                              isActiveAction
+                                ? 'bg-emerald-500 text-slate-950'
+                                : 'bg-emerald-700/85 hover:bg-emerald-600 text-white'
+                            }`}
+                            title={
+                              tableLabel
+                                ? `Rellenar B1 con ${parsed.stat} y cambiar tabla a ${tableLabel}`
+                                : `Rellenar B1 con ${parsed.stat} (mantiene la tabla actual)`
+                            }
+                          >
+                            Usar ({parsed.stat} {parsed.bonus >= 0 ? `+${parsed.bonus}` : parsed.bonus})
+                          </button>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
@@ -1227,19 +1359,19 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
                   )}
                 </div>
 
-                {/* CRÍTICO INLINE (incluye doble crítico mágico) */}
+                {/* CRÍTICO INLINE (tabla completa con fila resaltada y override del máster) */}
                 {attackResult.crit && (
                   <div className="bg-slate-950/80 border border-amber-500/40 rounded p-2 space-y-2">
-                    {attackResult.isMagic && attackResult.critTables.length >= 2 ? (
-                      <div className="space-y-2">
+                    {attackResult.isMagic && inlineCrit2TableKey ? (
+                      <div className="space-y-2.5">
                         <div className="text-[10px] font-bold text-amber-300">
                           ✨ Doble Crítico Mágico ({attackResult.crit}) — d100 físico:
                         </div>
                         {/* 1er crítico mágico */}
-                        <div className="space-y-1">
+                        <div className="space-y-1.5">
                           <div className="flex items-center gap-1.5">
-                            <span className="text-[10px] font-semibold text-slate-300 w-24 shrink-0">
-                              1. {CRIT_TABLES[attackResult.critTables[0]].name.split('·')[1]?.trim()}
+                            <span className="text-[10px] font-semibold text-slate-300 shrink-0">
+                              1. {CRIT_TABLES[inlineCrit1TableKey].name}
                             </span>
                             <input
                               type="number"
@@ -1257,17 +1389,26 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
                               </span>
                             )}
                           </div>
-                          {inlineCritRes1 && (
-                            <p className="text-[11px] text-amber-100 bg-amber-950/40 rounded p-1.5 leading-snug">
-                              {inlineCritRes1.text}
-                            </p>
-                          )}
+                          <DtpInteractiveTable
+                            title={CRIT_TABLES[inlineCrit1TableKey].name}
+                            rows={CRIT_TABLES[inlineCrit1TableKey].rows.map((row, idx) => ({
+                              key: idx,
+                              rangeLabel: formatDtpRange(row[0], row[1]),
+                              text: row[2]
+                            }))}
+                            calculatedIndex={inlineCrit1CalcIdx}
+                            overrideIndex={inlineCrit1OverrideIdx}
+                            onSelectOverride={setInlineCrit1OverrideIdx}
+                            accent="amber"
+                            maxHeightClass={largeMode ? 'max-h-64' : 'max-h-48'}
+                            emptyHint="Teclea el d100 o elige fila"
+                          />
                         </div>
                         {/* 2º crítico mágico */}
-                        <div className="space-y-1 pt-1 border-t border-slate-800">
+                        <div className="space-y-1.5 pt-1.5 border-t border-slate-800">
                           <div className="flex items-center gap-1.5">
-                            <span className="text-[10px] font-semibold text-slate-300 w-24 shrink-0">
-                              2. {CRIT_TABLES[attackResult.critTables[1]].name.split('·')[1]?.trim()}
+                            <span className="text-[10px] font-semibold text-slate-300 shrink-0">
+                              2. {CRIT_TABLES[inlineCrit2TableKey].name}
                             </span>
                             <input
                               type="number"
@@ -1285,11 +1426,20 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
                               </span>
                             )}
                           </div>
-                          {inlineCritRes2 && (
-                            <p className="text-[11px] text-purple-100 bg-purple-950/40 rounded p-1.5 leading-snug">
-                              {inlineCritRes2.text}
-                            </p>
-                          )}
+                          <DtpInteractiveTable
+                            title={CRIT_TABLES[inlineCrit2TableKey].name}
+                            rows={CRIT_TABLES[inlineCrit2TableKey].rows.map((row, idx) => ({
+                              key: idx,
+                              rangeLabel: formatDtpRange(row[0], row[1]),
+                              text: row[2]
+                            }))}
+                            calculatedIndex={inlineCrit2CalcIdx}
+                            overrideIndex={inlineCrit2OverrideIdx}
+                            onSelectOverride={setInlineCrit2OverrideIdx}
+                            accent="purple"
+                            maxHeightClass={largeMode ? 'max-h-64' : 'max-h-48'}
+                            emptyHint="Teclea el d100 o elige fila"
+                          />
                         </div>
                       </div>
                     ) : (
@@ -1334,20 +1484,28 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
                             )}
                           </div>
                         </div>
-                        {inlineCritRes1 && (
-                          <p className="text-[11px] text-amber-100 bg-amber-950/40 rounded p-1.5 leading-snug">
-                            <strong className="text-amber-300">[{inlineCritRes1.range}]</strong>{' '}
-                            {inlineCritRes1.text}
-                          </p>
-                        )}
+                        <DtpInteractiveTable
+                          title={CRIT_TABLES[inlineCrit1TableKey].name}
+                          rows={CRIT_TABLES[inlineCrit1TableKey].rows.map((row, idx) => ({
+                            key: idx,
+                            rangeLabel: formatDtpRange(row[0], row[1]),
+                            text: row[2]
+                          }))}
+                          calculatedIndex={inlineCrit1CalcIdx}
+                          overrideIndex={inlineCrit1OverrideIdx}
+                          onSelectOverride={setInlineCrit1OverrideIdx}
+                          accent="amber"
+                          maxHeightClass={largeMode ? 'max-h-72' : 'max-h-56'}
+                          emptyHint="Teclea el d100 o elige fila"
+                        />
                       </div>
                     )}
                   </div>
                 )}
 
-                {/* PIFIA INLINE */}
+                {/* PIFIA INLINE (tabla completa con fila resaltada y override del máster) */}
                 {attackResult.type === 'pifia' && (
-                  <div className="bg-slate-950/80 border border-rose-500/40 rounded p-2 space-y-1.5">
+                  <div className="bg-slate-950/80 border border-rose-500/40 rounded p-2 space-y-2">
                     <div className="text-[10px] font-bold text-rose-300">
                       {PIFIA_TABLES[attackResult.pifiaTable].name}
                     </div>
@@ -1384,11 +1542,54 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
                         </span>
                       )}
                     </div>
-                    {inlineFumbleRes && (
-                      <p className="text-[11px] text-rose-100 bg-rose-950/50 rounded p-1.5 leading-snug">
-                        <strong className="text-rose-300">[{inlineFumbleRes.range}]</strong>{' '}
-                        {inlineFumbleRes.text}
-                      </p>
+                    <DtpInteractiveTable
+                      title={PIFIA_TABLES[attackResult.pifiaTable].name}
+                      rows={PIFIA_TABLES[attackResult.pifiaTable].rows.map((row, idx) => ({
+                        key: idx,
+                        rangeLabel: formatDtpRange(row[0], row[1]),
+                        text: row[2]
+                      }))}
+                      calculatedIndex={inlineFumbleCalcIdx}
+                      overrideIndex={inlineFumbleOverrideIdx}
+                      onSelectOverride={setInlineFumbleOverrideIdx}
+                      accent="rose"
+                      maxHeightClass={largeMode ? 'max-h-72' : 'max-h-56'}
+                      emptyHint="Teclea el d100 o elige fila"
+                    />
+                    {attacker && (
+                      <div className="pt-1.5 border-t border-slate-800/80 space-y-1">
+                        <div className="text-[10px] text-rose-300 font-semibold">
+                          Aplicar estado de pifia a {attackerDisplayName}:
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {detectedFumbleStatuses.map((st) => (
+                            <button
+                              key={`fumble-${st}`}
+                              type="button"
+                              onClick={() => handleQuickAddStatus(st, attacker)}
+                              className={`px-2 py-1 rounded border text-[10px] font-bold transition-colors cursor-pointer ${
+                                inlineFumbleOverrideIdx !== null
+                                  ? 'bg-fuchsia-900/70 hover:bg-fuchsia-700 border-fuchsia-400 text-fuchsia-100'
+                                  : 'bg-rose-900/70 hover:bg-rose-700 border-rose-400 text-rose-100'
+                              }`}
+                              title={`Aplicar "${st}" (de la fila activa) a ${attackerDisplayName}`}
+                            >
+                              + {st}
+                            </button>
+                          ))}
+                          {QUICK_STATUSES.filter((st) => !detectedFumbleStatuses.includes(st)).map((st) => (
+                            <button
+                              key={st}
+                              type="button"
+                              onClick={() => handleQuickAddStatus(st, attacker)}
+                              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-rose-900/60 border border-slate-700 hover:border-rose-500/50 text-[10px] text-slate-300 hover:text-rose-200 transition-colors cursor-pointer"
+                              title={`Añadir estado "${st}" a ${attackerDisplayName}`}
+                            >
+                              + {st}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     )}
                   </div>
                 )}
@@ -1406,7 +1607,7 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
                             className="flex-1 py-1.5 px-2 rounded bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white font-bold text-[11px] transition-colors cursor-pointer"
                           >
                             Aplicar −{attackResult.pv + Math.max(0, parseOptInt(extraCritPv) ?? 0)} PV a{' '}
-                            {defender.name}
+                            {defenderDisplayName}
                           </button>
                           {attackResult.crit && (
                             <input
@@ -1422,20 +1623,39 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
                         </div>
                       ) : (
                         <div className="text-[10px] text-amber-300/90 bg-amber-950/30 border border-amber-700/40 rounded px-2 py-1.5">
-                          <strong>{defender.name}</strong> está sin ficha. Rellena su ficha o vincúlalo al bestiario para aplicar −{attackResult.pv} PV.
+                          <strong>{defenderDisplayName}</strong> está sin ficha. Rellena su ficha o vincúlalo al bestiario para aplicar −{attackResult.pv} PV.
                         </div>
                       )
                     )}
 
-                    {/* Estados rápidos al defensor */}
+                    {/* Estados rápidos al defensor (priorizando los detectados en la fila activa / elegida por el máster) */}
                     <div className="flex flex-wrap gap-1">
-                      {QUICK_STATUSES.map((st) => (
+                      {detectedCritStatuses.map((st) => {
+                        const fromMaster =
+                          inlineCrit1OverrideIdx !== null || inlineCrit2OverrideIdx !== null;
+                        return (
+                          <button
+                            key={`crit-${st}`}
+                            type="button"
+                            onClick={() => handleQuickAddStatus(st, defender)}
+                            className={`px-2 py-0.5 rounded border text-[10px] font-bold transition-colors cursor-pointer ${
+                              fromMaster
+                                ? 'bg-fuchsia-900/75 hover:bg-fuchsia-700 border-fuchsia-400 text-fuchsia-100'
+                                : 'bg-amber-800/80 hover:bg-amber-700 border-amber-400 text-amber-100'
+                            }`}
+                            title={`Añadir "${st}" (${fromMaster ? 'fila elegida por el máster' : 'del crítico'}) a ${defenderDisplayName}`}
+                          >
+                            + {st} {fromMaster ? '(máster)' : '(crítico)'}
+                          </button>
+                        );
+                      })}
+                      {QUICK_STATUSES.filter((st) => !detectedCritStatuses.includes(st)).map((st) => (
                         <button
                           key={st}
                           type="button"
-                          onClick={() => handleQuickAddStatus(st)}
+                          onClick={() => handleQuickAddStatus(st, defender)}
                           className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-amber-900/60 border border-slate-700 hover:border-amber-500/50 text-[10px] text-slate-300 hover:text-amber-200 transition-colors cursor-pointer"
-                          title={`Añadir estado "${st}" a ${defender.name}`}
+                          title={`Añadir estado "${st}" a ${defenderDisplayName}`}
                         >
                           + {st}
                         </button>
@@ -1695,36 +1915,51 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
           </div>
 
           {directCritResult && (
-            <div className="bg-amber-950/40 border border-amber-500/60 rounded-lg p-2 space-y-1">
-              <div className="flex justify-between text-[10px] font-mono text-amber-300">
-                <span>
-                  {directCritResult.rawRoll} ({directCritResult.modifier >= 0 ? `+${directCritResult.modifier}` : directCritResult.modifier}) ={' '}
-                  <strong>{directCritResult.finalRoll}</strong>
-                </span>
-                <span>[{directCritResult.range}]</span>
-              </div>
-              <p className="text-[11px] text-amber-100 leading-snug">{directCritResult.text}</p>
+            <div className="flex justify-between text-[10px] font-mono text-amber-300 px-1">
+              <span>
+                {directCritResult.rawRoll} ({directCritResult.modifier >= 0 ? `+${directCritResult.modifier}` : directCritResult.modifier}) ={' '}
+                <strong>{directCritResult.finalRoll}</strong>
+              </span>
+              <span>[{directCritResult.range}]</span>
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={() => setShowFullCritTable((v) => !v)}
-            className="w-full py-1 rounded bg-slate-800/80 hover:bg-slate-800 text-[10px] text-slate-300 cursor-pointer"
-          >
-            {showFullCritTable ? 'Ocultar tabla completa' : 'Ver tabla completa'}
-          </button>
+          <DtpInteractiveTable
+            title={CRIT_TABLES[directCritTable].name}
+            rows={CRIT_TABLES[directCritTable].rows.map((row, idx) => ({
+              key: idx,
+              rangeLabel: formatDtpRange(row[0], row[1]),
+              text: row[2]
+            }))}
+            calculatedIndex={directCritCalcIdx}
+            overrideIndex={directCritOverrideIdx}
+            onSelectOverride={setDirectCritOverrideIdx}
+            accent="amber"
+            maxHeightClass={largeMode ? 'max-h-[420px]' : 'max-h-72'}
+            emptyHint="Teclea un d100 o elige una fila"
+          />
 
-          {showFullCritTable && (
-            <div className="max-h-56 overflow-y-auto rounded border border-slate-800 bg-slate-950/80 divide-y divide-slate-800/80 text-[10px]">
-              {CRIT_TABLES[directCritTable].rows.map((row, idx) => (
-                <div key={idx} className="p-1.5 flex gap-2">
-                  <span className="font-mono text-amber-300 font-bold shrink-0 w-12">
-                    {row[0] <= 0 ? `≤${row[1]}` : row[0] === row[1] ? `${row[0]}` : row[1] >= 999 ? `${row[0]}+` : `${row[0]}–${row[1]}`}
-                  </span>
-                  <span className="text-slate-200 leading-snug">{row[2]}</span>
-                </div>
-              ))}
+          {selectedToken && directCritStatuses.length > 0 && (
+            <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-2 space-y-1">
+              <div className="text-[10px] text-slate-300 font-semibold">
+                Aplicar estados de la fila activa a {resolveTokenDisplayName(selectedToken.name)}:
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {directCritStatuses.map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => handleQuickAddStatus(st, selectedToken)}
+                    className={`px-2 py-1 rounded border text-[10px] font-bold cursor-pointer ${
+                      directCritOverrideIdx !== null
+                        ? 'bg-fuchsia-900/75 hover:bg-fuchsia-700 border-fuchsia-400 text-fuchsia-100'
+                        : 'bg-amber-800/80 hover:bg-amber-700 border-amber-400 text-amber-100'
+                    }`}
+                  >
+                    + {st}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
         </div>
@@ -1733,7 +1968,27 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
       {/* ════════════════════════════════════════════════════════════════════
           SUBPESTAÑA 4: MANIOBRAS (WM-1)
          ════════════════════════════════════════════════════════════════════ */}
-      {dtpToolTab === 'maneuvers' && (
+      {dtpToolTab === 'maneuvers' && (() => {
+        const effectiveDiffRow =
+          maneuverOverrideIdx !== null && MANEUVER_TABLE[maneuverOverrideIdx]
+            ? MANEUVER_TABLE[maneuverOverrideIdx]
+            : MANEUVER_TABLE.find((r) => r.id === maneuverDiff) || MANEUVER_TABLE[4];
+        const parsedRoll = parseOptInt(maneuverRoll);
+        const effectiveManeuverRes =
+          parsedRoll !== null
+            ? resolveManeuver(
+                effectiveDiffRow.id,
+                parsedRoll,
+                parseOptInt(maneuverMm) ?? 0,
+                parseOptInt(maneuverExtra) ?? 0
+              )
+            : null;
+        const finalManeuverTotal =
+          parsedRoll !== null
+            ? parsedRoll + (parseOptInt(maneuverMm) ?? 0) + (parseOptInt(maneuverExtra) ?? 0)
+            : null;
+
+        return (
         <div className="space-y-2">
           <select
             aria-label="Dificultad de maniobra"
@@ -1763,7 +2018,7 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
             </div>
             <div>
               <label className="block text-[9px] text-emerald-300 mb-0.5">
-                MM {selectedToken ? `(${selectedToken.name.slice(0, 6)})` : ''}
+                MM {selectedToken ? `(${resolveTokenDisplayName(selectedToken.name).slice(0, 8)})` : ''}
               </label>
               <input
                 type="number"
@@ -1783,31 +2038,62 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
             </div>
           </div>
 
-          {maneuverResult && (
+          {effectiveManeuverRes && (
             <div
               className={`rounded-lg p-2 border text-center space-y-0.5 ${
-                maneuverResult.outcome === 'incredible'
+                maneuverOverrideIdx !== null
+                  ? 'bg-fuchsia-950/60 border-fuchsia-400 text-fuchsia-100'
+                  : effectiveManeuverRes.outcome === 'incredible'
                   ? 'bg-emerald-950/60 border-emerald-400 text-emerald-200'
-                  : maneuverResult.outcome === 'success'
+                  : effectiveManeuverRes.outcome === 'success'
                   ? 'bg-sky-950/50 border-sky-500 text-sky-200'
-                  : maneuverResult.outcome === 'pifia'
+                  : effectiveManeuverRes.outcome === 'pifia'
                   ? 'bg-rose-950/60 border-rose-500 text-rose-200'
                   : 'bg-slate-900 border-slate-700 text-slate-300'
               }`}
             >
               <div className="text-xs font-bold">
-                {maneuverResult.outcome === 'incredible' && '🌟 ¡ÉXITO INCREÍBLE!'}
-                {maneuverResult.outcome === 'success' && '✅ ÉXITO'}
-                {maneuverResult.outcome === 'fail' && '❌ FALLO'}
-                {maneuverResult.outcome === 'pifia' && '💀 ¡PIFIA! (Consulta WFP-4)'}
+                {effectiveManeuverRes.outcome === 'incredible' && '🌟 ¡ÉXITO INCREÍBLE!'}
+                {effectiveManeuverRes.outcome === 'success' && '✅ ÉXITO'}
+                {effectiveManeuverRes.outcome === 'fail' && '❌ FALLO'}
+                {effectiveManeuverRes.outcome === 'pifia' && '💀 ¡PIFIA! (Consulta WFP-4)'}
               </div>
               <div className="text-[10px] font-mono">
-                Total: <strong>{maneuverResult.finalRoll}</strong> (Éxito {maneuverResult.difficulty.successMin}+ · Pifia &lt;{maneuverResult.difficulty.pifiaBelow})
+                Total: <strong>{effectiveManeuverRes.finalRoll}</strong> · {effectiveDiffRow.label} (Éxito {effectiveDiffRow.successMin}+ · Pifia &lt;{effectiveDiffRow.pifiaBelow})
               </div>
             </div>
           )}
+
+          <DtpInteractiveTable
+            title="WM-1 · Tabla completa de Maniobras"
+            rows={MANEUVER_TABLE.map((row) => {
+              let outcomeBadge = `Pifia <${row.pifiaBelow} · Éxito ${row.successMin}+ · Incr. ${row.incredibleMin}+`;
+              if (finalManeuverTotal !== null) {
+                const state =
+                  finalManeuverTotal < row.pifiaBelow
+                    ? '💀 Pifia'
+                    : finalManeuverTotal >= row.incredibleMin
+                    ? '🌟 Increíble'
+                    : finalManeuverTotal >= row.successMin
+                    ? '✅ Éxito'
+                    : '❌ Fallo';
+                outcomeBadge = `${state} · ${outcomeBadge}`;
+              }
+              return {
+                key: row.id,
+                rangeLabel: `${row.successMin}+`,
+                text: `${row.label} — ${outcomeBadge}`
+              };
+            })}
+            calculatedIndex={maneuverCalcIdx}
+            overrideIndex={maneuverOverrideIdx}
+            onSelectOverride={setManeuverOverrideIdx}
+            accent="sky"
+            maxHeightClass={largeMode ? 'max-h-[420px]' : 'max-h-72'}
+          />
         </div>
-      )}
+        );
+      })()}
 
       {/* ════════════════════════════════════════════════════════════════════
           SUBPESTAÑA 5: PIFIAS (WFP-1..4) Y SOCIAL (WBE2 / WBI2)
@@ -1880,15 +2166,51 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
               />
 
               {directFumbleResult && (
-                <div className="bg-rose-950/50 border border-rose-500/60 rounded-lg p-2 space-y-1">
-                  <div className="flex justify-between text-[10px] font-mono text-rose-300">
-                    <span>
-                      {directFumbleResult.rawRoll} ({directFumbleResult.modifier >= 0 ? `+${directFumbleResult.modifier}` : directFumbleResult.modifier}) ={' '}
-                      <strong>{directFumbleResult.finalRoll}</strong>
-                    </span>
-                    <span>[{directFumbleResult.range}]</span>
+                <div className="flex justify-between text-[10px] font-mono text-rose-300 px-1">
+                  <span>
+                    {directFumbleResult.rawRoll} ({directFumbleResult.modifier >= 0 ? `+${directFumbleResult.modifier}` : directFumbleResult.modifier}) ={' '}
+                    <strong>{directFumbleResult.finalRoll}</strong>
+                  </span>
+                  <span>[{directFumbleResult.range}]</span>
+                </div>
+              )}
+
+              <DtpInteractiveTable
+                title={PIFIA_TABLES[fumbleTableKey].name}
+                rows={PIFIA_TABLES[fumbleTableKey].rows.map((row, idx) => ({
+                  key: idx,
+                  rangeLabel: formatDtpRange(row[0], row[1]),
+                  text: row[2]
+                }))}
+                calculatedIndex={directFumbleCalcIdx}
+                overrideIndex={directFumbleOverrideIdx}
+                onSelectOverride={setDirectFumbleOverrideIdx}
+                accent="rose"
+                maxHeightClass={largeMode ? 'max-h-[420px]' : 'max-h-72'}
+                emptyHint="Teclea un d100 o elige una fila"
+              />
+
+              {selectedToken && directFumbleStatuses.length > 0 && (
+                <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-2 space-y-1">
+                  <div className="text-[10px] text-slate-300 font-semibold">
+                    Aplicar estados de la fila activa a {resolveTokenDisplayName(selectedToken.name)}:
                   </div>
-                  <p className="text-[11px] text-rose-100 leading-snug">{directFumbleResult.text}</p>
+                  <div className="flex flex-wrap gap-1">
+                    {directFumbleStatuses.map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => handleQuickAddStatus(st, selectedToken)}
+                        className={`px-2 py-1 rounded border text-[10px] font-bold cursor-pointer ${
+                          directFumbleOverrideIdx !== null
+                            ? 'bg-fuchsia-900/75 hover:bg-fuchsia-700 border-fuchsia-400 text-fuchsia-100'
+                            : 'bg-rose-900/80 hover:bg-rose-700 border-rose-400 text-rose-100'
+                        }`}
+                      >
+                        + {st}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
@@ -1921,14 +2243,20 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
                 className="w-full bg-slate-900 border border-sky-500/60 rounded px-2 py-1 text-xs font-mono text-center text-white"
               />
 
-              {directSocialResult && (
-                <div className="bg-sky-950/50 border border-sky-500/60 rounded-lg p-2 space-y-1">
-                  <div className="text-[10px] font-mono text-sky-300">
-                    {directSocialResult.tableTitle} · [{directSocialResult.range}]
-                  </div>
-                  <p className="text-[11px] text-sky-100 leading-snug">{directSocialResult.text}</p>
-                </div>
-              )}
+              <DtpInteractiveTable
+                title={SOCIAL_FAIL_TABLES[socialTableKey].name}
+                rows={SOCIAL_FAIL_TABLES[socialTableKey].rows.map((row, idx) => ({
+                  key: idx,
+                  rangeLabel: formatDtpRange(row[0], row[1]),
+                  text: row[2]
+                }))}
+                calculatedIndex={directSocialCalcIdx}
+                overrideIndex={directSocialOverrideIdx}
+                onSelectOverride={setDirectSocialOverrideIdx}
+                accent="sky"
+                maxHeightClass={largeMode ? 'max-h-[420px]' : 'max-h-72'}
+                emptyHint="Teclea un d100 o elige una fila"
+              />
             </div>
           )}
         </div>

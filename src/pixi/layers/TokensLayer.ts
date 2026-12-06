@@ -133,7 +133,46 @@ export class TokensLayer extends Container {
     }
   }
 
+  /**
+   * Fase de anticipación de cinemática de muerte: el token tiembla, se encoge ligeramente
+   * y se tiñe/ilumina con el color del efecto antes de estallar.
+   */
+  public applyDeathAnticipation(
+    entityId: string,
+    opts: { offsetX: number; offsetY: number; scaleMult: number; tintColor?: number } | null
+  ) {
+    const container = this.containerMap.get(entityId);
+    if (!container || container.destroyed) return;
+    const entity = this.lastEntityMap.get(entityId);
+    const sprite = container.getChildByLabel('sprite') as Sprite | null;
+
+    if (!opts) {
+      if (entity) {
+        container.x = entity.x;
+        container.y = entity.y;
+        container.scale.set(entity.scaleX, entity.scaleY);
+      }
+      if (sprite) {
+        sprite.tint = 0xffffff;
+      }
+      return;
+    }
+
+    const baseX = entity ? entity.x : container.x;
+    const baseY = entity ? entity.y : container.y;
+    const baseSx = entity ? entity.scaleX : container.scale.x;
+    const baseSy = entity ? entity.scaleY : container.scale.y;
+
+    container.x = baseX + opts.offsetX;
+    container.y = baseY + opts.offsetY;
+    container.scale.set(baseSx * opts.scaleMult, baseSy * opts.scaleMult);
+    if (sprite && typeof opts.tintColor === 'number') {
+      sprite.tint = opts.tintColor;
+    }
+  }
+
   public clearDeathFade(entityId: string) {
+    this.applyDeathAnticipation(entityId, null);
     if (!this.deathFadeMap.has(entityId)) return;
     this.deathFadeMap.delete(entityId);
     const container = this.containerMap.get(entityId);
