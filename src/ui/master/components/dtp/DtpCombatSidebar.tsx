@@ -12,7 +12,6 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
-  Shield,
   Skull,
   Swords,
   Users
@@ -127,9 +126,10 @@ export const DtpCombatSidebar: React.FC = () => {
   const setDtpCalculatorModalOpen = useUIStore((s) => s.setDtpCalculatorModalOpen);
   const openDtpBestiaryLinker = useUIStore((s) => s.openDtpBestiaryLinker);
   const dtpAttackerId = useUIStore((s) => s.dtpAttackerId);
-  const dtpDefenderId = useUIStore((s) => s.dtpDefenderId);
+  const dtpTargetingAttackerId = useUIStore((s) => s.dtpTargetingAttackerId);
   const startDtpAttackTargeting = useUIStore((s) => s.startDtpAttackTargeting);
-  const setDtpDefenderId = useUIStore((s) => s.setDtpDefenderId);
+  const selectDtpCombatPair = useUIStore((s) => s.selectDtpCombatPair);
+  const cancelDtpAttackTargeting = useUIStore((s) => s.cancelDtpAttackTargeting);
   const selectEntity = useUIStore((s) => s.selectEntity);
   const selectedEntityIds = useUIStore((s) => s.selectedEntityIds);
   const setHoveredDtpEntityId = useUIStore((s) => s.setHoveredDtpEntityId);
@@ -143,6 +143,18 @@ export const DtpCombatSidebar: React.FC = () => {
   const [isResizing, setIsResizing] = useState(false);
   const [assetNamesById, setAssetNamesById] = useState<Record<string, string>>({});
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  // Cancelar modo selección de objetivo al pulsar Esc desde cualquier sitio
+  useEffect(() => {
+    if (!dtpTargetingAttackerId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        cancelDtpAttackTargeting();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [dtpTargetingAttackerId, cancelDtpAttackTargeting]);
 
   // Limpiar hover al desmontar o plegar el panel
   useEffect(() => {
@@ -472,7 +484,10 @@ export const DtpCombatSidebar: React.FC = () => {
                   const ppPct = ppMax > 0 ? Math.max(0, Math.min(100, (ppCur / ppMax) * 100)) : 0;
                   const isSelected = selectedEntityIds.includes(pj.id);
                   const isAttacker = dtpAttackerId === pj.id;
-                  const isDefender = dtpDefenderId === pj.id;
+                  const isTargetingThisAsAttacker = dtpTargetingAttackerId === pj.id;
+                  const canBeTargetedNow = Boolean(
+                    dtpTargetingAttackerId && dtpTargetingAttackerId !== pj.id
+                  );
                   const displayName = getDisplayName(pj);
 
                   return (
@@ -489,6 +504,8 @@ export const DtpCombatSidebar: React.FC = () => {
                       className={`rounded-xl p-3 border transition-all cursor-pointer ${
                         isSelected
                           ? 'bg-sky-950/60 border-sky-400 ring-2 ring-sky-400/40 shadow-lg shadow-sky-950/50'
+                          : isTargetingThisAsAttacker
+                          ? 'bg-emerald-950/50 border-emerald-400 ring-2 ring-emerald-400/40'
                           : 'bg-slate-950/65 border-slate-800 hover:border-amber-400/50 hover:bg-slate-900/90'
                       }`}
                     >
@@ -501,6 +518,17 @@ export const DtpCombatSidebar: React.FC = () => {
                           </div>
                         </div>
                       </div>
+
+                      {/* Botón contextual destacado "🎯 Atacar a este" cuando otro token inició ataque */}
+                      {canBeTargetedNow && (
+                        <button
+                          type="button"
+                          onClick={() => selectDtpCombatPair(dtpTargetingAttackerId!, pj.id)}
+                          className="w-full mb-2.5 py-2.5 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-sm shadow-lg ring-2 ring-rose-300/70 transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                        >
+                          <span>🎯 Atacar a este</span>
+                        </button>
+                      )}
 
                       {/* Segunda línea: Resumen stats + botones de acción */}
                       <div className="flex items-center justify-between gap-2 mb-2.5">
@@ -518,9 +546,15 @@ export const DtpCombatSidebar: React.FC = () => {
                         <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
-                            onClick={() => startDtpAttackTargeting(pj.id)}
+                            onClick={() =>
+                              isTargetingThisAsAttacker
+                                ? cancelDtpAttackTargeting()
+                                : startDtpAttackTargeting(pj.id)
+                            }
                             className={`h-9 w-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
-                              isAttacker
+                              isTargetingThisAsAttacker
+                                ? 'bg-emerald-500 text-slate-950 ring-2 ring-emerald-300'
+                                : isAttacker
                                 ? 'bg-emerald-600 text-white'
                                 : 'bg-slate-800 hover:bg-emerald-700/70 text-emerald-300'
                             }`}
@@ -528,19 +562,6 @@ export const DtpCombatSidebar: React.FC = () => {
                             aria-label="Atacar con este"
                           >
                             <Swords className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDtpDefenderId(pj.id)}
-                            className={`h-9 w-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
-                              isDefender
-                                ? 'bg-rose-600 text-white'
-                                : 'bg-slate-800 hover:bg-rose-700/70 text-rose-300'
-                            }`}
-                            title="Recibe el ataque"
-                            aria-label="Recibe el ataque"
-                          >
-                            <Shield className="w-4 h-4" />
                           </button>
                           <button
                             type="button"
@@ -748,7 +769,10 @@ export const DtpCombatSidebar: React.FC = () => {
                   const isZeroPv = Boolean(dtp && dtp.pvCurrent <= 0);
                   const isSelected = selectedEntityIds.includes(enemy.id);
                   const isAttacker = dtpAttackerId === enemy.id;
-                  const isDefender = dtpDefenderId === enemy.id;
+                  const isTargetingThisAsAttacker = dtpTargetingAttackerId === enemy.id;
+                  const canBeTargetedNow = Boolean(
+                    dtpTargetingAttackerId && dtpTargetingAttackerId !== enemy.id
+                  );
                   const hasActions = Boolean(
                     dtp &&
                       ((dtp.actions && dtp.actions.length > 0) ||
@@ -771,6 +795,8 @@ export const DtpCombatSidebar: React.FC = () => {
                       className={`rounded-xl p-3 border transition-all cursor-pointer ${
                         isSelected
                           ? 'bg-sky-950/60 border-sky-400 ring-2 ring-sky-400/40 shadow-lg shadow-sky-950/50'
+                          : isTargetingThisAsAttacker
+                          ? 'bg-emerald-950/50 border-emerald-400 ring-2 ring-emerald-400/40'
                           : isZeroPv
                           ? 'bg-rose-950/40 border-rose-500/80'
                           : 'bg-slate-950/65 border-slate-800 hover:border-amber-400/50 hover:bg-slate-900/90'
@@ -791,6 +817,17 @@ export const DtpCombatSidebar: React.FC = () => {
                         </div>
                       </div>
 
+                      {/* Botón contextual destacado "🎯 Atacar a este" cuando otro token inició ataque */}
+                      {canBeTargetedNow && (
+                        <button
+                          type="button"
+                          onClick={() => selectDtpCombatPair(dtpTargetingAttackerId!, enemy.id)}
+                          className="w-full mb-2.5 py-2.5 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-sm shadow-lg ring-2 ring-rose-300/70 transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                        >
+                          <span>🎯 Atacar a este</span>
+                        </button>
+                      )}
+
                       {/* Segunda línea: Resumen stats + iconos de acción */}
                       <div className="flex items-center justify-between gap-2 mb-2.5">
                         {dtp ? (
@@ -806,9 +843,15 @@ export const DtpCombatSidebar: React.FC = () => {
                         <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
-                            onClick={() => startDtpAttackTargeting(enemy.id)}
+                            onClick={() =>
+                              isTargetingThisAsAttacker
+                                ? cancelDtpAttackTargeting()
+                                : startDtpAttackTargeting(enemy.id)
+                            }
                             className={`h-9 w-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
-                              isAttacker
+                              isTargetingThisAsAttacker
+                                ? 'bg-emerald-500 text-slate-950 ring-2 ring-emerald-300'
+                                : isAttacker
                                 ? 'bg-emerald-600 text-white'
                                 : 'bg-slate-800 hover:bg-emerald-700/70 text-emerald-300'
                             }`}
@@ -816,19 +859,6 @@ export const DtpCombatSidebar: React.FC = () => {
                             aria-label="Atacar con este"
                           >
                             <Swords className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setDtpDefenderId(enemy.id)}
-                            className={`h-9 w-9 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
-                              isDefender
-                                ? 'bg-rose-600 text-white'
-                                : 'bg-slate-800 hover:bg-rose-700/70 text-rose-300'
-                            }`}
-                            title="Recibe el ataque"
-                            aria-label="Recibe el ataque"
-                          >
-                            <Shield className="w-4 h-4" />
                           </button>
                           <button
                             type="button"
@@ -1074,6 +1104,17 @@ export const DtpCombatSidebar: React.FC = () => {
                           </div>
                         </div>
                       </div>
+
+                      {/* Botón contextual destacado "🎯 Atacar a este" si otro token inició ataque */}
+                      {dtpTargetingAttackerId && dtpTargetingAttackerId !== tok.id && (
+                        <button
+                          type="button"
+                          onClick={() => selectDtpCombatPair(dtpTargetingAttackerId, tok.id)}
+                          className="w-full py-2.5 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-sm shadow-lg ring-2 ring-rose-300/70 transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                        >
+                          <span>🎯 Atacar a este</span>
+                        </button>
+                      )}
 
                       {/* Botón grande "Vincular al bestiario" para neutrales sin ficha */}
                       {!tok.dtp && (

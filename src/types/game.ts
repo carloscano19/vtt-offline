@@ -95,7 +95,11 @@ export type DeathCinematicType =
   | 'bone_explosion'
   | 'turn_to_dust'
   | 'incinerate'
-  | 'spectral_fade';
+  | 'spectral_fade'
+  | 'freeze_shatter'
+  | 'lightning_strike'
+  | 'acid_dissolve'
+  | 'void_consume';
 
 export interface DeathAnimationEvent {
   id: string;

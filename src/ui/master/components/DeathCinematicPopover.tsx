@@ -97,7 +97,7 @@ export const DeathCinematicPopover: React.FC<DeathCinematicPopoverProps> = ({
         </button>
       </div>
 
-      <div className="space-y-1">
+      <div className="space-y-1 max-h-64 overflow-y-auto pr-0.5">
         {DEATH_CINEMATICS.map((item) => (
           <button
             key={item.type}

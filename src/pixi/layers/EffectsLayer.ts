@@ -341,7 +341,11 @@ class ProceduralEffectNode extends Container {
       preset === 'death_bone_pile' ||
       preset === 'death_ash_pile' ||
       preset === 'death_scorch_mark' ||
-      preset === 'death_spectral_residue'
+      preset === 'death_spectral_residue' ||
+      preset === 'death_ice_shards' ||
+      preset === 'death_lightning_crater' ||
+      preset === 'death_acid_pool' ||
+      preset === 'death_void_rift'
     ) {
       const decalKey = `${preset}:${entity.id}:${color}:${Math.round(intensity * 100)}`;
       if (this.staticDecalKey === decalKey) {
@@ -531,6 +535,76 @@ class ProceduralEffectNode extends Container {
         const dist = 6 + rand() * 20;
         bg.circle(Math.cos(ang) * dist, Math.sin(ang) * dist, 1.5 + rand() * 2);
         bg.fill({ color: i % 2 === 0 ? 0x38bdf8 : 0xc084fc, alpha: 0.65 * alphaBase });
+      }
+    } else if (preset === 'death_ice_shards') {
+      // Escarcha cristalina y esquirlas de hielo dispersas
+      bg.ellipse(0, 0, 28, 22);
+      bg.fill({ color: 0x0ea5e9, alpha: 0.24 * alphaBase });
+      bg.ellipse(0, 0, 18, 14);
+      bg.fill({ color: 0xbae6fd, alpha: 0.38 * alphaBase });
+      for (let i = 0; i < 14; i++) {
+        const ang = rand() * Math.PI * 2;
+        const dist = 5 + rand() * 24;
+        const cx = Math.cos(ang) * dist;
+        const cy = Math.sin(ang) * dist;
+        const rot = rand() * Math.PI * 2;
+        const len = 5 + rand() * 8;
+        const wid = 2 + rand() * 2.5;
+        bg.moveTo(cx + Math.cos(rot) * len, cy + Math.sin(rot) * len);
+        bg.lineTo(cx + Math.cos(rot + 1.8) * wid, cy + Math.sin(rot + 1.8) * wid);
+        bg.lineTo(cx - Math.cos(rot) * (len * 0.7), cy - Math.sin(rot) * (len * 0.7));
+        bg.lineTo(cx + Math.cos(rot - 1.8) * wid, cy + Math.sin(rot - 1.8) * wid);
+        bg.closePath();
+        bg.fill({ color: i % 2 === 0 ? 0xe0f2fe : 0x7dd3fc, alpha: 0.85 * alphaBase });
+      }
+    } else if (preset === 'death_lightning_crater') {
+      // Cráter carbonizado con vetas eléctricas fulminadas
+      bg.ellipse(0, 0, 30, 25);
+      bg.fill({ color: 0x090d16, alpha: 0.72 * alphaBase });
+      bg.ellipse(0, 0, 16, 13);
+      bg.fill({ color: 0x1e293b, alpha: 0.75 * alphaBase });
+      for (let i = 0; i < 9; i++) {
+        const ang = (i / 9) * Math.PI * 2 + rand() * 0.35;
+        const midR = 12 + rand() * 8;
+        const endR = 24 + rand() * 14;
+        const mx = Math.cos(ang + 0.14) * midR;
+        const my = Math.sin(ang + 0.14) * midR;
+        bg.moveTo(0, 0);
+        bg.lineTo(mx, my);
+        bg.lineTo(Math.cos(ang) * endR, Math.sin(ang) * endR);
+        bg.stroke({ color: i % 2 === 0 ? 0xfacc15 : 0x38bdf8, width: 1.6, alpha: 0.72 * alphaBase });
+      }
+    } else if (preset === 'death_acid_pool') {
+      // Charco verde ácido humeante con burbujas fosforescentes
+      bg.ellipse(0, 0, 29, 23);
+      bg.fill({ color: 0x365314, alpha: 0.72 * alphaBase });
+      for (let i = 0; i < 6; i++) {
+        const ang = (i / 6) * Math.PI * 2 + rand() * 0.5;
+        const dist = 6 + rand() * 13;
+        bg.ellipse(Math.cos(ang) * dist, Math.sin(ang) * dist, 10 + rand() * 9, 8 + rand() * 7);
+        bg.fill({ color: 0x65a30d, alpha: 0.68 * alphaBase });
+      }
+      for (let i = 0; i < 10; i++) {
+        const ang = rand() * Math.PI * 2;
+        const dist = rand() * 20;
+        const rad = 2 + rand() * 3.5;
+        bg.circle(Math.cos(ang) * dist, Math.sin(ang) * dist, rad);
+        bg.stroke({ color: 0xbef264, width: 1.3, alpha: 0.85 * alphaBase });
+      }
+    } else if (preset === 'death_void_rift') {
+      // Grieta abisal oscura rodeada de aura violeta
+      bg.circle(0, 0, 27);
+      bg.fill({ color: 0x581c87, alpha: 0.32 * alphaBase });
+      bg.ellipse(0, 0, 17, 11);
+      bg.fill({ color: 0x05020d, alpha: 0.92 * alphaBase });
+      bg.ellipse(0, 0, 19, 13);
+      bg.stroke({ color: 0xa855f7, width: 2.2, alpha: 0.8 * alphaBase });
+      for (let i = 0; i < 8; i++) {
+        const ang = (i / 8) * Math.PI * 2 + rand() * 0.3;
+        const len = 18 + rand() * 14;
+        bg.moveTo(Math.cos(ang) * 10, Math.sin(ang) * 7);
+        bg.lineTo(Math.cos(ang) * len, Math.sin(ang) * len * 0.8);
+        bg.stroke({ color: 0xc084fc, width: 1.4, alpha: 0.65 * alphaBase });
       }
     }
   }

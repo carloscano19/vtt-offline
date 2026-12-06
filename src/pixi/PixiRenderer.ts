@@ -1,4 +1,5 @@
-import { Application, Container, Graphics, Renderer } from 'pixi.js';
+import { Application, Container, Graphics, Rectangle, Renderer } from 'pixi.js';
+import { ShockwaveFilter } from 'pixi-filters';
 import { GameState, RulerState } from '../types/game';
 import { Point2D } from '../types/entity';
 import { MapsLayer } from './layers/MapsLayer';
@@ -94,6 +95,9 @@ export class PixiRenderer {
   private baseWorldX = 0;
   private baseWorldY = 0;
   private hadDeathCameraShake = false;
+  private hadDeathLightFlash = false;
+  private shockwaveFilter: ShockwaveFilter | null = null;
+  private deathScreenOverlay: Graphics | null = null;
 
   constructor(isMaster: boolean) {
     this.isMaster = isMaster;
@@ -238,6 +242,12 @@ export class PixiRenderer {
       this.fogToolLayer.label = 'FogToolLayer';
       this.worldContainer.addChild(this.fogToolLayer);
 
+      // 15. Overlay de pantalla efímero para flash/viñeta sutil durante impactos de muerte
+      this.deathScreenOverlay = new Graphics();
+      this.deathScreenOverlay.label = 'DeathScreenOverlay';
+      this.deathScreenOverlay.visible = false;
+      this.app.stage.addChild(this.deathScreenOverlay);
+
       // Bucle de animación suave en Ticker (60 fps)
       this.app.ticker.add((ticker) => {
         const deltaSec = ticker.deltaMS / 1000;
@@ -275,10 +285,18 @@ export class PixiRenderer {
         }
 
         this.ambientLayer?.tick(deltaSec);
-        this.deathCinematicsLayer?.tick(deltaSec, this.tokensLayer);
+        const currentZoom = Math.max(0.05, this.lastCamera?.zoom || 1);
+        this.deathCinematicsLayer?.tick(deltaSec, this.tokensLayer, {
+          worldX: this.baseWorldX,
+          worldY: this.baseWorldY,
+          zoom: currentZoom,
+          screenW: this.app.screen.width,
+          screenH: this.app.screen.height
+        });
 
-        // Aplicar temblor de cámara efímero durante el impacto de muertes (máster y TV)
+        // Efectos épicos efímeros durante cinemáticas de muerte (temblor, ShockwaveFilter, luz y viñeta)
         if (this.worldContainer && this.deathCinematicsLayer) {
+          // 1. Temblor de cámara (máster y TV, desactivable)
           const shake = this.deathCinematicsLayer.getCameraShakeOffset();
           if (shake.x !== 0 || shake.y !== 0) {
             this.worldContainer.x = this.baseWorldX + shake.x;
@@ -288,6 +306,113 @@ export class PixiRenderer {
             this.worldContainer.x = this.baseWorldX;
             this.worldContainer.y = this.baseWorldY;
             this.hadDeathCameraShake = false;
+          }
+
+          // 2. Onda expansiva que deforma el mapa (ShockwaveFilter) solo mientras dura el impacto y si FPS >= 30
+          const waves = this.deathCinematicsLayer.getActiveShockwaves();
+          if (waves.length > 0) {
+            const w = waves[0];
+            if (!this.shockwaveFilter) {
+              try {
+                this.shockwaveFilter = new ShockwaveFilter({
+                  center: { x: 0, y: 0 },
+                  amplitude: w.amplitude,
+                  wavelength: w.wavelength,
+                  brightness: w.brightness,
+                  speed: w.speed,
+                  radius: w.worldRadius * currentZoom,
+                  time: w.time
+                });
+              } catch {
+                this.shockwaveFilter = null;
+              }
+            }
+            if (this.shockwaveFilter) {
+              const screenX = this.worldContainer.x + w.worldX * currentZoom;
+              const screenY = this.worldContainer.y + w.worldY * currentZoom;
+              const screenRadius = Math.max(60, w.worldRadius * currentZoom);
+              const pad = screenRadius * 1.15;
+              const x0 = Math.max(0, screenX - pad);
+              const y0 = Math.max(0, screenY - pad);
+              const x1 = Math.min(this.app.screen.width, screenX + pad);
+              const y1 = Math.min(this.app.screen.height, screenY + pad);
+
+              // ShockwaveFilter usa coordenadas relativas al origen de filterArea
+              this.shockwaveFilter.center = { x: screenX - x0, y: screenY - y0 };
+              this.shockwaveFilter.time = w.time;
+              this.shockwaveFilter.amplitude = w.amplitude * Math.min(1.5, currentZoom);
+              this.shockwaveFilter.wavelength = Math.max(36, w.wavelength * currentZoom);
+              this.shockwaveFilter.brightness = w.brightness;
+              this.shockwaveFilter.speed = Math.max(120, w.speed * currentZoom);
+              this.shockwaveFilter.radius = screenRadius;
+
+              this.worldContainer.filterArea = new Rectangle(
+                x0,
+                y0,
+                Math.max(1, x1 - x0),
+                Math.max(1, y1 - y0)
+              );
+              if (!this.worldContainer.filters || this.worldContainer.filters.length === 0) {
+                this.worldContainer.filters = [this.shockwaveFilter];
+              }
+            }
+          } else if (this.worldContainer.filters && this.worldContainer.filters.length > 0) {
+            this.worldContainer.filters = null;
+            this.worldContainer.filterArea = null as any;
+          }
+
+          // 3. Destello breve de luz dinámica (~0.32 s) integrado en AmbientLayer (respeta niebla en la tele)
+          const deathLights = this.deathCinematicsLayer.getActiveDeathLights(currentGridSize);
+          if (deathLights.length > 0 && this.lastAmbient && this.lastWorldBounds && this.ambientLayer) {
+            const visibleDeathLights = !this.isMaster || this.lastIsPlayerPreview
+              ? deathLights.filter((dl) => dl.visibleToPlayers !== false)
+              : deathLights;
+            if (visibleDeathLights.length > 0) {
+              this.ambientLayer.update(
+                this.lastAmbient,
+                [...(this.lastLights || []), ...visibleDeathLights],
+                this.lastWorldBounds,
+                deltaSec,
+                this.lastVisibilities || []
+              );
+              this.hadDeathLightFlash = true;
+            }
+          } else if (this.hadDeathLightFlash && this.lastAmbient && this.lastWorldBounds && this.ambientLayer) {
+            this.ambientLayer.update(
+              this.lastAmbient,
+              this.lastLights || [],
+              this.lastWorldBounds,
+              deltaSec,
+              this.lastVisibilities || []
+            );
+            this.hadDeathLightFlash = false;
+          }
+
+          // 4. Flash y viñeta de pantalla sutil en el impacto
+          if (this.deathScreenOverlay) {
+            const flashState = this.deathCinematicsLayer.getScreenFlashState();
+            if (flashState && (flashState.flashAlpha > 0.005 || flashState.vignetteAlpha > 0.005)) {
+              const sw = this.app.screen.width;
+              const sh = this.app.screen.height;
+              const border = Math.max(24, Math.min(sw, sh) * 0.08);
+              this.deathScreenOverlay.clear();
+              if (flashState.flashAlpha > 0.005) {
+                this.deathScreenOverlay.rect(0, 0, sw, sh);
+                this.deathScreenOverlay.fill({ color: flashState.color, alpha: flashState.flashAlpha });
+              }
+              if (flashState.vignetteAlpha > 0.005) {
+                // Viñeta sutil en los 4 bordes de pantalla
+                this.deathScreenOverlay.rect(0, 0, sw, border);
+                this.deathScreenOverlay.rect(0, sh - border, sw, border);
+                this.deathScreenOverlay.rect(0, border, border, Math.max(0, sh - border * 2));
+                this.deathScreenOverlay.rect(sw - border, border, border, Math.max(0, sh - border * 2));
+                this.deathScreenOverlay.fill({ color: flashState.color, alpha: flashState.vignetteAlpha });
+              }
+              this.deathScreenOverlay.visible = true;
+            } else if (this.deathScreenOverlay.visible) {
+              this.deathScreenOverlay.clear();
+              this.deathScreenOverlay.visible = false;
+            }
           }
         }
 
@@ -646,6 +771,13 @@ export class PixiRenderer {
       try {
         await this.initPromise;
       } catch {}
+    }
+
+    if (this.shockwaveFilter) {
+      try {
+        this.shockwaveFilter.destroy();
+      } catch {}
+      this.shockwaveFilter = null;
     }
 
     if (this.app && this.app.renderer) {

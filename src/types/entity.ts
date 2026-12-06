@@ -342,6 +342,10 @@ export type EffectPresetId =
   | 'death_ash_pile'
   | 'death_scorch_mark'
   | 'death_spectral_residue'
+  | 'death_ice_shards'
+  | 'death_lightning_crater'
+  | 'death_acid_pool'
+  | 'death_void_rift'
   | 'custom';
 
 export interface EffectConfig {

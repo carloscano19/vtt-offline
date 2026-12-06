@@ -22,6 +22,7 @@
     "gifuct-js": "^2.1.2",
     "jszip": "^3.10.1",
     "lucide-react": "^0.475.0",
+    "pixi-filters": "6.1.5",
     "pixi.js": "^8.7.3",
     "polyclip-ts": "^0.16.8",
     "polygon-clipping": "^0.15.7",

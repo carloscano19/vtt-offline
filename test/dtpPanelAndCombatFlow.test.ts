@@ -421,9 +421,10 @@ describe('Bloque 8.3 — Panel lateral DTP, flujo de ataque y aislamiento Máste
     expect(sidebarSrc).toContain('Vida (PV)');
     expect(sidebarSrc).toContain('Poder (PP)');
 
-    // Tooltips exactos en todos los iconos
+    // Tooltips exactos en los iconos y botón contextual "🎯 Atacar a este" (sin botón fijo del escudo)
     expect(sidebarSrc).toContain('title="Atacar con este"');
-    expect(sidebarSrc).toContain('title="Recibe el ataque"');
+    expect(sidebarSrc).not.toContain('title="Recibe el ataque"');
+    expect(sidebarSrc).toContain('🎯 Atacar a este');
     expect(sidebarSrc).toContain('title="Editar ficha"');
     expect(sidebarSrc).toContain('title="Ver acciones"');
     expect(sidebarSrc).toContain('title="Matar"');

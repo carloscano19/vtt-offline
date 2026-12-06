@@ -61,6 +61,8 @@ vi.mock('../src/modules/supabase/supabaseClient', () => {
   };
 });
 
+import fs from 'node:fs';
+import path from 'node:path';
 import JSZip from 'jszip';
 import { db } from '../src/db/dexie';
 import { useGameStore } from '../src/stores/useGameStore';
@@ -69,9 +71,12 @@ import { DeathCinematicType } from '../src/types/game';
 import { DEATH_CINEMATICS, cancelAllPendingDeathFinalizers } from '../src/modules/combat/deathCinematics';
 import {
   DeathCinematicsLayer,
+  MAX_TOTAL_ACTIVE_PARTICLES,
   buildDeathParticles,
   computeCameraShakeOffset,
-  getDeathPhaseMetrics
+  computeDeathTimeScale,
+  getDeathPhaseMetrics,
+  shouldEnableHeavyFilters
 } from '../src/pixi/layers/DeathCinematicsLayer';
 import { TokensLayer } from '../src/pixi/layers/TokensLayer';
 import { filterStateForPlayers } from '../src/modules/sync/syncChannel';
@@ -118,13 +123,17 @@ describe('Bloque 7 — Cinemáticas de muerte y rastro en el suelo', () => {
     vi.useRealTimers();
   });
 
-  it('1. Ciclo de vida completo de las 5 cinemáticas en DeathCinematicsLayer (creación, desvanecimiento y limpieza sin fugas)', () => {
+  it('1. Ciclo de vida completo de las 9 cinemáticas en DeathCinematicsLayer (creación, desvanecimiento y limpieza sin fugas)', () => {
     const types: DeathCinematicType[] = [
       'blood_explosion',
       'bone_explosion',
       'turn_to_dust',
       'incinerate',
-      'spectral_fade'
+      'spectral_fade',
+      'freeze_shatter',
+      'lightning_strike',
+      'acid_dissolve',
+      'void_consume'
     ];
     expect(DEATH_CINEMATICS.map((c) => c.type)).toEqual(types);
 
@@ -415,6 +424,88 @@ describe('Bloque 7 — Cinemáticas de muerte y rastro en el suelo', () => {
       ],
       false
     );
-    expect(layer.getCameraShakeOffset()).toEqual({ x: 0, y: 0 });
+      expect(layer.getCameraShakeOffset()).toEqual({ x: 0, y: 0 });
+  });
+
+  it('6. Muertes épicas: ShockwaveFilter, Bloom, luz dinámica (~0.3 s), cámara lenta (~0.25 s), tope de partículas, auto-degradación <30 fps y pixi-filters fijado', () => {
+    // 1. Verificar pixi-filters fijado a versión exacta en package.json (sin ^ ni ~)
+    const pkg = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'package.json'), 'utf8'));
+    expect(pkg.dependencies['pixi-filters']).toMatch(/^\d+\.\d+\.\d+$/);
+
+    // 2. Cámara lenta de ~0.25 s justo en el impacto
+    expect(computeDeathTimeScale(-0.1)).toBe(1);
+    expect(computeDeathTimeScale(0.08)).toBeLessThan(0.4);
+    expect(computeDeathTimeScale(0.2)).toBeLessThan(0.4);
+    expect(computeDeathTimeScale(0.5)).toBe(1);
+
+    // 3. Shockwave (escala 2-3 casillas), luz dinámica efímera y flash/viñeta en pantalla
+    const layer = new DeathCinematicsLayer(true);
+    const now = Date.now();
+    layer.sync(
+      [
+        {
+          id: 'epic_lightning',
+          entityId: 'enemy_boss',
+          x: 420,
+          y: 350,
+          radius: 42,
+          type: 'lightning_strike',
+          startedAt: now - 480, // en ventana de impacto (~0.08s tras anticipación)
+          durationMs: 2500,
+          visibleToPlayers: true,
+          cameraShake: true
+        }
+      ],
+      false
+    );
+
+    const waves = layer.getActiveShockwaves();
+    expect(waves.length).toBe(1);
+    expect(waves[0].worldRadius).toBeGreaterThanOrEqual(140); // 2+ casillas
+
+    const deathLights = layer.getActiveDeathLights(70);
+    expect(deathLights.length).toBe(1);
+    expect(deathLights[0].color).toBe('#facc15');
+    expect(deathLights[0].totalRangePx).toBeGreaterThanOrEqual(180);
+
+    const flash = layer.getScreenFlashState();
+    expect(flash).not.toBeNull();
+    expect(flash!.flashAlpha).toBeGreaterThan(0);
+    expect(flash!.vignetteAlpha).toBeGreaterThan(0);
+
+    // 4. Tope global de partículas al morir múltiples enemigos simultáneamente
+    for (let i = 0; i < 4; i++) {
+      layer.sync(
+        [
+          {
+            id: `multi_death_${i}`,
+            entityId: `e_${i}`,
+            x: 100 + i * 70,
+            y: 200,
+            radius: 38,
+            type: 'freeze_shatter',
+            startedAt: now - 450,
+            durationMs: 2600,
+            visibleToPlayers: true
+          }
+        ],
+        false
+      );
+    }
+    expect(layer.getTotalParticleCount()).toBeLessThanOrEqual(MAX_TOTAL_ACTIVE_PARTICLES + 64);
+
+    // 5. Auto-degradación si baja de 30 fps: desactiva ShockwaveFilter y Bloom automáticamente
+    expect(shouldEnableHeavyFilters(60)).toBe(true);
+    expect(shouldEnableHeavyFilters(24)).toBe(false);
+    for (let i = 0; i < 25; i++) {
+      layer.tick(0.05, null); // 20 fps sostenidos
+    }
+    expect(layer.areHeavyFiltersEnabled()).toBe(false);
+    expect(layer.getActiveShockwaves()).toEqual([]);
+
+    const firstRoot = layer.children[0] as any;
+    const glowChild = firstRoot?.children?.[2];
+    expect(glowChild?.filters == null || glowChild?.filters?.length === 0).toBe(true);
+    layer.clearAll();
   });
 });
