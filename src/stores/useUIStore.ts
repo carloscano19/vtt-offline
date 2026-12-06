@@ -102,6 +102,9 @@ interface UIStoreState {
   privateMessageTargetPlayer: string | null;
   playerLinkModalTarget: { playerName: string; tokenName?: string } | null;
 
+  // Panel de Rendimiento (solo máster)
+  showPerformancePanel: boolean;
+
   // Acciones
   setActiveTool: (tool: ActiveTool) => void;
   setSelectedEntityIds: (ids: string[]) => void;
@@ -155,6 +158,8 @@ interface UIStoreState {
   closePrivateMessagesModal: () => void;
   openPlayerLinkModal: (playerName: string, tokenName?: string) => void;
   closePlayerLinkModal: () => void;
+  setShowPerformancePanel: (show: boolean) => void;
+  togglePerformancePanel: () => void;
 }
 
 export const useUIStore = create<UIStoreState>((set) => ({
@@ -186,6 +191,7 @@ export const useUIStore = create<UIStoreState>((set) => ({
   showPrivateMessagesModal: false,
   privateMessageTargetPlayer: null,
   playerLinkModalTarget: null,
+  showPerformancePanel: false,
 
   ruler: {
     active: false,
@@ -400,5 +406,7 @@ export const useUIStore = create<UIStoreState>((set) => ({
     set({
       playerLinkModalTarget: { playerName, tokenName }
     }),
-  closePlayerLinkModal: () => set({ playerLinkModalTarget: null })
+  closePlayerLinkModal: () => set({ playerLinkModalTarget: null }),
+  setShowPerformancePanel: (show) => set({ showPerformancePanel: show }),
+  togglePerformancePanel: () => set((state) => ({ showPerformancePanel: !state.showPerformancePanel }))
 }));

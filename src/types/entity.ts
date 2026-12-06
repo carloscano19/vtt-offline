@@ -264,6 +264,7 @@ export interface LightConfig {
   dimRadiusInSquares: number; // Radio de luz tenue en casillas adicionales (default 2)
   edgeHardness: number; // 0.0 (suave) a 1.0 (nítido) (default 0.5)
   flicker: boolean; // Parpadeo estilo antorcha
+  castShadows?: boolean; // Si true (por defecto), proyecta sombras con paredes/puertas; si false, ahorra raycasting
   shape?: 'circle' | 'cone'; // Forma de la luz (default 'circle')
   coneAngle?: number; // Apertura en grados (10 a 180, default 60)
   directionOffset?: number; // Desfase de dirección en grados (0 a 360, default 0)

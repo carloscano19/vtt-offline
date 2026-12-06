@@ -23,6 +23,7 @@ import { visionManager } from '../modules/vision/visionManager';
 import { lightManager, LightVisibility } from '../modules/lights/lightManager';
 import { AmbientConfig, CameraState, WeatherConfig } from '../types/game';
 import { detectMaxTextureSize, onTextureInvalidated, setMaxTextureSize } from './utils/textureCache';
+import { performanceMonitor } from '../modules/performance/performanceMonitor';
 
 /**
  * Calcula el rectángulo de todo el viewport visible en coordenadas LOCALES de worldContainer (= mundo),
@@ -274,6 +275,7 @@ export class PixiRenderer {
 
       // Bucle de animación suave en Ticker (60 fps)
       this.app.ticker.add((ticker) => {
+        performanceMonitor.recordFrame();
         const deltaSec = ticker.deltaMS / 1000;
         const currentGridSize = this.lastGridSize || 70;
         this.tokensLayer?.animate(deltaSec, currentGridSize);
@@ -534,6 +536,7 @@ export class PixiRenderer {
 
     const w = Math.max(1, Math.round(width));
     const h = Math.max(1, Math.round(height));
+    performanceMonitor.setViewportSize(w, h);
 
     if (this.app.screen.width === w && this.app.screen.height === h) {
       return false;

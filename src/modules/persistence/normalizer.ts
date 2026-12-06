@@ -280,6 +280,7 @@ export function normalizeEntity(entity: Entity): Entity {
         dimRadiusInSquares: entity.light.dimRadiusInSquares ?? 2,
         edgeHardness: entity.light.edgeHardness ?? 0.5,
         flicker: entity.light.flicker ?? false,
+        castShadows: entity.light.castShadows !== false,
         shape: entity.light.shape === 'cone' ? ('cone' as const) : ('circle' as const),
         coneAngle: typeof entity.light.coneAngle === 'number' ? Math.max(10, Math.min(180, entity.light.coneAngle)) : 60,
         directionOffset: typeof entity.light.directionOffset === 'number' ? ((entity.light.directionOffset % 360) + 360) % 360 : 0

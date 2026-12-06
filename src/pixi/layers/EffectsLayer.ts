@@ -220,7 +220,7 @@ class ProceduralEffectNode extends Container {
         if (cachedTex) {
           this.loadedAssetId = entity.assetId;
           this.loadedCkKey = currentCkKey;
-          videoManager.syncActiveEntityVideo(entity.id, isAssetPlayingVideo(entity.assetId));
+          videoManager.syncActiveEntityVideo(entity.id, isAssetPlayingVideo(entity.assetId), entity.assetId);
         }
         this.sprite.label = 'effect-sprite';
         this.sprite.anchor.set(0.5);
@@ -241,7 +241,7 @@ class ProceduralEffectNode extends Container {
           if (gd && !this.destroyed) {
             this.gifData = gd;
             if (gd.textures.length > 1 && this.visible) {
-              videoManager.registerActiveEntityVideo(entity.id);
+              videoManager.registerActiveEntityVideo(entity.id, targetAssetId);
             }
           }
         });
@@ -256,7 +256,7 @@ class ProceduralEffectNode extends Container {
               this.sprite.texture = tex;
               this.loadedAssetId = targetAssetId || null;
               this.loadedCkKey = currentCkKey;
-              videoManager.syncActiveEntityVideo(entity.id, this.visible && isAssetPlayingVideo(targetAssetId));
+              videoManager.syncActiveEntityVideo(entity.id, this.visible && isAssetPlayingVideo(targetAssetId), targetAssetId);
             }
           })
           .catch((err) => {
@@ -268,8 +268,8 @@ class ProceduralEffectNode extends Container {
           });
       }
 
-      // Animación continua de frames de GIF
-      if (this.gifData && this.sprite) {
+      // Animación continua de frames de GIF (respeta pausa desde panel Rendimiento / Modo ligero)
+      if (this.gifData && this.sprite && !videoManager.isEntityVideoPaused(entity.id)) {
         const frame = getFrameTextureForTime(this.gifData, Date.now());
         if (frame && frame !== this.sprite.texture) {
           this.sprite.texture = frame;
@@ -297,7 +297,7 @@ class ProceduralEffectNode extends Container {
         this.sprite.filters = null;
       }
 
-      videoManager.syncActiveEntityVideo(entity.id, this.visible && isAssetPlayingVideo(entity.assetId));
+      videoManager.syncActiveEntityVideo(entity.id, this.visible && isAssetPlayingVideo(entity.assetId), entity.assetId);
 
       return;
     }

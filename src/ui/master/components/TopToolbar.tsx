@@ -60,6 +60,11 @@ import { getMediaDimensions } from '../../../utils/mediaDimensions';
 import { cleanTokenName, resolveTokenDisplayName } from '../../../utils/tokenName';
 import { getAllAssets } from '../../../db/dexie';
 import { privateMessagingManager } from '../../../modules/online/privateMessagingManager';
+import {
+  getFpsHealthColor,
+  PERF_REFRESH_INTERVAL_MS,
+  performanceMonitor
+} from '../../../modules/performance/performanceMonitor';
 import { syncChannel } from '../../../modules/sync/syncChannel';
 import { EyeDropperButton } from '../../common/EyeDropperButton';
 
@@ -89,9 +94,25 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
   const showResetFogConfirm = useUIStore((s) => s.showResetFogConfirm);
   const setShowResetFogConfirm = useUIStore((s) => s.setShowResetFogConfirm);
   const openPrivateMessagesModal = useUIStore((s) => s.openPrivateMessagesModal);
+  const showPerformancePanel = useUIStore((s) => s.showPerformancePanel);
+  const togglePerformancePanel = useUIStore((s) => s.togglePerformancePanel);
+  const [toolbarFps, setToolbarFps] = useState<number>(() => performanceMonitor.getLocalFps().currentFps);
+  const [lightModeActive, setLightModeActive] = useState<boolean>(() => performanceMonitor.isLightModeEnabled());
   const [privateUnreadCount, setPrivateUnreadCount] = useState(
     () => privateMessagingManager.getMasterSnapshot().totalUnread
   );
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const snap = performanceMonitor.sampleLocalFps();
+      setToolbarFps(snap.currentFps);
+    }, PERF_REFRESH_INTERVAL_MS);
+    const unsubLight = performanceMonitor.onLightModeChange((active) => setLightModeActive(active));
+    return () => {
+      clearInterval(timer);
+      unsubLight();
+    };
+  }, []);
 
   useEffect(() => {
     return privateMessagingManager.onMasterUpdate((snap) => {
@@ -1316,8 +1337,46 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
         </div>
       </div>
 
-      {/* Controles de la derecha: aviso de vídeos, depuración UVTT y botón del panel lateral */}
+      {/* Controles de la derecha: medidor de rendimiento, aviso de vídeos, depuración UVTT y botón del panel lateral */}
       <div className="flex items-center gap-2">
+        {(() => {
+          const health = getFpsHealthColor(toolbarFps);
+          const dotColor =
+            health === 'green'
+              ? 'bg-emerald-400'
+              : health === 'amber'
+              ? 'bg-amber-400'
+              : 'bg-rose-500 animate-pulse';
+          const textColor =
+            health === 'green'
+              ? 'text-emerald-300'
+              : health === 'amber'
+              ? 'text-amber-300'
+              : 'text-rose-300';
+          return (
+            <button
+              type="button"
+              onClick={togglePerformancePanel}
+              className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-mono font-semibold border transition-all cursor-pointer ${
+                showPerformancePanel
+                  ? 'bg-sky-600/30 border-sky-400 text-white shadow-sm'
+                  : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+              }`}
+              title="Abrir panel de Rendimiento (FPS de máster y tele, ranking de carga y Modo ligero)"
+              aria-label="Rendimiento"
+            >
+              <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
+              <span className={textColor}>{toolbarFps}</span>
+              <span className="text-[10px] text-slate-400 hidden xl:inline">FPS</span>
+              {lightModeActive && (
+                <span className="text-[10px] text-emerald-300" title="Modo ligero activo">
+                  ⚡
+                </span>
+              )}
+            </button>
+          );
+        })()}
+
         {videoWarning && (
           <div className="relative" ref={videoMenuRef}>
             <button

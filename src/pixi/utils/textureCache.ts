@@ -175,6 +175,53 @@ export function getCachedTexture(
   return cache.get(cacheKey) || null;
 }
 
+export interface CachedTextureMetrics {
+  pixelWidth: number;
+  pixelHeight: number;
+  logicalWidth: number;
+  logicalHeight: number;
+  estimatedBytes: number;
+  isAnimatedGif: boolean;
+  gifFps: number;
+}
+
+/**
+ * Devuelve dimensiones y memoria GPU estimada (ancho × alto × 4 bytes) de un asset cacheado
+ * y los FPS medios si es un GIF animado.
+ */
+export function getCachedTextureMetrics(
+  assetId?: string | null,
+  chromaKey?: EntityChromaKey
+): CachedTextureMetrics | null {
+  if (!assetId) return null;
+  const cacheKey = getTextureCacheKey(assetId, chromaKey);
+  const tex = cache.get(cacheKey) || cache.get(assetId);
+  const gifData = gifDataMap.get(cacheKey) || gifDataMap.get(assetId);
+  if (!tex && !gifData) return null;
+
+  const pixelWidth = Math.round(tex?.source?.pixelWidth || tex?.width || 0);
+  const pixelHeight = Math.round(tex?.source?.pixelHeight || tex?.height || 0);
+  const logicalWidth = Math.round(tex?.width || pixelWidth);
+  const logicalHeight = Math.round(tex?.height || pixelHeight);
+  const frameCount = gifData && gifData.textures.length > 1 ? gifData.textures.length : 1;
+  const estimatedBytes = pixelWidth * pixelHeight * 4 * frameCount;
+
+  let gifFps = 0;
+  if (gifData && gifData.textures.length > 1 && gifData.totalDurationMs > 0) {
+    gifFps = Math.max(1, Math.round((gifData.textures.length * 1000) / gifData.totalDurationMs));
+  }
+
+  return {
+    pixelWidth,
+    pixelHeight,
+    logicalWidth,
+    logicalHeight,
+    estimatedBytes,
+    isAnimatedGif: frameCount > 1,
+    gifFps
+  };
+}
+
 /**
  * Carga una textura PixiJS a partir de un assetId almacenado en Dexie.
  * Soporta imágenes normales (PNG/JPG con Chroma Key procesado en canvas), GIFs animados y vídeos HTML5.

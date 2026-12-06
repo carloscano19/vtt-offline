@@ -62,7 +62,7 @@ export class MapsLayer extends Container {
           if (gifData && sprite && !sprite.destroyed) {
             (sprite as any)._gifData = gifData;
             if (gifData.textures.length > 1) {
-              videoManager.registerActiveEntityVideo(entity.id);
+              videoManager.registerActiveEntityVideo(entity.id, targetAssetId);
             }
           }
         });
@@ -70,7 +70,7 @@ export class MapsLayer extends Container {
         getTextureForAsset(targetAssetId, ck).then((tex) => {
           if (tex && sprite && !sprite.destroyed) {
             sprite.texture = tex;
-            videoManager.syncActiveEntityVideo(entity.id, isAssetPlayingVideo(targetAssetId));
+            videoManager.syncActiveEntityVideo(entity.id, isAssetPlayingVideo(targetAssetId), targetAssetId);
           }
         });
       }
@@ -128,10 +128,10 @@ export class MapsLayer extends Container {
     const now = Date.now();
     const effectiveGrid = gridSize > 0 ? gridSize : 70;
 
-    for (const [, sprite] of this.spriteMap.entries()) {
-      // 1. Frame sincronizado de GIF
+    for (const [id, sprite] of this.spriteMap.entries()) {
+      // 1. Frame sincronizado de GIF (respeta pausa desde panel Rendimiento / Modo ligero)
       const gifData = (sprite as any)._gifData as AnimatedGifData | undefined;
-      if (gifData && gifData.textures.length > 0) {
+      if (gifData && gifData.textures.length > 0 && !videoManager.isEntityVideoPaused(id)) {
         sprite.texture = getFrameTextureForTime(gifData, now);
       }
 

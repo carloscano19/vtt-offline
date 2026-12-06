@@ -45,6 +45,20 @@ export const HEAVY_FILTERS_MIN_FPS = 30;
 export const MAX_SCREEN_FLASH_DURATION_SEC = 0.15;
 export const MAX_SCREEN_FLASH_ALPHA = 0.15;
 
+let deathHeavyFiltersForceDisabled = false;
+
+/**
+ * Permite al "Modo ligero" del panel de Rendimiento desactivar manualmente
+ * tanto el bloom como la deformación ShockwaveFilter de las muertes.
+ */
+export function setDeathHeavyFiltersForceDisabled(disabled: boolean): void {
+  deathHeavyFiltersForceDisabled = Boolean(disabled);
+}
+
+export function isDeathHeavyFiltersForceDisabled(): boolean {
+  return deathHeavyFiltersForceDisabled;
+}
+
 interface Particle {
   x: number;
   y: number;
@@ -1161,6 +1175,7 @@ export class DeathCinematicsLayer extends Container {
   }
 
   public areHeavyFiltersEnabled(): boolean {
+    if (deathHeavyFiltersForceDisabled) return false;
     return shouldEnableHeavyFilters(this.smoothedFps);
   }
 

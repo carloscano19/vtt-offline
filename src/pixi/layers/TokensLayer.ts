@@ -330,7 +330,7 @@ export class TokensLayer extends Container {
         if (initialTex && entity.assetId) {
           (entityContainer as any)._loadedAssetId = entity.assetId;
           (entityContainer as any)._loadedCkKey = currentCkKey;
-          videoManager.syncActiveEntityVideo(entity.id, isAssetPlayingVideo(entity.assetId));
+          videoManager.syncActiveEntityVideo(entity.id, isAssetPlayingVideo(entity.assetId), entity.assetId);
         }
 
         // Crear Graphics para anillo de bando y selección
@@ -393,7 +393,7 @@ export class TokensLayer extends Container {
           (entityContainer as any)._loadedCkKey = currentCkKey;
           (entityContainer as any)._isLoadingAssetId = null;
           (entityContainer as any)._isLoadingCkKey = null;
-          videoManager.syncActiveEntityVideo(entity.id, isAssetPlayingVideo(entity.assetId));
+          videoManager.syncActiveEntityVideo(entity.id, isAssetPlayingVideo(entity.assetId), entity.assetId);
           this.updateEntityVisuals(entityContainer, entity, selectedIds.includes(entity.id));
         } else {
           const targetAssetId = entity.assetId!;
@@ -402,7 +402,7 @@ export class TokensLayer extends Container {
             if (gifData && entityContainer && !entityContainer.destroyed) {
               (entityContainer as any)._gifData = gifData;
               if (gifData.textures.length > 1) {
-                videoManager.registerActiveEntityVideo(entity.id);
+                videoManager.registerActiveEntityVideo(entity.id, targetAssetId);
               }
             }
           });
@@ -413,7 +413,7 @@ export class TokensLayer extends Container {
             if (tex && entityContainer && !entityContainer.destroyed) {
               (entityContainer as any)._loadedAssetId = targetAssetId;
               (entityContainer as any)._loadedCkKey = currentCkKey;
-              videoManager.syncActiveEntityVideo(entity.id, isAssetPlayingVideo(targetAssetId));
+              videoManager.syncActiveEntityVideo(entity.id, isAssetPlayingVideo(targetAssetId), targetAssetId);
               const innerSp = entityContainer.getChildByLabel('sprite') as Sprite;
               if (innerSp) {
                 innerSp.texture = tex;
@@ -835,11 +835,11 @@ export class TokensLayer extends Container {
     const now = Date.now();
     const effectiveGrid = gridSize > 0 ? gridSize : 70;
 
-    for (const [, container] of this.containerMap.entries()) {
-      // 1. Frame sincronizado de GIF
+    for (const [id, container] of this.containerMap.entries()) {
+      // 1. Frame sincronizado de GIF (respeta pausa desde panel Rendimiento / Modo ligero)
       const gifData = (container as any)._gifData as AnimatedGifData | undefined;
       const sprite = container.getChildByLabel('sprite') as Sprite;
-      if (gifData && sprite && gifData.textures.length > 0) {
+      if (gifData && sprite && gifData.textures.length > 0 && !videoManager.isEntityVideoPaused(id)) {
         sprite.texture = getFrameTextureForTime(gifData, now);
       }
 

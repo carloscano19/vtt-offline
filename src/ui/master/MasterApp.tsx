@@ -9,8 +9,10 @@ import { DtpCalculatorModal } from './components/dtp/DtpCalculatorModal';
 import { DtpBestiaryPromptBanner } from './components/dtp/DtpBestiaryPromptBanner';
 import { PrivateMessagesModal } from './components/PrivateMessagesModal';
 import { PlayerLinkQrModal } from './components/PlayerLinkQrModal';
+import { PerformancePanel } from './components/PerformancePanel';
 import { onlineRoomManager } from '../../modules/online/onlineRoomManager';
 import { privateMessagingManager } from '../../modules/online/privateMessagingManager';
+import { performanceMonitor } from '../../modules/performance/performanceMonitor';
 import { resolveTokenDisplayName } from '../../utils/tokenName';
 import { PixiCanvas } from '../../pixi/PixiCanvas';
 import { CanvasErrorBoundary } from '../common/CanvasErrorBoundary';
@@ -106,9 +108,13 @@ export const MasterApp: React.FC = () => {
     syncChannel.startMasterElection();
     const cleanupConflict = syncChannel.onConflict((conflict) => setHasConflict(conflict));
     const cleanupControl = syncChannel.onControl((ctrl) => setHasControl(ctrl));
+    const cleanupTvPerf = syncChannel.onTvPerfReport((report) => {
+      performanceMonitor.reportTvFps(report.currentFps, report.avgFps, report.timestamp);
+    });
     return () => {
       cleanupConflict();
       cleanupControl();
+      cleanupTvPerf();
     };
   }, []);
 
@@ -333,6 +339,7 @@ export const MasterApp: React.FC = () => {
       <DtpBestiaryPromptBanner />
       <PrivateMessagesModal />
       <PlayerLinkQrModal />
+      <PerformancePanel />
 
       {/* Contador de FPS activado con tecla F */}
       {showFps && <FpsCounter />}

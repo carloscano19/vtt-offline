@@ -5,6 +5,10 @@ import { PixiCanvas } from '../../pixi/PixiCanvas';
 import { CanvasErrorBoundary } from '../common/CanvasErrorBoundary';
 import { syncChannel } from '../../modules/sync/syncChannel';
 import { invalidateCachedTexture } from '../../pixi/utils/textureCache';
+import {
+  PERF_REFRESH_INTERVAL_MS,
+  performanceMonitor
+} from '../../modules/performance/performanceMonitor';
 import { DiceRollOverlay } from '../dice/DiceRollOverlay';
 import { TokenSpotlightModal } from '../common/TokenSpotlightModal';
 import { Maximize2, Minimize2, Tv } from 'lucide-react';
@@ -32,6 +36,15 @@ export const PlayersApp: React.FC = () => {
   useEffect(() => {
     const t = setTimeout(() => setShowHint(false), 6000);
     return () => clearTimeout(t);
+  }, []);
+
+  // Reportar FPS de la TV al máster cada 2 segundos por el canal de sync (nada por frame)
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const snap = performanceMonitor.sampleLocalFps();
+      syncChannel.sendTvPerfReport(snap.currentFps, snap.avgFps);
+    }, PERF_REFRESH_INTERVAL_MS);
+    return () => clearInterval(timer);
   }, []);
 
   // Escuchar cambios de fullscreen y reportar tamaño de ventana
