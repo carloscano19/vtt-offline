@@ -37,6 +37,7 @@ export const MapEditorApp: React.FC = () => {
         <button
           type="button"
           onClick={() => setMapEditorOpen(false)}
+          title="Volver al tablero (si hay un indexado activo, continuará en segundo plano)"
           className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
         >
           <ArrowLeft className="w-4 h-4" />

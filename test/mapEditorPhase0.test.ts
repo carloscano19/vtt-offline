@@ -13,7 +13,9 @@ import {
   EditorDirectoryHandleLike,
   EditorFileHandleLike,
   indexLocalFolder,
+  localIndexingManager,
   markEditorAssetRecentlyUsed,
+  reconcileInterruptedFolders,
   removeLocalAssetFolder,
   toggleEditorAssetFavorite
 } from '../src/modules/mapEditor/localAssetIndexer';
@@ -457,5 +459,165 @@ describe('Editor de Mapas — Fase 0: Carpeta local, indexado incremental y expl
     expect(explorerSrc).toContain('Reconectar carpeta');
     expect(explorerSrc).toContain('Cancelar');
     expect(gridSrc).toContain('data-virtualized-grid="true"');
+  });
+
+  it('6. Resultados progresivos: tras cada lote se actualizan editorAssets, árbol de categorías y contador/bytes de la carpeta', async () => {
+    const terrainChildren: Record<string, MockNode> = {};
+    const furnitureChildren: Record<string, MockNode> = {};
+    const natureChildren: Record<string, MockNode> = {};
+
+    for (let i = 1; i <= 50; i++) {
+      terrainChildren[`Floor_${i}.webp`] = { kind: 'file', size: 10_000, lastModified: 1000 + i };
+      furnitureChildren[`Chair_${i}.png`] = { kind: 'file', size: 20_000, lastModified: 2000 + i };
+    }
+    for (let i = 1; i <= 30; i++) {
+      natureChildren[`Tree_${i}.png`] = { kind: 'file', size: 30_000, lastModified: 3000 + i };
+    }
+
+    const handle = createMockDirectoryHandle('Pack_Grande', {
+      Terrain: { kind: 'dir', children: terrainChildren },
+      Furniture: { kind: 'dir', children: furnitureChildren },
+      Nature: { kind: 'dir', children: natureChildren }
+    });
+
+    const folder = await addLocalAssetFolder(handle);
+    const batchSnapshots: Array<{
+      batchSize: number;
+      folderCount: number;
+      folderBytes: number;
+      dbCount: number;
+      categoriesCount: number;
+    }> = [];
+    const accumulated: Map<string, any> = new Map();
+
+    const res = await indexLocalFolder(
+      { id: folder.id, name: folder.name, handle },
+      {
+        yieldBetweenBatches: false,
+        firstBatchSize: 30,
+        batchSize: 50,
+        onBatchFlushed: (ev) => {
+          for (const rec of ev.upsertedRecords) {
+            accumulated.set(rec.id, rec);
+          }
+          batchSnapshots.push({
+            batchSize: ev.upsertedRecords.length,
+            folderCount: ev.assetCount,
+            folderBytes: ev.totalBytes,
+            dbCount: accumulated.size,
+            categoriesCount: buildCategoryTree(Array.from(accumulated.values())).length
+          });
+        }
+      }
+    );
+
+    expect(res.cancelled).toBe(false);
+    expect(res.totalAssets).toBe(130);
+    // Deben haberse emitido 3 lotes progresivos: 30 -> 80 -> 130
+    expect(batchSnapshots.map((s) => s.folderCount)).toEqual([30, 80, 130]);
+    expect(batchSnapshots[0].folderBytes).toBeGreaterThan(0);
+    expect(batchSnapshots[1].folderBytes).toBeGreaterThan(batchSnapshots[0].folderBytes);
+    expect(batchSnapshots[2].folderBytes).toBeGreaterThan(batchSnapshots[1].folderBytes);
+    expect(batchSnapshots[2].categoriesCount).toBe(3);
+
+    const savedFolder = await db.editorFolders.get(folder.id);
+    expect(savedFolder?.indexStatus).toBe('complete');
+    expect(savedFolder?.assetCount).toBe(130);
+    expect(savedFolder?.totalBytes).toBe(50 * 10_000 + 50 * 20_000 + 30 * 30_000);
+  });
+
+  it('7. Indexado interrumpido (cancelar / cierre de pestaña) marca incomplete, permite Continuar indexado incremental y sigue en segundo plano al volver al tablero', async () => {
+    // 7a. Interrupción tras el primer lote -> queda 'incomplete' y se reanuda incrementalmente
+    const files100: Record<string, MockNode> = {};
+    for (let i = 1; i <= 100; i++) {
+      files100[`Tile_${i}.png`] = { kind: 'file', size: 5_000, lastModified: 5000 + i };
+    }
+    const handle = createMockDirectoryHandle('Pack_Interrumpido', {
+      Terrain: { kind: 'dir', children: files100 }
+    });
+    const folder = await addLocalAssetFolder(handle);
+
+    const abortCtrl = new AbortController();
+    const partialRes = await indexLocalFolder(
+      { id: folder.id, name: folder.name, handle },
+      {
+        signal: abortCtrl.signal,
+        yieldBetweenBatches: false,
+        firstBatchSize: 30,
+        batchSize: 50,
+        onBatchFlushed: (ev) => {
+          if (ev.assetCount >= 30) {
+            abortCtrl.abort();
+          }
+        }
+      }
+    );
+
+    expect(partialRes.cancelled).toBe(true);
+    expect(partialRes.totalAssets).toBe(30);
+
+    const folderAfterCancel = await db.editorFolders.get(folder.id);
+    expect(folderAfterCancel?.indexStatus).toBe('incomplete');
+    expect(folderAfterCancel?.assetCount).toBe(30);
+    expect(folderAfterCancel?.totalBytes).toBe(30 * 5_000);
+
+    // "Continuar indexado" usa reindexado incremental: omite los 30 guardados y añade los 70 restantes
+    const resumedRes = await indexLocalFolder(
+      { id: folder.id, name: folder.name, handle },
+      { yieldBetweenBatches: false, firstBatchSize: 30, batchSize: 50 }
+    );
+    expect(resumedRes.cancelled).toBe(false);
+    expect(resumedRes.skippedUnchanged).toBe(30);
+    expect(resumedRes.indexedNew).toBe(70);
+    expect(resumedRes.totalAssets).toBe(100);
+    expect((await db.editorFolders.get(folder.id))?.indexStatus).toBe('complete');
+
+    // 7b. Cierre/recarga de pestaña a mitad: carpeta queda en 'indexing' en IndexedDB sin trabajo activo
+    await db.editorFolders.update(folder.id, {
+      indexStatus: 'indexing',
+      assetCount: 0,
+      totalBytes: 0
+    });
+    const reconciled = await reconcileInterruptedFolders(new Set());
+    const recFolder = reconciled.find((f) => f.id === folder.id)!;
+    expect(recFolder.indexStatus).toBe('incomplete');
+    expect(recFolder.assetCount).toBe(100);
+    expect(recFolder.totalBytes).toBe(100 * 5_000);
+
+    // 7c. Al salir al tablero ("Volver al tablero"), el explorador se desuscribe pero el indexado sigue en segundo plano
+    const bgFiles: Record<string, MockNode> = {};
+    for (let i = 1; i <= 60; i++) {
+      bgFiles[`Prop_${i}.webp`] = { kind: 'file', size: 8_000, lastModified: 8000 + i };
+    }
+    const bgHandle = createMockDirectoryHandle('Pack_SegundoPlano', {
+      Furniture: { kind: 'dir', children: bgFiles }
+    });
+    const bgFolder = await addLocalAssetFolder(bgHandle);
+
+    const unsub = localIndexingManager.subscribe({
+      onProgress: () => {}
+    });
+    const bgPromise = localIndexingManager.startFolderIndex(
+      { id: bgFolder.id, name: bgFolder.name, handle: bgHandle },
+      { firstBatchSize: 20, batchSize: 20 }
+    );
+    // Simular desmontaje de LocalAssetExplorer al pulsar "Volver al tablero"
+    unsub();
+
+    const bgResult = await bgPromise;
+    expect(bgResult.cancelled).toBe(false);
+    expect(bgResult.totalAssets).toBe(60);
+    expect((await db.editorFolders.get(bgFolder.id))?.indexStatus).toBe('complete');
+
+    // 7d. Verificación de textos de UI requeridos
+    const explorerSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src/ui/mapEditor/LocalAssetExplorer.tsx'),
+      'utf8'
+    );
+    expect(explorerSrc).toContain('Indexado incompleto:');
+    expect(explorerSrc).toContain('Continuar indexado');
+    expect(explorerSrc).toContain('onBatchFlushed');
+    expect(explorerSrc).toContain('reconcileInterruptedFolders');
+    expect(explorerSrc).toContain('el indexado sigue en segundo plano');
   });
 });

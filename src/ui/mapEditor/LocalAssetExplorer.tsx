@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ChevronDown,
@@ -7,6 +7,7 @@ import {
   FolderOpen,
   FolderPlus,
   HardDrive,
+  Play,
   RefreshCw,
   Search,
   Star,
@@ -19,13 +20,13 @@ import {
   addLocalAssetFolder,
   EditorDirectoryHandleLike,
   FolderPermissionState,
-  indexLocalFolder,
   IndexProgress,
   isFileSystemAccessSupported,
-  listLocalAssetFolders,
+  localIndexingManager,
   markEditorAssetRecentlyUsed,
   pickLocalAssetFolder,
   queryFolderPermission,
+  reconcileInterruptedFolders,
   removeLocalAssetFolder,
   requestFolderPermission,
   toggleEditorAssetFavorite
@@ -53,8 +54,9 @@ export const LocalAssetExplorer: React.FC = () => {
   const [assets, setAssets] = useState<EditorAssetRecord[]>([]);
   const [loadingDb, setLoadingDb] = useState(true);
 
-  const [indexProgress, setIndexProgress] = useState<IndexProgress | null>(null);
-  const abortRef = useRef<AbortController | null>(null);
+  const [indexProgress, setIndexProgress] = useState<IndexProgress | null>(() =>
+    localIndexingManager.getActiveProgress()
+  );
   const [confirmRemoveFolderId, setConfirmRemoveFolderId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
@@ -82,7 +84,7 @@ export const LocalAssetExplorer: React.FC = () => {
 
   const reloadFromIndexedDb = useCallback(async () => {
     const [folderList, assetList] = await Promise.all([
-      listLocalAssetFolders(),
+      reconcileInterruptedFolders(localIndexingManager.getActiveFolderIds()),
       db.editorAssets.toArray()
     ]);
     setFolders(folderList);
@@ -98,10 +100,74 @@ export const LocalAssetExplorer: React.FC = () => {
     setLoadingDb(false);
   }, []);
 
+  // Al montar: cargar datos locales y suscribirse al gestor en segundo plano.
+  // Al desmontar ("Volver al tablero"), SOLO nos desuscribimos: el indexado continúa en segundo plano.
   useEffect(() => {
     reloadFromIndexedDb();
+
+    const unsub = localIndexingManager.subscribe({
+      onProgress: (progress) => {
+        setIndexProgress(progress);
+        if (progress) {
+          setFolders((prev) =>
+            prev.map((f) =>
+              f.id === progress.folderId
+                ? {
+                    ...f,
+                    assetCount: progress.savedAssetCount,
+                    totalBytes: progress.savedTotalBytes,
+                    indexStatus: 'indexing'
+                  }
+                : f
+            )
+          );
+        }
+      },
+      onBatchFlushed: (event) => {
+        // Actualizar resultados progresivamente tras cada lote sin esperar al final
+        setAssets((prev) => {
+          if (event.upsertedRecords.length === 0) return prev;
+          const byId = new Map(prev.map((a) => [a.id, a]));
+          for (const rec of event.upsertedRecords) {
+            byId.set(rec.id, rec);
+          }
+          return Array.from(byId.values());
+        });
+        setFolders((prev) =>
+          prev.map((f) =>
+            f.id === event.folderId
+              ? {
+                  ...f,
+                  assetCount: event.assetCount,
+                  totalBytes: event.totalBytes,
+                  indexStatus: 'indexing'
+                }
+              : f
+          )
+        );
+      },
+      onCompleted: (folderName, res) => {
+        reloadFromIndexedDb();
+        if (res.cancelled) {
+          setStatusMessage(
+            `Indexado de «${folderName}» detenido: ${res.totalAssets.toLocaleString('es-ES')} archivos guardados. Puedes continuarlo cuando quieras.`
+          );
+        } else {
+          setStatusMessage(
+            `«${folderName}»: ${res.totalAssets.toLocaleString('es-ES')} assets (${res.indexedNew} nuevos, ${res.updated} actualizados, ${res.skippedUnchanged} sin cambios${
+              res.removed > 0 ? `, ${res.removed} eliminados` : ''
+            }).`
+          );
+        }
+      },
+      onError: (folderName, errorMessage) => {
+        reloadFromIndexedDb();
+        setStatusMessage(`Error al indexar «${folderName}»: ${errorMessage}`);
+      }
+    });
+
     return () => {
-      abortRef.current?.abort();
+      unsub();
     };
   }, [reloadFromIndexedDb]);
 
@@ -158,47 +224,18 @@ export const LocalAssetExplorer: React.FC = () => {
     };
   }, [selectedAsset?.id, permissions, folderHandles]);
 
-  const runFolderIndex = useCallback(
-    async (folder: EditorFolderRecord) => {
-      abortRef.current?.abort();
-      const controller = new AbortController();
-      abortRef.current = controller;
-      setStatusMessage(null);
-
-      try {
-        const res = await indexLocalFolder(
-          {
-            id: folder.id,
-            name: folder.name,
-            handle: folder.handle as unknown as EditorDirectoryHandleLike
-          },
-          {
-            signal: controller.signal,
-            onProgress: (p) => setIndexProgress(p)
-          }
-        );
-
-        await reloadFromIndexedDb();
-        if (res.cancelled) {
-          setStatusMessage(
-            `Indexado de «${folder.name}» cancelado (${res.indexedNew} nuevos guardados).`
-          );
-        } else {
-          setStatusMessage(
-            `«${folder.name}»: ${res.totalAssets.toLocaleString('es-ES')} assets (${res.indexedNew} nuevos, ${res.updated} actualizados, ${res.skippedUnchanged} sin cambios${
-              res.removed > 0 ? `, ${res.removed} eliminados` : ''
-            }).`
-          );
-        }
-      } catch (err: any) {
-        setStatusMessage(`Error al indexar «${folder.name}»: ${err?.message || err}`);
-      } finally {
-        setIndexProgress(null);
-        abortRef.current = null;
-      }
-    },
-    [reloadFromIndexedDb]
-  );
+  const startFolderIndex = useCallback((folder: EditorFolderRecord) => {
+    setStatusMessage(null);
+    localIndexingManager
+      .startFolderIndex({
+        id: folder.id,
+        name: folder.name,
+        handle: folder.handle as unknown as EditorDirectoryHandleLike
+      })
+      .catch(() => {
+        // Error ya notificado vía listener onError
+      });
+  }, []);
 
   const handleAddFolder = async () => {
     setStatusMessage(null);
@@ -208,7 +245,7 @@ export const LocalAssetExplorer: React.FC = () => {
       const folder = await addLocalAssetFolder(handle);
       setPermissions((prev) => ({ ...prev, [folder.id]: 'granted' }));
       await reloadFromIndexedDb();
-      await runFolderIndex(folder);
+      startFolderIndex(folder);
     } catch (err: any) {
       setStatusMessage(err?.message || 'No se pudo conectar la carpeta local.');
     }
@@ -225,20 +262,24 @@ export const LocalAssetExplorer: React.FC = () => {
     }
   };
 
-  const handleReindexFolder = async (folder: EditorFolderRecord) => {
+  const handleReindexOrContinueFolder = async (folder: EditorFolderRecord) => {
     let perm = permissions[folder.id];
     if (perm !== 'granted') {
       perm = await requestFolderPermission(folder.handle as unknown as EditorDirectoryHandleLike);
       setPermissions((prev) => ({ ...prev, [folder.id]: perm }));
       if (perm !== 'granted') {
-        setStatusMessage(`Necesitas reconectar «${folder.name}» para reindexar.`);
+        setStatusMessage(`Necesitas reconectar «${folder.name}» para continuar el indexado.`);
         return;
       }
+      localThumbnailService.clearFolderCache(folder.id);
     }
-    await runFolderIndex(folder);
+    startFolderIndex(folder);
   };
 
   const handleRemoveFolder = async (folder: EditorFolderRecord) => {
+    if (localIndexingManager.isFolderIndexing(folder.id)) {
+      localIndexingManager.cancelActiveIndex();
+    }
     await removeLocalAssetFolder(folder.id);
     localThumbnailService.clearFolderCache(folder.id);
     setConfirmRemoveFolderId(null);
@@ -345,16 +386,21 @@ export const LocalAssetExplorer: React.FC = () => {
 
         {/* Lista de carpetas conectadas */}
         {folders.length > 0 && (
-          <div className="space-y-1.5 max-h-36 overflow-y-auto pt-0.5">
+          <div className="space-y-1.5 max-h-44 overflow-y-auto pt-0.5">
             {folders.map((folder) => {
               const perm = permissions[folder.id] || 'prompt';
               const isSelectedFolder = selectedFolderId === folder.id;
+              const isThisIndexing = indexProgress?.folderId === folder.id;
+              const isIncomplete = !isThisIndexing && folder.indexStatus === 'incomplete';
+
               return (
                 <div
                   key={folder.id}
-                  className={`rounded-lg border px-2 py-1.5 text-[11px] space-y-1 ${
+                  className={`rounded-lg border px-2 py-1.5 text-[11px] space-y-1.5 ${
                     isSelectedFolder
                       ? 'bg-sky-950/40 border-sky-500/60'
+                      : isIncomplete
+                      ? 'bg-amber-950/25 border-amber-600/50'
                       : 'bg-slate-900/90 border-slate-800'
                   }`}
                 >
@@ -371,13 +417,35 @@ export const LocalAssetExplorer: React.FC = () => {
                       <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                       <span className="font-semibold text-slate-100 truncate">{folder.name}</span>
                     </button>
-                    <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                    <span className="text-[10px] font-mono text-slate-300 shrink-0">
                       {folder.assetCount.toLocaleString('es-ES')} · {formatBytesHuman(folder.totalBytes)}
                     </span>
                   </div>
 
+                  {/* Aviso de indexado interrumpido + botón Continuar indexado */}
+                  {isIncomplete && (
+                    <div className="flex items-center justify-between gap-2 rounded bg-amber-950/70 border border-amber-500/50 px-2 py-1 text-[10px] text-amber-200">
+                      <span className="font-semibold truncate">
+                        Indexado incompleto: {folder.assetCount.toLocaleString('es-ES')} archivos
+                      </span>
+                      <button
+                        type="button"
+                        disabled={Boolean(indexProgress)}
+                        onClick={() => handleReindexOrContinueFolder(folder)}
+                        className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 disabled:opacity-40 text-white font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
+                      >
+                        <Play className="w-2.5 h-2.5 fill-current" />
+                        <span>Continuar indexado</span>
+                      </button>
+                    </div>
+                  )}
+
                   <div className="flex items-center justify-between gap-1">
-                    {perm !== 'granted' ? (
+                    {isThisIndexing ? (
+                      <span className="text-[10px] text-sky-300 font-medium animate-pulse">
+                        ● Indexando…
+                      </span>
+                    ) : perm !== 'granted' ? (
                       <button
                         type="button"
                         onClick={() => handleReconnectFolder(folder)}
@@ -393,7 +461,7 @@ export const LocalAssetExplorer: React.FC = () => {
                       <button
                         type="button"
                         disabled={Boolean(indexProgress)}
-                        onClick={() => handleReindexFolder(folder)}
+                        onClick={() => handleReindexOrContinueFolder(folder)}
                         className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-300 text-[10px] flex items-center gap-1 cursor-pointer"
                         title="Reindexado incremental (solo nuevos o modificados)"
                       >
@@ -402,7 +470,7 @@ export const LocalAssetExplorer: React.FC = () => {
                       </button>
                       <button
                         type="button"
-                        disabled={Boolean(indexProgress)}
+                        disabled={Boolean(indexProgress) && !isThisIndexing}
                         onClick={() =>
                           setConfirmRemoveFolderId((curr) => (curr === folder.id ? null : folder.id))
                         }
@@ -451,7 +519,7 @@ export const LocalAssetExplorer: React.FC = () => {
               </span>
               <button
                 type="button"
-                onClick={() => abortRef.current?.abort()}
+                onClick={() => localIndexingManager.cancelActiveIndex()}
                 className="px-2 py-0.5 rounded bg-rose-700 hover:bg-rose-600 text-white text-[10px] font-semibold cursor-pointer shrink-0"
               >
                 Cancelar
@@ -463,8 +531,11 @@ export const LocalAssetExplorer: React.FC = () => {
             <div className="flex items-center justify-between text-[10px] text-slate-300 font-mono">
               <span>Leídos: {indexProgress.scannedFiles.toLocaleString('es-ES')}</span>
               <span>
-                +{indexProgress.indexedNew} nuevos · {indexProgress.skippedUnchanged} igual
+                Guardados: {indexProgress.savedAssetCount.toLocaleString('es-ES')} · +{indexProgress.indexedNew} nuevos
               </span>
+            </div>
+            <div className="text-[10px] text-sky-300/80">
+              Si vuelves al tablero, el indexado sigue en segundo plano.
             </div>
             {indexProgress.currentPath && (
               <div className="text-[10px] text-slate-400 truncate" title={indexProgress.currentPath}>
@@ -696,11 +767,27 @@ export const LocalAssetExplorer: React.FC = () => {
       ) : filteredAssets.length === 0 ? (
         <div className="flex-1 flex flex-col items-center justify-center p-6 text-center text-xs text-slate-400 space-y-2">
           <FolderOpen className="w-8 h-8 text-slate-600" />
-          {assets.length === 0 ? (
+          {indexProgress ? (
+            <>
+              <p className="font-semibold text-sky-300">
+                Indexando «{indexProgress.folderName}»…
+              </p>
+              <p className="text-[11px] text-slate-400">
+                Los assets aparecerán aquí automáticamente en cuanto se guarde el primer lote.
+              </p>
+            </>
+          ) : folders.length === 0 ? (
             <>
               <p className="font-semibold text-slate-300">Aún no hay carpetas conectadas</p>
               <p className="text-[11px] text-slate-500">
                 Pulsa «Añadir carpeta de assets» para indexar tus packs locales (Forgotten Adventures, etc.) sin subir nada a la nube.
+              </p>
+            </>
+          ) : assets.length === 0 ? (
+            <>
+              <p className="font-semibold text-slate-300">Aún no hay imágenes indexadas</p>
+              <p className="text-[11px] text-slate-500">
+                Pulsa «Continuar indexado» o «Reindexar» en la carpeta conectada para cargar sus imágenes.
               </p>
             </>
           ) : (

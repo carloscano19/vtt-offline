@@ -25,6 +25,8 @@ export type EditorAssetCategory =
   | 'Effects'
   | 'Other';
 
+export type EditorFolderIndexStatus = 'idle' | 'indexing' | 'complete' | 'incomplete';
+
 export interface EditorFolderRecord {
   id: string;
   name: string;
@@ -33,6 +35,7 @@ export interface EditorFolderRecord {
   lastIndexedAt: number | null;
   assetCount: number;
   totalBytes: number;
+  indexStatus?: EditorFolderIndexStatus;
 }
 
 export interface EditorAssetRecord {

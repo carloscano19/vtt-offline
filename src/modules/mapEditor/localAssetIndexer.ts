@@ -1,6 +1,11 @@
 /**
  * localAssetIndexer.ts — Conexión de carpetas locales mediante File System Access API
- * e indexado recursivo, incremental y no bloqueante en IndexedDB (Dexie).
+ * e indexado recursivo, incremental, progresivo y no bloqueante en IndexedDB (Dexie).
+ *
+ * Incluye un gestor global en segundo plano (`localIndexingManager`) para que,
+ * al pulsar "Volver al tablero", el indexado continúe sin cancelarse; y persiste
+ * `indexStatus: 'indexing' | 'incomplete' | 'complete'` para detectar cierres o recargas
+ * de pestaña a mitad de proceso y ofrecer "Continuar indexado".
  *
  * IMPORTANTE: Nunca usa Supabase ni la Biblioteca del tablero de juego.
  */
@@ -55,9 +60,20 @@ export interface IndexProgress {
   updated: number;
   skippedUnchanged: number;
   removed: number;
+  savedAssetCount: number;
+  savedTotalBytes: number;
   currentPath: string;
   done: boolean;
   cancelled: boolean;
+}
+
+export interface IndexBatchFlushedEvent {
+  folderId: string;
+  folderName: string;
+  upsertedRecords: EditorAssetRecord[];
+  assetCount: number;
+  totalBytes: number;
+  progress: IndexProgress;
 }
 
 export interface IndexResult {
@@ -72,7 +88,8 @@ export interface IndexResult {
   cancelled: boolean;
 }
 
-const INDEX_BATCH_SIZE = 200;
+export const FIRST_FLUSH_BATCH_SIZE = 50;
+export const INDEX_BATCH_SIZE = 200;
 const YIELD_EVERY_FILES = 40;
 
 export function isFileSystemAccessSupported(): boolean {
@@ -163,7 +180,8 @@ export async function addLocalAssetFolder(
     addedAt: Date.now(),
     lastIndexedAt: null,
     assetCount: 0,
-    totalBytes: 0
+    totalBytes: 0,
+    indexStatus: 'idle'
   };
 
   await db.editorFolders.put(record);
@@ -179,6 +197,40 @@ export async function removeLocalAssetFolder(folderId: string): Promise<void> {
     await db.editorAssets.bulkDelete(slice);
   }
   await db.editorFolders.delete(folderId);
+}
+
+/**
+ * Detecta carpetas que se quedaron en `indexStatus: 'indexing'` tras un cierre o recarga
+ * de pestaña (sin ningún trabajo activo en memoria) y las marca explícitamente como `'incomplete'`
+ * con su conteo y tamaño reales ya guardados en IndexedDB.
+ */
+export async function reconcileInterruptedFolders(
+  activeFolderIds: ReadonlySet<string> = new Set()
+): Promise<EditorFolderRecord[]> {
+  const folders = await listLocalAssetFolders();
+  const updated: EditorFolderRecord[] = [];
+
+  for (const folder of folders) {
+    if (folder.indexStatus === 'indexing' && !activeFolderIds.has(folder.id)) {
+      const savedAssets = await db.editorAssets.where('folderId').equals(folder.id).toArray();
+      const totalBytes = savedAssets.reduce((acc, a) => acc + (a.sizeBytes || 0), 0);
+      await db.editorFolders.update(folder.id, {
+        indexStatus: 'incomplete',
+        assetCount: savedAssets.length,
+        totalBytes
+      });
+      updated.push({
+        ...folder,
+        indexStatus: 'incomplete',
+        assetCount: savedAssets.length,
+        totalBytes
+      });
+    } else {
+      updated.push(folder);
+    }
+  }
+
+  return updated;
 }
 
 function yieldToMainThread(): Promise<void> {
@@ -204,66 +256,124 @@ async function* iterateDirectoryChildren(
 }
 
 /**
- * Recorre recursivamente una carpeta local indexando imágenes PNG/WEBP/JPG de forma incremental
- * y no bloqueante (por lotes con cesión al hilo principal y soporte de cancelación vía AbortSignal).
+ * Recorre recursivamente una carpeta local indexando imágenes PNG/WEBP/JPG de forma incremental,
+ * progresiva y no bloqueante (por lotes con cesión al hilo principal y soporte de cancelación).
+ *
+ * Tras cada lote:
+ * - Persiste los nuevos/actualizados en `db.editorAssets`.
+ * - Actualiza `assetCount` y `totalBytes` en `db.editorFolders`.
+ * - Notifica `onBatchFlushed` para que el explorador muestre resultados al vuelo.
+ *
+ * Si se interrumpe (cancelación o cierre de pestaña), la carpeta queda marcada como `'incomplete'`
+ * (o `'indexing'` que se reconcilia a `'incomplete'` al volver) para poder reanudar con reindexado incremental.
  */
 export async function indexLocalFolder(
   folder: Pick<EditorFolderRecord, 'id' | 'name'> & { handle: EditorDirectoryHandleLike },
   options?: {
     signal?: AbortSignal;
     onProgress?: (progress: IndexProgress) => void;
+    onBatchFlushed?: (event: IndexBatchFlushedEvent) => void;
     yieldBetweenBatches?: boolean;
+    firstBatchSize?: number;
+    batchSize?: number;
   }
 ): Promise<IndexResult> {
   const signal = options?.signal;
   const onProgress = options?.onProgress;
+  const onBatchFlushed = options?.onBatchFlushed;
   const shouldYield = options?.yieldBetweenBatches !== false;
+  const firstBatchSize = Math.max(1, options?.firstBatchSize ?? FIRST_FLUSH_BATCH_SIZE);
+  const batchSize = Math.max(1, options?.batchSize ?? INDEX_BATCH_SIZE);
 
   // 1. Cargar índice actual de la carpeta para hacer reindexado incremental
   const existingRecords = await db.editorAssets.where('folderId').equals(folder.id).toArray();
   const existingByPath = new Map<string, EditorAssetRecord>();
+  let savedTotalBytes = 0;
   for (const rec of existingRecords) {
     existingByPath.set(rec.relativePath, rec);
+    savedTotalBytes += rec.sizeBytes || 0;
   }
+  let savedAssetCount = existingRecords.length;
+
+  // Marcar en IndexedDB que esta carpeta está indexándose (si se cierra la pestaña se detectará como incompleta)
+  await db.editorFolders.update(folder.id, {
+    indexStatus: 'indexing',
+    assetCount: savedAssetCount,
+    totalBytes: savedTotalBytes
+  });
 
   const seenPaths = new Set<string>();
   let scannedFiles = 0;
   let indexedNew = 0;
   let updated = 0;
   let skippedUnchanged = 0;
-  let totalBytes = 0;
+  let scannedTotalBytes = 0;
   let lastProgressAt = 0;
   let currentPath = '';
+  let flushedBatches = 0;
 
   const pendingUpserts: EditorAssetRecord[] = [];
   const staleThumbnailIds: string[] = [];
 
-  const flushBatch = async () => {
-    if (pendingUpserts.length > 0) {
-      await db.editorAssets.bulkPut(pendingUpserts.splice(0, pendingUpserts.length));
-    }
-    if (staleThumbnailIds.length > 0) {
-      await db.editorThumbnails.bulkDelete(staleThumbnailIds.splice(0, staleThumbnailIds.length));
-    }
-  };
+  const makeProgressSnapshot = (done = false, cancelled = false, removed = 0): IndexProgress => ({
+    folderId: folder.id,
+    folderName: folder.name,
+    scannedFiles,
+    indexedNew,
+    updated,
+    skippedUnchanged,
+    removed,
+    savedAssetCount,
+    savedTotalBytes,
+    currentPath,
+    done,
+    cancelled
+  });
 
   const emitProgress = (force = false, done = false, cancelled = false, removed = 0) => {
     if (!onProgress) return;
     const now = Date.now();
     if (!force && now - lastProgressAt < 80) return;
     lastProgressAt = now;
-    onProgress({
-      folderId: folder.id,
-      folderName: folder.name,
-      scannedFiles,
-      indexedNew,
-      updated,
-      skippedUnchanged,
-      removed,
-      currentPath,
-      done,
-      cancelled
+    onProgress(makeProgressSnapshot(done, cancelled, removed));
+  };
+
+  const flushBatch = async (notifyUi = true) => {
+    if (pendingUpserts.length === 0 && staleThumbnailIds.length === 0) return;
+
+    const batchCopy = pendingUpserts.splice(0, pendingUpserts.length);
+    const staleCopy = staleThumbnailIds.splice(0, staleThumbnailIds.length);
+
+    if (batchCopy.length > 0) {
+      await db.editorAssets.bulkPut(batchCopy);
+    }
+    if (staleCopy.length > 0) {
+      await db.editorThumbnails.bulkDelete(staleCopy);
+    }
+
+    flushedBatches += 1;
+
+    // Actualizar contadores en tiempo real en db.editorFolders
+    await db.editorFolders.update(folder.id, {
+      assetCount: savedAssetCount,
+      totalBytes: savedTotalBytes,
+      indexStatus: 'indexing'
     });
+
+    if (notifyUi) {
+      const progress = makeProgressSnapshot(false, false, 0);
+      emitProgress(true, false, false, 0);
+      if (onBatchFlushed && batchCopy.length > 0) {
+        onBatchFlushed({
+          folderId: folder.id,
+          folderName: folder.name,
+          upsertedRecords: batchCopy,
+          assetCount: savedAssetCount,
+          totalBytes: savedTotalBytes,
+          progress
+        });
+      }
+    }
   };
 
   emitProgress(true, false, false, 0);
@@ -277,7 +387,7 @@ export async function indexLocalFolder(
     if (signal?.aborted) break;
 
     const current = stack.pop()!;
-    let children: Array<EditorDirectoryHandleLike | EditorFileHandleLike> = [];
+    const children: Array<EditorDirectoryHandleLike | EditorFileHandleLike> = [];
     try {
       for await (const entry of iterateDirectoryChildren(current.dir)) {
         if (signal?.aborted) break;
@@ -321,7 +431,7 @@ export async function indexLocalFolder(
 
       const sizeBytes = Math.max(0, Number(fileMeta.size) || 0);
       const lastModified = Number(fileMeta.lastModified) || 0;
-      totalBytes += sizeBytes;
+      scannedTotalBytes += sizeBytes;
 
       const prev = existingByPath.get(relPath);
       if (prev && prev.sizeBytes === sizeBytes && prev.lastModified === lastModified) {
@@ -352,13 +462,20 @@ export async function indexLocalFolder(
         pendingUpserts.push(record);
         if (prev) {
           updated += 1;
+          savedTotalBytes += sizeBytes - (prev.sizeBytes || 0);
           staleThumbnailIds.push(id);
         } else {
           indexedNew += 1;
+          savedAssetCount += 1;
+          savedTotalBytes += sizeBytes;
         }
 
-        if (pendingUpserts.length >= INDEX_BATCH_SIZE) {
-          await flushBatch();
+        const currentThreshold = flushedBatches === 0 ? firstBatchSize : batchSize;
+        if (pendingUpserts.length >= currentThreshold) {
+          await flushBatch(true);
+          if (shouldYield) {
+            await yieldToMainThread();
+          }
         }
       }
 
@@ -371,7 +488,7 @@ export async function indexLocalFolder(
     }
   }
 
-  await flushBatch();
+  await flushBatch(true);
 
   const cancelled = Boolean(signal?.aborted);
   let removed = 0;
@@ -394,11 +511,14 @@ export async function indexLocalFolder(
       }
     }
 
-    const totalAssets = seenPaths.size;
+    savedAssetCount = seenPaths.size;
+    savedTotalBytes = scannedTotalBytes;
+
     await db.editorFolders.update(folder.id, {
       lastIndexedAt: Date.now(),
-      assetCount: totalAssets,
-      totalBytes
+      assetCount: savedAssetCount,
+      totalBytes: savedTotalBytes,
+      indexStatus: 'complete'
     });
 
     emitProgress(true, true, false, removed);
@@ -409,16 +529,21 @@ export async function indexLocalFolder(
       updated,
       skippedUnchanged,
       removed,
-      totalAssets,
-      totalBytes,
+      totalAssets: savedAssetCount,
+      totalBytes: savedTotalBytes,
       cancelled: false
     };
   }
 
-  // Si se canceló, actualizar contador real actual en la tabla
-  const currentCount = await db.editorAssets.where('folderId').equals(folder.id).count();
+  // Si se canceló a medias, marcar explícitamente como 'incomplete' con el conteo real guardado
+  const currentAssets = await db.editorAssets.where('folderId').equals(folder.id).toArray();
+  savedAssetCount = currentAssets.length;
+  savedTotalBytes = currentAssets.reduce((acc, a) => acc + (a.sizeBytes || 0), 0);
+
   await db.editorFolders.update(folder.id, {
-    assetCount: currentCount
+    assetCount: savedAssetCount,
+    totalBytes: savedTotalBytes,
+    indexStatus: 'incomplete'
   });
 
   emitProgress(true, true, true, 0);
@@ -429,8 +554,8 @@ export async function indexLocalFolder(
     updated,
     skippedUnchanged,
     removed: 0,
-    totalAssets: currentCount,
-    totalBytes,
+    totalAssets: savedAssetCount,
+    totalBytes: savedTotalBytes,
     cancelled: true
   };
 }
@@ -446,3 +571,126 @@ export async function toggleEditorAssetFavorite(assetId: string): Promise<boolea
 export async function markEditorAssetRecentlyUsed(assetId: string, now = Date.now()): Promise<void> {
   await db.editorAssets.update(assetId, { lastUsedAt: now });
 }
+
+// ── Gestor global en segundo plano ────────────────────────────────────────────
+// Permite salir al tablero ("Volver al tablero") sin cancelar el indexado en curso
+// y reengancharse con resultados en vivo al reabrir el Editor de mapas.
+
+export interface BackgroundIndexListeners {
+  onProgress?: (progress: IndexProgress | null) => void;
+  onBatchFlushed?: (event: IndexBatchFlushedEvent) => void;
+  onCompleted?: (folderName: string, result: IndexResult) => void;
+  onError?: (folderName: string, errorMessage: string) => void;
+}
+
+class LocalIndexingManager {
+  private activeFolderId: string | null = null;
+  private activeAbortController: AbortController | null = null;
+  private activeProgress: IndexProgress | null = null;
+  private activePromise: Promise<IndexResult> | null = null;
+  private listeners = new Set<BackgroundIndexListeners>();
+
+  public isIndexing(): boolean {
+    return this.activeFolderId !== null;
+  }
+
+  public isFolderIndexing(folderId: string): boolean {
+    return this.activeFolderId === folderId;
+  }
+
+  public getActiveFolderIds(): Set<string> {
+    return this.activeFolderId ? new Set([this.activeFolderId]) : new Set();
+  }
+
+  public getActiveProgress(): IndexProgress | null {
+    return this.activeProgress;
+  }
+
+  public subscribe(listener: BackgroundIndexListeners): () => void {
+    this.listeners.add(listener);
+    if (this.activeProgress) {
+      listener.onProgress?.(this.activeProgress);
+    }
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  public cancelActiveIndex(): void {
+    this.activeAbortController?.abort();
+  }
+
+  public startFolderIndex(
+    folder: Pick<EditorFolderRecord, 'id' | 'name'> & { handle: EditorDirectoryHandleLike },
+    options?: {
+      yieldBetweenBatches?: boolean;
+      firstBatchSize?: number;
+      batchSize?: number;
+    }
+  ): Promise<IndexResult> {
+    // Si ya hay un indexado activo de la misma carpeta, devolver la promesa en curso
+    if (this.activeFolderId === folder.id && this.activePromise) {
+      return this.activePromise;
+    }
+    // Si hubiera otro indexado distinto en curso, cancelarlo antes de iniciar el nuevo
+    if (this.activeAbortController) {
+      this.activeAbortController.abort();
+    }
+
+    const controller = new AbortController();
+    this.activeFolderId = folder.id;
+    this.activeAbortController = controller;
+
+    const promise = indexLocalFolder(folder, {
+      signal: controller.signal,
+      yieldBetweenBatches: options?.yieldBetweenBatches,
+      firstBatchSize: options?.firstBatchSize,
+      batchSize: options?.batchSize,
+      onProgress: (progress) => {
+        if (this.activeAbortController !== controller) return;
+        this.activeProgress = progress.done ? null : progress;
+        for (const l of this.listeners) {
+          l.onProgress?.(this.activeProgress);
+        }
+      },
+      onBatchFlushed: (event) => {
+        if (this.activeAbortController !== controller) return;
+        for (const l of this.listeners) {
+          l.onBatchFlushed?.(event);
+        }
+      }
+    })
+      .then((res) => {
+        if (this.activeAbortController === controller) {
+          this.activeFolderId = null;
+          this.activeAbortController = null;
+          this.activeProgress = null;
+          this.activePromise = null;
+        }
+        for (const l of this.listeners) {
+          l.onProgress?.(null);
+          l.onCompleted?.(folder.name, res);
+        }
+        return res;
+      })
+      .catch((err: any) => {
+        if (this.activeAbortController === controller) {
+          this.activeFolderId = null;
+          this.activeAbortController = null;
+          this.activeProgress = null;
+          this.activePromise = null;
+        }
+        const msg = err?.message || String(err);
+        for (const l of this.listeners) {
+          l.onProgress?.(null);
+          l.onError?.(folder.name, msg);
+        }
+        throw err;
+      });
+
+    this.activePromise = promise;
+    return promise;
+  }
+}
+
+export const localIndexingManager = new LocalIndexingManager();
