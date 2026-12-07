@@ -15,10 +15,64 @@ export interface AutoSaveRecord {
   updatedAt: number;
 }
 
+export type EditorAssetCategory =
+  | 'Terrain'
+  | 'Water'
+  | 'Walls'
+  | 'Structures'
+  | 'Furniture'
+  | 'Nature'
+  | 'Effects'
+  | 'Other';
+
+export interface EditorFolderRecord {
+  id: string;
+  name: string;
+  handle: FileSystemDirectoryHandle;
+  addedAt: number;
+  lastIndexedAt: number | null;
+  assetCount: number;
+  totalBytes: number;
+}
+
+export interface EditorAssetRecord {
+  id: string; // `${folderId}::${relativePath}`
+  folderId: string;
+  relativePath: string;
+  fileName: string;
+  cleanName: string;
+  extension: 'png' | 'webp' | 'jpg';
+  sizeBytes: number;
+  lastModified: number;
+  category: EditorAssetCategory;
+  subcategory: string;
+  folderPath: string;
+  tags: string[];
+  width?: number;
+  height?: number;
+  isFavorite: boolean;
+  lastUsedAt: number | null;
+  indexedAt: number;
+}
+
+export interface EditorThumbnailRecord {
+  assetId: string;
+  blob: Blob;
+  width: number;
+  height: number;
+  sourceWidth: number;
+  sourceHeight: number;
+  lastModified: number;
+  updatedAt: number;
+}
+
 export class VTTOfflineDatabase extends Dexie {
   assets!: Table<AssetItem, string>;
   savedGames!: Table<StoredGame, string>;
   autoSave!: Table<AutoSaveRecord, string>;
+  editorFolders!: Table<EditorFolderRecord, string>;
+  editorAssets!: Table<EditorAssetRecord, string>;
+  editorThumbnails!: Table<EditorThumbnailRecord, string>;
 
   constructor() {
     super('VTTOfflineDB');
@@ -27,6 +81,16 @@ export class VTTOfflineDatabase extends Dexie {
       assets: 'id, name, type, createdAt',
       savedGames: 'id, name, updatedAt, createdAt',
       autoSave: 'id, updatedAt'
+    });
+
+    // Versión 2: tablas locales del Editor de Mapas (sin tocar ni migrar tablas existentes)
+    this.version(2).stores({
+      assets: 'id, name, type, createdAt',
+      savedGames: 'id, name, updatedAt, createdAt',
+      autoSave: 'id, updatedAt',
+      editorFolders: 'id, name, addedAt',
+      editorAssets: 'id, folderId, relativePath, category, cleanName, isFavorite, lastUsedAt, [folderId+relativePath], *tags',
+      editorThumbnails: 'assetId, updatedAt'
     });
   }
 }

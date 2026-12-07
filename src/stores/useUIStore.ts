@@ -105,6 +105,9 @@ interface UIStoreState {
   // Panel de Rendimiento (solo máster)
   showPerformancePanel: boolean;
 
+  // Editor de mapas local (solo máster)
+  mapEditorOpen: boolean;
+
   // Acciones
   setActiveTool: (tool: ActiveTool) => void;
   setSelectedEntityIds: (ids: string[]) => void;
@@ -160,6 +163,7 @@ interface UIStoreState {
   closePlayerLinkModal: () => void;
   setShowPerformancePanel: (show: boolean) => void;
   togglePerformancePanel: () => void;
+  setMapEditorOpen: (open: boolean) => void;
 }
 
 export const useUIStore = create<UIStoreState>((set) => ({
@@ -192,6 +196,7 @@ export const useUIStore = create<UIStoreState>((set) => ({
   privateMessageTargetPlayer: null,
   playerLinkModalTarget: null,
   showPerformancePanel: false,
+  mapEditorOpen: false,
 
   ruler: {
     active: false,
@@ -408,5 +413,6 @@ export const useUIStore = create<UIStoreState>((set) => ({
     }),
   closePlayerLinkModal: () => set({ playerLinkModalTarget: null }),
   setShowPerformancePanel: (show) => set({ showPerformancePanel: show }),
-  togglePerformancePanel: () => set((state) => ({ showPerformancePanel: !state.showPerformancePanel }))
+  togglePerformancePanel: () => set((state) => ({ showPerformancePanel: !state.showPerformancePanel })),
+  setMapEditorOpen: (open) => set({ mapEditorOpen: open })
 }));

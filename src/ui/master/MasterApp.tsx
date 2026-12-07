@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import { useGameStore } from '../../stores/useGameStore';
 import { useUIStore } from '../../stores/useUIStore';
 import { TopToolbar } from './components/TopToolbar';
@@ -39,6 +39,8 @@ import { DiceRollOverlay } from '../dice/DiceRollOverlay';
 import { TokenSpotlightModal } from '../common/TokenSpotlightModal';
 import { ShieldAlert } from 'lucide-react';
 
+const MapEditorApp = React.lazy(() => import('../mapEditor/MapEditorApp'));
+
 export const MasterApp: React.FC = () => {
   useKeyboardShortcuts();
 
@@ -49,6 +51,7 @@ export const MasterApp: React.FC = () => {
   const setShowAuthModal = useUIStore((s) => s.setShowAuthModal);
   const showCreditsModal = useUIStore((s) => s.showCreditsModal);
   const setShowCreditsModal = useUIStore((s) => s.setShowCreditsModal);
+  const mapEditorOpen = useUIStore((s) => s.mapEditorOpen);
 
   const [isGridModalOpen, setIsGridModalOpen] = useState(false);
   const [isRulerModalOpen, setIsRulerModalOpen] = useState(false);
@@ -340,6 +343,19 @@ export const MasterApp: React.FC = () => {
       <PrivateMessagesModal />
       <PlayerLinkQrModal />
       <PerformancePanel />
+
+      {/* Editor de mapas a pantalla completa (solo máster, assets locales) */}
+      {mapEditorOpen && (
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-50 bg-slate-950 text-slate-300 flex items-center justify-center text-sm">
+              Cargando Editor de mapas…
+            </div>
+          }
+        >
+          <MapEditorApp />
+        </Suspense>
+      )}
 
       {/* Contador de FPS activado con tecla F */}
       {showFps && <FpsCounter />}

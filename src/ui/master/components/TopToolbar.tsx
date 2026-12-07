@@ -39,7 +39,8 @@ import {
   Globe,
   Dices,
   Pause,
-  Play
+  Play,
+  Map as MapIcon
 } from 'lucide-react';
 import { OnlineRoomModal } from './OnlineRoomModal';
 import { DicePanel } from '../../dice/DicePanel';
@@ -96,6 +97,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
   const openPrivateMessagesModal = useUIStore((s) => s.openPrivateMessagesModal);
   const showPerformancePanel = useUIStore((s) => s.showPerformancePanel);
   const togglePerformancePanel = useUIStore((s) => s.togglePerformancePanel);
+  const mapEditorOpen = useUIStore((s) => s.mapEditorOpen);
+  const setMapEditorOpen = useUIStore((s) => s.setMapEditorOpen);
   const [toolbarFps, setToolbarFps] = useState<number>(() => performanceMonitor.getLocalFps().currentFps);
   const [lightModeActive, setLightModeActive] = useState<boolean>(() => performanceMonitor.isLightModeEnabled());
   const [privateUnreadCount, setPrivateUnreadCount] = useState(
@@ -1335,6 +1338,20 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
             </div>
           )}
         </div>
+        {/* 4. Entrada al Editor de mapas (pantalla completa, assets locales) */}
+        <button
+          type="button"
+          onClick={() => setMapEditorOpen(true)}
+          className={`px-2.5 py-1.5 rounded text-xs font-medium flex items-center gap-1.5 border transition-all cursor-pointer ${
+            mapEditorOpen
+              ? 'bg-amber-600 text-white border-amber-400 shadow-sm'
+              : 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-amber-300'
+          }`}
+          title="Abrir Editor de mapas (assets locales de este ordenador)"
+        >
+          <MapIcon className="w-4 h-4 shrink-0" />
+          <span className="hidden xl:inline">Editor de mapas</span>
+        </button>
       </div>
 
       {/* Controles de la derecha: medidor de rendimiento, aviso de vídeos, depuración UVTT y botón del panel lateral */}

@@ -1,0 +1,825 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  FolderOpen,
+  FolderPlus,
+  HardDrive,
+  RefreshCw,
+  Search,
+  Star,
+  Trash2,
+  X
+} from 'lucide-react';
+import { db, EditorAssetCategory, EditorAssetRecord, EditorFolderRecord } from '../../db/dexie';
+import { CATEGORY_LABELS_ES } from '../../modules/mapEditor/editorAssetCategories';
+import {
+  addLocalAssetFolder,
+  EditorDirectoryHandleLike,
+  FolderPermissionState,
+  indexLocalFolder,
+  IndexProgress,
+  isFileSystemAccessSupported,
+  listLocalAssetFolders,
+  markEditorAssetRecentlyUsed,
+  pickLocalAssetFolder,
+  queryFolderPermission,
+  removeLocalAssetFolder,
+  requestFolderPermission,
+  toggleEditorAssetFavorite
+} from '../../modules/mapEditor/localAssetIndexer';
+import { buildCategoryTree, filterEditorAssets } from '../../modules/mapEditor/editorAssetSearch';
+import {
+  FullAssetPreview,
+  localThumbnailService
+} from '../../modules/mapEditor/localThumbnailService';
+import { VirtualizedAssetGrid } from './VirtualizedAssetGrid';
+
+function formatBytesHuman(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export const LocalAssetExplorer: React.FC = () => {
+  const fsSupported = isFileSystemAccessSupported();
+
+  const [folders, setFolders] = useState<EditorFolderRecord[]>([]);
+  const [permissions, setPermissions] = useState<Record<string, FolderPermissionState>>({});
+  const [assets, setAssets] = useState<EditorAssetRecord[]>([]);
+  const [loadingDb, setLoadingDb] = useState(true);
+
+  const [indexProgress, setIndexProgress] = useState<IndexProgress | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const [confirmRemoveFolderId, setConfirmRemoveFolderId] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  // Filtros del explorador
+  const [query, setQuery] = useState('');
+  const [mode, setMode] = useState<'all' | 'favorites' | 'recent'>('all');
+  const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
+  const [selectedCategory, setSelectedCategory] = useState<EditorAssetCategory | 'All'>('All');
+  const [selectedFolderPath, setSelectedFolderPath] = useState<string | null>(null);
+  const [categoriesOpen, setCategoriesOpen] = useState(true);
+  const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({});
+
+  // Asset seleccionado y vista previa grande
+  const [selectedAsset, setSelectedAsset] = useState<EditorAssetRecord | null>(null);
+  const [fullPreview, setFullPreview] = useState<FullAssetPreview | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+
+  const folderHandles = useMemo(() => {
+    const map: Record<string, EditorDirectoryHandleLike | undefined> = {};
+    for (const f of folders) {
+      map[f.id] = f.handle as unknown as EditorDirectoryHandleLike;
+    }
+    return map;
+  }, [folders]);
+
+  const reloadFromIndexedDb = useCallback(async () => {
+    const [folderList, assetList] = await Promise.all([
+      listLocalAssetFolders(),
+      db.editorAssets.toArray()
+    ]);
+    setFolders(folderList);
+    setAssets(assetList);
+
+    const perms: Record<string, FolderPermissionState> = {};
+    await Promise.all(
+      folderList.map(async (f) => {
+        perms[f.id] = await queryFolderPermission(f.handle as unknown as EditorDirectoryHandleLike);
+      })
+    );
+    setPermissions(perms);
+    setLoadingDb(false);
+  }, []);
+
+  useEffect(() => {
+    reloadFromIndexedDb();
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, [reloadFromIndexedDb]);
+
+  // Cargar vista previa grande con dimensiones exactas al seleccionar un asset
+  useEffect(() => {
+    let cancelled = false;
+    let activePreview: FullAssetPreview | null = null;
+
+    if (!selectedAsset) {
+      setFullPreview(null);
+      setPreviewLoading(false);
+      return;
+    }
+
+    const perm = permissions[selectedAsset.folderId];
+    const handle = perm === 'granted' ? folderHandles[selectedAsset.folderId] : undefined;
+
+    if (!handle) {
+      setFullPreview(null);
+      setPreviewLoading(false);
+      return;
+    }
+
+    setPreviewLoading(true);
+    localThumbnailService
+      .loadFullPreview(selectedAsset, handle)
+      .then((res) => {
+        if (cancelled) {
+          res?.revoke();
+          return;
+        }
+        activePreview = res;
+        setFullPreview(res);
+        if (res && res.width > 0 && res.height > 0 && (!selectedAsset.width || !selectedAsset.height)) {
+          setAssets((prev) =>
+            prev.map((a) =>
+              a.id === selectedAsset.id ? { ...a, width: res.width, height: res.height } : a
+            )
+          );
+          setSelectedAsset((prev) =>
+            prev && prev.id === selectedAsset.id
+              ? { ...prev, width: res.width, height: res.height }
+              : prev
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setPreviewLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+      activePreview?.revoke();
+    };
+  }, [selectedAsset?.id, permissions, folderHandles]);
+
+  const runFolderIndex = useCallback(
+    async (folder: EditorFolderRecord) => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      setStatusMessage(null);
+
+      try {
+        const res = await indexLocalFolder(
+          {
+            id: folder.id,
+            name: folder.name,
+            handle: folder.handle as unknown as EditorDirectoryHandleLike
+          },
+          {
+            signal: controller.signal,
+            onProgress: (p) => setIndexProgress(p)
+          }
+        );
+
+        await reloadFromIndexedDb();
+        if (res.cancelled) {
+          setStatusMessage(
+            `Indexado de «${folder.name}» cancelado (${res.indexedNew} nuevos guardados).`
+          );
+        } else {
+          setStatusMessage(
+            `«${folder.name}»: ${res.totalAssets.toLocaleString('es-ES')} assets (${res.indexedNew} nuevos, ${res.updated} actualizados, ${res.skippedUnchanged} sin cambios${
+              res.removed > 0 ? `, ${res.removed} eliminados` : ''
+            }).`
+          );
+        }
+      } catch (err: any) {
+        setStatusMessage(`Error al indexar «${folder.name}»: ${err?.message || err}`);
+      } finally {
+        setIndexProgress(null);
+        abortRef.current = null;
+      }
+    },
+    [reloadFromIndexedDb]
+  );
+
+  const handleAddFolder = async () => {
+    setStatusMessage(null);
+    try {
+      const handle = await pickLocalAssetFolder();
+      if (!handle) return;
+      const folder = await addLocalAssetFolder(handle);
+      setPermissions((prev) => ({ ...prev, [folder.id]: 'granted' }));
+      await reloadFromIndexedDb();
+      await runFolderIndex(folder);
+    } catch (err: any) {
+      setStatusMessage(err?.message || 'No se pudo conectar la carpeta local.');
+    }
+  };
+
+  const handleReconnectFolder = async (folder: EditorFolderRecord) => {
+    const state = await requestFolderPermission(folder.handle as unknown as EditorDirectoryHandleLike);
+    setPermissions((prev) => ({ ...prev, [folder.id]: state }));
+    if (state === 'granted') {
+      localThumbnailService.clearFolderCache(folder.id);
+      setStatusMessage(`Carpeta «${folder.name}» reconectada.`);
+    } else {
+      setStatusMessage(`Permiso denegado para «${folder.name}».`);
+    }
+  };
+
+  const handleReindexFolder = async (folder: EditorFolderRecord) => {
+    let perm = permissions[folder.id];
+    if (perm !== 'granted') {
+      perm = await requestFolderPermission(folder.handle as unknown as EditorDirectoryHandleLike);
+      setPermissions((prev) => ({ ...prev, [folder.id]: perm }));
+      if (perm !== 'granted') {
+        setStatusMessage(`Necesitas reconectar «${folder.name}» para reindexar.`);
+        return;
+      }
+    }
+    await runFolderIndex(folder);
+  };
+
+  const handleRemoveFolder = async (folder: EditorFolderRecord) => {
+    await removeLocalAssetFolder(folder.id);
+    localThumbnailService.clearFolderCache(folder.id);
+    setConfirmRemoveFolderId(null);
+    if (selectedFolderId === folder.id) setSelectedFolderId(null);
+    if (selectedAsset?.folderId === folder.id) setSelectedAsset(null);
+    await reloadFromIndexedDb();
+    setStatusMessage(`Carpeta «${folder.name}» desconectada del editor (tus archivos en disco no se han tocado).`);
+  };
+
+  const handleSelectAsset = useCallback((asset: EditorAssetRecord) => {
+    const now = Date.now();
+    setSelectedAsset({ ...asset, lastUsedAt: now });
+    markEditorAssetRecentlyUsed(asset.id, now).catch(() => {});
+    setAssets((prev) => prev.map((a) => (a.id === asset.id ? { ...a, lastUsedAt: now } : a)));
+  }, []);
+
+  const handleToggleFavorite = useCallback((asset: EditorAssetRecord, e: React.MouseEvent) => {
+    e.stopPropagation();
+    toggleEditorAssetFavorite(asset.id)
+      .then((nextFav) => {
+        setAssets((prev) => prev.map((a) => (a.id === asset.id ? { ...a, isFavorite: nextFav } : a)));
+        setSelectedAsset((prev) =>
+          prev && prev.id === asset.id ? { ...prev, isFavorite: nextFav } : prev
+        );
+      })
+      .catch(() => {});
+  }, []);
+
+  const folderScopedAssets = useMemo(
+    () => (selectedFolderId ? assets.filter((a) => a.folderId === selectedFolderId) : assets),
+    [assets, selectedFolderId]
+  );
+
+  const categoryTree = useMemo(() => buildCategoryTree(folderScopedAssets), [folderScopedAssets]);
+
+  const filteredAssets = useMemo(
+    () =>
+      filterEditorAssets(assets, {
+        query,
+        category: selectedCategory,
+        folderPath: selectedFolderPath,
+        folderId: selectedFolderId,
+        mode
+      }),
+    [assets, query, selectedCategory, selectedFolderPath, selectedFolderId, mode]
+  );
+
+  const favoriteCount = useMemo(() => assets.filter((a) => a.isFavorite).length, [assets]);
+  const recentCount = useMemo(() => assets.filter((a) => Boolean(a.lastUsedAt)).length, [assets]);
+
+  const selectedFolderNeedsReconnect = Boolean(
+    selectedAsset && permissions[selectedAsset.folderId] !== 'granted'
+  );
+  const selectedCachedThumb = selectedAsset
+    ? localThumbnailService.getCachedThumbnailSync(selectedAsset.id)
+    : null;
+
+  return (
+    <aside
+      aria-label="Explorador de assets locales"
+      className="w-[420px] max-w-[46vw] min-w-[320px] h-full bg-slate-900 border-r border-slate-800 flex flex-col overflow-hidden shrink-0"
+    >
+      {/* Cabecera de almacenamiento estrictamente local */}
+      <div className="px-3 py-2.5 bg-slate-950/90 border-b border-slate-800 space-y-2 shrink-0">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
+            <HardDrive className="w-3.5 h-3.5 shrink-0" />
+            <span>Assets locales de este ordenador</span>
+          </div>
+          <span className="text-[10px] font-mono text-slate-400">
+            {assets.length.toLocaleString('es-ES')} archivos
+          </span>
+        </div>
+
+        <p className="text-[10px] text-slate-400 leading-snug">
+          Se leen directamente de tus carpetas locales. No se suben a Supabase ni se mezclan con la Biblioteca de partidas.
+        </p>
+
+        {/* Aviso en navegadores sin File System Access API (Safari / Firefox) */}
+        {!fsSupported ? (
+          <div
+            role="alert"
+            className="rounded-lg bg-rose-950/75 border border-rose-500/70 p-2.5 flex items-start gap-2 text-xs text-rose-100"
+          >
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold">El editor necesita Chrome o Edge</div>
+              <p className="text-[11px] text-rose-200/90 mt-0.5">
+                Tu navegador no soporta la File System Access API (showDirectoryPicker) necesaria para leer packs locales grandes sin subirlos a la nube.
+              </p>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            disabled={Boolean(indexProgress)}
+            onClick={handleAddFolder}
+            className="w-full py-2 px-3 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors shadow cursor-pointer"
+          >
+            <FolderPlus className="w-4 h-4" />
+            <span>Añadir carpeta de assets</span>
+          </button>
+        )}
+
+        {/* Lista de carpetas conectadas */}
+        {folders.length > 0 && (
+          <div className="space-y-1.5 max-h-36 overflow-y-auto pt-0.5">
+            {folders.map((folder) => {
+              const perm = permissions[folder.id] || 'prompt';
+              const isSelectedFolder = selectedFolderId === folder.id;
+              return (
+                <div
+                  key={folder.id}
+                  className={`rounded-lg border px-2 py-1.5 text-[11px] space-y-1 ${
+                    isSelectedFolder
+                      ? 'bg-sky-950/40 border-sky-500/60'
+                      : 'bg-slate-900/90 border-slate-800'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedFolderId((curr) => (curr === folder.id ? null : folder.id));
+                        setSelectedFolderPath(null);
+                      }}
+                      className="flex items-center gap-1.5 min-w-0 text-left cursor-pointer"
+                      title="Filtrar por esta carpeta"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span className="font-semibold text-slate-100 truncate">{folder.name}</span>
+                    </button>
+                    <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                      {folder.assetCount.toLocaleString('es-ES')} · {formatBytesHuman(folder.totalBytes)}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1">
+                    {perm !== 'granted' ? (
+                      <button
+                        type="button"
+                        onClick={() => handleReconnectFolder(folder)}
+                        className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-semibold cursor-pointer"
+                      >
+                        Reconectar carpeta
+                      </button>
+                    ) : (
+                      <span className="text-[10px] text-emerald-400 font-medium">● Conectada</span>
+                    )}
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={Boolean(indexProgress)}
+                        onClick={() => handleReindexFolder(folder)}
+                        className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-300 text-[10px] flex items-center gap-1 cursor-pointer"
+                        title="Reindexado incremental (solo nuevos o modificados)"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>Reindexar</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(indexProgress)}
+                        onClick={() =>
+                          setConfirmRemoveFolderId((curr) => (curr === folder.id ? null : folder.id))
+                        }
+                        className="p-1 rounded bg-slate-800 hover:bg-rose-900/70 disabled:opacity-40 text-slate-400 hover:text-rose-200 cursor-pointer"
+                        title="Desconectar carpeta del índice"
+                        aria-label={`Quitar carpeta ${folder.name}`}
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {confirmRemoveFolderId === folder.id && (
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800 text-[10px] text-amber-200">
+                      <span>¿Quitar del índice? (No borra archivos reales)</span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRemoveFolderId(null)}
+                          className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 cursor-pointer"
+                        >
+                          No
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveFolder(folder)}
+                          className="px-1.5 py-0.5 rounded bg-rose-600 text-white font-semibold cursor-pointer"
+                        >
+                          Sí, quitar
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Progreso de indexado en segundo plano + botón Cancelar */}
+        {indexProgress && (
+          <div className="rounded-lg bg-sky-950/50 border border-sky-500/50 p-2 space-y-1.5 text-[11px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-sky-200 truncate">
+                Indexando «{indexProgress.folderName}»…
+              </span>
+              <button
+                type="button"
+                onClick={() => abortRef.current?.abort()}
+                className="px-2 py-0.5 rounded bg-rose-700 hover:bg-rose-600 text-white text-[10px] font-semibold cursor-pointer shrink-0"
+              >
+                Cancelar
+              </button>
+            </div>
+            <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
+              <div className="h-full w-full bg-sky-500 animate-pulse" />
+            </div>
+            <div className="flex items-center justify-between text-[10px] text-slate-300 font-mono">
+              <span>Leídos: {indexProgress.scannedFiles.toLocaleString('es-ES')}</span>
+              <span>
+                +{indexProgress.indexedNew} nuevos · {indexProgress.skippedUnchanged} igual
+              </span>
+            </div>
+            {indexProgress.currentPath && (
+              <div className="text-[10px] text-slate-400 truncate" title={indexProgress.currentPath}>
+                {indexProgress.currentPath}
+              </div>
+            )}
+          </div>
+        )}
+
+        {statusMessage && !indexProgress && (
+          <div className="rounded bg-slate-900 border border-slate-700 px-2 py-1 text-[10px] text-slate-300 flex items-center justify-between gap-2">
+            <span className="truncate" title={statusMessage}>
+              {statusMessage}
+            </span>
+            <button
+              type="button"
+              onClick={() => setStatusMessage(null)}
+              className="text-slate-500 hover:text-white shrink-0 cursor-pointer"
+              aria-label="Cerrar aviso"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Buscador instantáneo y pestañas Todos / Favoritos / Recientes */}
+      <div className="px-3 py-2 bg-slate-900 border-b border-slate-800 space-y-2 shrink-0">
+        <div className="relative">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            aria-label="Buscar assets locales"
+            placeholder="Buscar por nombre, carpeta o etiqueta..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            className="w-full bg-slate-950 border border-slate-700 rounded-lg pl-8 pr-7 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-sky-500"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+              aria-label="Limpiar búsqueda"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-3 gap-1 text-[11px]">
+          <button
+            type="button"
+            onClick={() => setMode('all')}
+            className={`py-1 px-2 rounded-md font-semibold transition-colors cursor-pointer ${
+              mode === 'all'
+                ? 'bg-sky-600 text-white'
+                : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+            }`}
+          >
+            Todos
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('favorites')}
+            className={`py-1 px-2 rounded-md font-semibold transition-colors flex items-center justify-center gap-1 cursor-pointer ${
+              mode === 'favorites'
+                ? 'bg-amber-600 text-white'
+                : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+            }`}
+          >
+            <Star className="w-3 h-3" />
+            <span>Favoritos ({favoriteCount})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('recent')}
+            className={`py-1 px-2 rounded-md font-semibold transition-colors flex items-center justify-center gap-1 cursor-pointer ${
+              mode === 'recent'
+                ? 'bg-emerald-600 text-white'
+                : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+            }`}
+          >
+            <Clock className="w-3 h-3" />
+            <span>Recientes ({recentCount})</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Árbol de categorías plegable */}
+      {categoryTree.length > 0 && (
+        <div className="border-b border-slate-800 bg-slate-950/50 shrink-0">
+          <button
+            type="button"
+            onClick={() => setCategoriesOpen((v) => !v)}
+            className="w-full px-3 py-1.5 flex items-center justify-between text-[11px] font-semibold text-slate-300 hover:text-white cursor-pointer"
+          >
+            <span>Categorías ({categoryTree.length})</span>
+            {categoriesOpen ? (
+              <ChevronDown className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronRight className="w-3.5 h-3.5" />
+            )}
+          </button>
+
+          {categoriesOpen && (
+            <div className="px-2 pb-2 max-h-36 overflow-y-auto space-y-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedCategory('All');
+                  setSelectedFolderPath(null);
+                }}
+                className={`w-full px-2 py-1 rounded flex items-center justify-between cursor-pointer ${
+                  selectedCategory === 'All' && !selectedFolderPath
+                    ? 'bg-sky-600/30 text-sky-200 font-semibold'
+                    : 'text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <span>Todas las categorías</span>
+                <span className="font-mono text-[10px] text-slate-400">
+                  {folderScopedAssets.length.toLocaleString('es-ES')}
+                </span>
+              </button>
+
+              {categoryTree.map((node) => {
+                const isExpanded = Boolean(expandedCategories[node.category]);
+                const isCatActive = selectedCategory === node.category && !selectedFolderPath;
+                return (
+                  <div key={node.category}>
+                    <div className="flex items-center gap-0.5">
+                      {node.subfolders.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedCategories((prev) => ({
+                              ...prev,
+                              [node.category]: !prev[node.category]
+                            }))
+                          }
+                          className="p-0.5 text-slate-500 hover:text-slate-200 cursor-pointer"
+                          aria-label={`Desplegar ${node.category}`}
+                        >
+                          {isExpanded ? (
+                            <ChevronDown className="w-3 h-3" />
+                          ) : (
+                            <ChevronRight className="w-3 h-3" />
+                          )}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedCategory(node.category);
+                          setSelectedFolderPath(null);
+                        }}
+                        className={`flex-1 px-1.5 py-1 rounded flex items-center justify-between text-left cursor-pointer ${
+                          isCatActive
+                            ? 'bg-sky-600/30 text-sky-200 font-semibold'
+                            : 'text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        <span className="truncate">{CATEGORY_LABELS_ES[node.category]}</span>
+                        <span className="font-mono text-[10px] text-slate-400 shrink-0 ml-1">
+                          {node.count.toLocaleString('es-ES')}
+                        </span>
+                      </button>
+                    </div>
+
+                    {isExpanded && node.subfolders.length > 0 && (
+                      <div className="pl-5 space-y-0.5 mt-0.5">
+                        {node.subfolders.slice(0, 60).map((sub) => (
+                          <button
+                            key={sub.folderPath}
+                            type="button"
+                            onClick={() => {
+                              setSelectedCategory(node.category);
+                              setSelectedFolderPath(sub.folderPath);
+                            }}
+                            title={sub.folderPath}
+                            className={`w-full px-1.5 py-0.5 rounded flex items-center justify-between text-[10px] cursor-pointer ${
+                              selectedFolderPath === sub.folderPath
+                                ? 'bg-amber-600/30 text-amber-200 font-semibold'
+                                : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+                            }`}
+                          >
+                            <span className="truncate">{sub.label}</span>
+                            <span className="font-mono shrink-0 ml-1">{sub.count}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Contador de resultados */}
+      <div className="px-3 py-1 bg-slate-950/70 border-b border-slate-800/80 flex items-center justify-between text-[10px] text-slate-400 shrink-0">
+        <span>
+          Mostrando <strong className="text-slate-200 font-mono">{filteredAssets.length.toLocaleString('es-ES')}</strong>
+          {selectedCategory !== 'All' ? ` en ${selectedCategory}` : ''}
+          {selectedFolderPath ? ` / ${selectedFolderPath.split('/').pop()}` : ''}
+        </span>
+        {(selectedCategory !== 'All' || selectedFolderPath || selectedFolderId || query) && (
+          <button
+            type="button"
+            onClick={() => {
+              setQuery('');
+              setSelectedCategory('All');
+              setSelectedFolderPath(null);
+              setSelectedFolderId(null);
+            }}
+            className="text-sky-400 hover:text-sky-300 cursor-pointer"
+          >
+            Limpiar filtros
+          </button>
+        )}
+      </div>
+
+      {/* Cuadrícula virtualizada de miniaturas */}
+      {loadingDb ? (
+        <div className="flex-1 flex items-center justify-center text-xs text-slate-400">
+          Cargando índice local…
+        </div>
+      ) : filteredAssets.length === 0 ? (
+        <div className="flex-1 flex flex-col items-center justify-center p-6 text-center text-xs text-slate-400 space-y-2">
+          <FolderOpen className="w-8 h-8 text-slate-600" />
+          {assets.length === 0 ? (
+            <>
+              <p className="font-semibold text-slate-300">Aún no hay carpetas conectadas</p>
+              <p className="text-[11px] text-slate-500">
+                Pulsa «Añadir carpeta de assets» para indexar tus packs locales (Forgotten Adventures, etc.) sin subir nada a la nube.
+              </p>
+            </>
+          ) : (
+            <p>Ningún asset coincide con los filtros actuales.</p>
+          )}
+        </div>
+      ) : (
+        <VirtualizedAssetGrid
+          assets={filteredAssets}
+          folderHandles={folderHandles}
+          folderPermissions={permissions}
+          selectedAssetId={selectedAsset?.id || null}
+          onSelectAsset={handleSelectAsset}
+          onToggleFavorite={handleToggleFavorite}
+        />
+      )}
+
+      {/* Vista previa grande con dimensiones */}
+      {selectedAsset && (
+        <div className="border-t border-slate-700 bg-slate-950 p-3 space-y-2 shrink-0">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-white truncate" title={selectedAsset.cleanName}>
+                {selectedAsset.cleanName}
+              </div>
+              <div className="text-[10px] text-slate-400 truncate" title={selectedAsset.relativePath}>
+                {selectedAsset.relativePath}
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={(e) => handleToggleFavorite(selectedAsset, e)}
+                className={`p-1 rounded cursor-pointer ${
+                  selectedAsset.isFavorite
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'bg-slate-800 text-slate-300 hover:text-amber-300'
+                }`}
+                title="Favorito"
+              >
+                <Star className={`w-3.5 h-3.5 ${selectedAsset.isFavorite ? 'fill-current' : ''}`} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedAsset(null)}
+                className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                aria-label="Cerrar vista previa"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            className="h-44 rounded-lg border border-slate-800 flex items-center justify-center p-2 overflow-hidden relative"
+            style={{
+              backgroundImage:
+                'linear-gradient(45deg, #1e293b 25%, transparent 25%), linear-gradient(-45deg, #1e293b 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #1e293b 75%), linear-gradient(-45deg, transparent 75%, #1e293b 75%)',
+              backgroundSize: '16px 16px',
+              backgroundPosition: '0 0, 0 8px, 8px -8px, -8px 0px',
+              backgroundColor: '#0f172a'
+            }}
+          >
+            {previewLoading ? (
+              <span className="text-[11px] text-slate-400">Cargando vista previa…</span>
+            ) : fullPreview ? (
+              <img
+                src={fullPreview.url}
+                alt={selectedAsset.cleanName}
+                className="max-w-full max-h-full object-contain"
+              />
+            ) : selectedCachedThumb ? (
+              <img
+                src={selectedCachedThumb.url}
+                alt={selectedAsset.cleanName}
+                className="max-w-full max-h-full object-contain opacity-85"
+              />
+            ) : (
+              <span className="text-[11px] text-slate-400">
+                {selectedFolderNeedsReconnect
+                  ? 'Reconecta la carpeta para ver la imagen a tamaño completo'
+                  : 'Sin vista previa disponible'}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-slate-300">
+            <span>
+              Dimensiones:{' '}
+              <strong className="text-white">
+                {fullPreview?.width || selectedAsset.width
+                  ? `${fullPreview?.width || selectedAsset.width} × ${fullPreview?.height || selectedAsset.height} px`
+                  : '—'}
+              </strong>
+            </span>
+            <span>
+              Tamaño: <strong className="text-white">{formatBytesHuman(selectedAsset.sizeBytes)}</strong>
+            </span>
+            <span className="px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 font-sans font-semibold">
+              {selectedAsset.category}
+            </span>
+          </div>
+
+          {selectedAsset.tags.length > 0 && (
+            <div className="flex flex-wrap gap-1 max-h-12 overflow-y-auto">
+              {selectedAsset.tags.slice(0, 12).map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => setQuery(tag)}
+                  className="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-[10px] text-slate-400 hover:text-sky-300 cursor-pointer"
+                >
+                  #{tag}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </aside>
+  );
+};
