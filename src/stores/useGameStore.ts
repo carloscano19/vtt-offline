@@ -21,6 +21,8 @@ import type { DtpMonster } from '../modules/dtp/dtpTables';
 import {
   createDefaultTokenDtp,
   createTokenDtpFromMonster,
+  getManualStatOverridesForMonster,
+  hasTokenDtpChanged,
   normalizeTokenDtp,
   recalculateTokenDtpForMonsterLevel
 } from '../modules/dtp/tokenDtpHelpers';
@@ -233,6 +235,10 @@ interface GameStoreState {
     levelRatio: number,
     options?: { syncMovementBudget?: boolean }
   ) => void;
+  syncLinkedTokensWithBestiary: (monsters: readonly DtpMonster[]) => {
+    updatedIds: string[];
+    skippedManual: Array<{ id: string; name: string; modifiedStats: string[] }>;
+  };
 
   // Jugadores remotos y movimiento limitado
   setRemotePlayersFrozen: (frozen: boolean) => void;
@@ -1508,7 +1514,25 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       const target = state.game.entities.find((e) => e.id === entityId);
       if (!target || target.type !== 'token') return state;
       const base = target.dtp || createDefaultTokenDtp(target.side || 'enemigo');
-      const normalized = normalizeTokenDtp({ ...base, ...partial });
+      const touchesBestiaryStat =
+        Boolean(base.monsterId) &&
+        partial.manualStatsEdited === undefined &&
+        (
+          (partial.pvMax !== undefined && partial.pvMax !== base.pvMax) ||
+          (partial.BO !== undefined && partial.BO !== base.BO) ||
+          (partial.BD !== undefined && partial.BD !== base.BD) ||
+          (partial.BL !== undefined && partial.BL !== base.BL) ||
+          (partial.BM !== undefined && partial.BM !== base.BM) ||
+          (partial.BDM !== undefined && partial.BDM !== base.BDM) ||
+          (partial.MM !== undefined && partial.MM !== base.MM) ||
+          (partial.INI !== undefined && partial.INI !== base.INI)
+        );
+      const merged = {
+        ...base,
+        ...partial,
+        ...(touchesBestiaryStat ? { manualStatsEdited: true } : {})
+      };
+      const normalized = normalizeTokenDtp(merged);
       if (!normalized) return state;
       const past = [...state.past, createHistorySnapshot(state.game)];
       const entities = state.game.entities.map((e) =>
@@ -1659,6 +1683,74 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         future: []
       };
     });
+  },
+
+  syncLinkedTokensWithBestiary: (monsters) => {
+    const byId = new Map(monsters.map((m) => [m.id, m]));
+    const updatedIds: string[] = [];
+    const skippedManual: Array<{ id: string; name: string; modifiedStats: string[] }> = [];
+
+    const state = get();
+    let changed = false;
+
+    const nextEntities = state.game.entities.map((e) => {
+      if (e.type !== 'token' || !e.dtp?.monsterId) return e;
+      const monster = byId.get(e.dtp.monsterId);
+      if (!monster) return e;
+
+      const overrides = getManualStatOverridesForMonster(monster, e.dtp);
+      if (e.dtp.manualStatsEdited && overrides.length > 0) {
+        // Respetar cambios manuales (aunque sí acotamos pvCurrent a [0, pvMax] si estuviera corrupto)
+        skippedManual.push({
+          id: e.id,
+          name: e.name || monster.name,
+          modifiedStats: overrides
+        });
+        if (e.dtp.pvCurrent > e.dtp.pvMax || e.dtp.pvCurrent < 0) {
+          changed = true;
+          return {
+            ...e,
+            dtp: {
+              ...e.dtp,
+              pvCurrent: Math.max(0, Math.min(e.dtp.pvMax, e.dtp.pvCurrent))
+            }
+          };
+        }
+        return e;
+      }
+
+      const { dtp: recalculated, movementSquares } = recalculateTokenDtpForMonsterLevel(
+        monster,
+        e.dtp,
+        e.dtp.levelRatio ?? 0.4
+      );
+      if (!hasTokenDtpChanged(e.dtp, recalculated)) {
+        return e;
+      }
+
+      changed = true;
+      updatedIds.push(e.id);
+      const nextEntity: Entity = {
+        ...e,
+        dtp: recalculated
+      };
+      if (movementSquares !== null && movementSquares >= 0) {
+        nextEntity.movementBudget = movementSquares;
+      }
+      return nextEntity;
+    });
+
+    if (changed) {
+      set((curr) => ({
+        game: {
+          ...curr.game,
+          entities: nextEntities,
+          updatedAt: Date.now()
+        }
+      }));
+    }
+
+    return { updatedIds, skippedManual };
   },
 
   undo: () => {

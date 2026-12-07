@@ -780,13 +780,31 @@ export function interpolateMonsterStats(
   let resistanceLabel: string;
   if (isIndestructible) {
     resistanceLabel = 'Indestructible';
-  } else if (pvMin !== null && pvMax !== null) {
+  } else if (
+    L.pvMin !== null &&
+    L.pvMin !== undefined &&
+    L.pvMin <= 20 &&
+    pvMin !== null &&
+    pvMax !== null
+  ) {
     resistanceLabel =
       pvMin === pvMax
         ? `${pvMin} asaltos recibiendo daño`
         : `${pvMin} – ${pvMax} asaltos recibiendo daño`;
   } else if (monster.asaltos) {
     resistanceLabel = monster.asaltos;
+  } else if (
+    L.pvMin !== null &&
+    L.pvMin !== undefined &&
+    pvMin !== null &&
+    pvMax !== null
+  ) {
+    const r1 = Math.max(1, Math.round(pvMin / 15));
+    const r2 = Math.max(r1, Math.round(pvMax / 15));
+    resistanceLabel =
+      r1 === r2
+        ? `${r1} asaltos recibiendo daño`
+        : `${r1} – ${r2} asaltos recibiendo daño`;
   } else {
     resistanceLabel = '2 – 4 asaltos recibiendo daño';
   }

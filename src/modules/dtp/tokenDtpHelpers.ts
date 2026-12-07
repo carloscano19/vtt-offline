@@ -61,7 +61,7 @@ export function normalizeTokenDtp(raw: unknown): TokenDtpStats | undefined {
   const r = raw as Record<string, unknown>;
 
   const pvMax = Math.max(1, toFiniteInt(r.pvMax, 30));
-  const pvCurrent = Math.max(0, toFiniteInt(r.pvCurrent, pvMax));
+  const pvCurrent = Math.max(0, Math.min(pvMax, toFiniteInt(r.pvCurrent, pvMax)));
 
   const ppMax = toOptionalNonNegInt(r.ppMax);
   const ppCurrentRaw = toOptionalNonNegInt(r.ppCurrent);
@@ -130,6 +130,9 @@ export function normalizeTokenDtp(raw: unknown): TokenDtpStats | undefined {
   if (typeof r.isIndestructible === 'boolean') {
     result.isIndestructible = r.isIndestructible;
   }
+  if (typeof r.manualStatsEdited === 'boolean') {
+    result.manualStatsEdited = r.manualStatsEdited;
+  }
   if (typeof r.notes === 'string' && r.notes.length > 0) {
     result.notes = r.notes;
   }
@@ -175,13 +178,36 @@ export function createDefaultTokenDtp(side: TokenSide = 'enemigo'): TokenDtpStat
 
 /**
  * Calcula los PV máximos derivados de una interpolación del bestiario.
+ * - Si `pvMin <= 20` (asaltos, formato habitual de roldice): `pvMax * 20`.
+ * - Si `pvMin > 20` (PV directos): usa `pvMax` tal cual.
  */
 export function deriveMonsterPvMax(
   stats: ReturnType<typeof interpolateMonsterStats>
 ): number {
   if (stats.isIndestructible) return 100;
-  if (stats.pvMax && stats.pvMax > 0) return stats.pvMax * 20;
+  if (stats.pvMax && stats.pvMax > 0) {
+    if (stats.pvMin !== null && stats.pvMin > 20) {
+      return Math.max(1, Math.round(stats.pvMax));
+    }
+    return stats.pvMax * 20;
+  }
   return 40;
+}
+
+/**
+ * Explica de dónde salen los PV numéricos de la barra respecto a los asaltos de roldice.
+ */
+export function formatMonsterPvOriginHint(
+  stats: ReturnType<typeof interpolateMonsterStats>
+): string {
+  if (stats.isIndestructible) return 'Indestructible (barra fija 100 PV)';
+  if (stats.pvMax && stats.pvMax > 0) {
+    if (stats.pvMin !== null && stats.pvMin > 20) {
+      return `${Math.round(stats.pvMax)} PV directos del bestiario`;
+    }
+    return `${stats.pvMax} asaltos × 20 = ${stats.pvMax * 20} PV`;
+  }
+  return '40 PV base';
 }
 
 /**
@@ -263,7 +289,8 @@ export function getManualStatOverridesForMonster(
 
 /**
  * Recalcula los stats de un token vinculado al bestiario para un nuevo `nextLevelRatio`,
- * conservando el daño recibido: `pvCurrent = max(0, nuevo pvMax - (pvMax anterior - pvCurrent))`.
+ * conservando el daño recibido y acotando siempre `pvCurrent` a `[0, newPvMax]`:
+ * `pvCurrent = clamp(nuevo pvMax - (pvMax anterior - min(pvCurrent anterior, pvMax anterior)), 0, nuevo pvMax)`.
  */
 export function recalculateTokenDtpForMonsterLevel(
   monster: DtpMonster,
@@ -272,8 +299,9 @@ export function recalculateTokenDtpForMonsterLevel(
 ): { dtp: TokenDtpStats; movementSquares: number | null } {
   const stats = interpolateMonsterStats(monster, nextLevelRatio);
   const newPvMax = deriveMonsterPvMax(stats);
-  const previousDamage = currentDtp.pvMax - currentDtp.pvCurrent;
-  const newPvCurrent = Math.max(0, Math.round(newPvMax - previousDamage));
+  const clampedPrevCurrent = Math.max(0, Math.min(currentDtp.pvMax, currentDtp.pvCurrent));
+  const previousDamage = Math.max(0, currentDtp.pvMax - clampedPrevCurrent);
+  const newPvCurrent = Math.max(0, Math.min(newPvMax, Math.round(newPvMax - previousDamage)));
 
   const dtp: TokenDtpStats = {
     ...currentDtp,
@@ -292,7 +320,8 @@ export function recalculateTokenDtpForMonsterLevel(
     actions: stats.actions,
     specials: stats.specials,
     resistanceLabel: stats.resistanceLabel,
-    isIndestructible: stats.isIndestructible
+    isIndestructible: stats.isIndestructible,
+    manualStatsEdited: false
   };
 
   return {
@@ -339,11 +368,45 @@ export function createTokenDtpFromMonster(
     actions: stats.actions,
     specials: stats.specials,
     resistanceLabel: stats.resistanceLabel,
-    isIndestructible: stats.isIndestructible
+    isIndestructible: stats.isIndestructible,
+    manualStatsEdited: false
   };
 
   return {
     dtp,
     movementSquares: stats.movementSquares
   };
+}
+
+/**
+ * Compara si la ficha recalculada de un monstruo difiere de la guardada actualmente en el token.
+ */
+export function hasTokenDtpChanged(prev: TokenDtpStats, next: TokenDtpStats): boolean {
+  if (
+    prev.pvMax !== next.pvMax ||
+    prev.pvCurrent !== next.pvCurrent ||
+    prev.BO !== next.BO ||
+    prev.BD !== next.BD ||
+    prev.BL !== next.BL ||
+    prev.BM !== next.BM ||
+    prev.BDM !== next.BDM ||
+    prev.MM !== next.MM ||
+    prev.INI !== next.INI ||
+    prev.levelRatio !== next.levelRatio ||
+    prev.resistanceLabel !== next.resistanceLabel ||
+    Boolean(prev.isIndestructible) !== Boolean(next.isIndestructible)
+  ) {
+    return true;
+  }
+  const prevActs = prev.actions || [];
+  const nextActs = next.actions || [];
+  if (prevActs.length !== nextActs.length || prevActs.some((a, i) => a !== nextActs[i])) {
+    return true;
+  }
+  const prevSpecs = prev.specials || [];
+  const nextSpecs = next.specials || [];
+  if (prevSpecs.length !== nextSpecs.length || prevSpecs.some((s, i) => s !== nextSpecs[i])) {
+    return true;
+  }
+  return false;
 }

@@ -176,7 +176,7 @@ export const BESTIARY_LEVEL_PRESETS: readonly { label: string; shortLabel: strin
   { label: '3. Normal (40%)', shortLabel: 'Normal', factor: 0.4 },
   { label: '4. Fuerte (60%)', shortLabel: 'Fuerte', factor: 0.6 },
   { label: '5. Muy Fuerte (80%)', shortLabel: 'Muy Fuerte', factor: 0.8 },
-  { label: '6. Demasiado Fuerte (Nivel Máximo)', shortLabel: 'Máximo', factor: 1.0 }
+  { label: '6. Demasiado Fuerte (Nivel Máximo)', shortLabel: 'Demasiado Fuerte', factor: 1.0 }
 ];
 
 export const WSD1_OPTIONS = {

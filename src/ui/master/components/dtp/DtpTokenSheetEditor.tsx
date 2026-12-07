@@ -11,7 +11,9 @@ import {
   TABLE_META
 } from '../../../../modules/dtp/dtpTables';
 import { getCachedBestiary, loadBestiary } from '../../../../modules/dtp/bestiaryService';
+import { interpolateMonsterStats } from '../../../../modules/dtp/dtpCalculator';
 import {
+  formatMonsterPvOriginHint,
   getBestiaryLevelLabel,
   getManualStatOverridesForMonster,
   recalculateTokenDtpForMonsterLevel
@@ -169,7 +171,8 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
     }
 
     const nextPvMax = Math.max(1, effectivePvMax);
-    const nextPvCur = parsedPvCur !== null ? Math.max(0, parsedPvCur) : nextPvMax;
+    const nextPvCur =
+      parsedPvCur !== null ? Math.max(0, Math.min(nextPvMax, parsedPvCur)) : nextPvMax;
 
     const parsedPpMax = parseOptInt(ppMax);
     const parsedPpCur = parseOptInt(ppCurrent);
@@ -295,6 +298,15 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
               </div>
             </div>
           </div>
+
+          {levelPreview.resistanceLabel && (
+            <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-amber-200/90 px-0.5">
+              <span>⚔️ {levelPreview.resistanceLabel}</span>
+              <span className="text-slate-400 font-mono">
+                ({formatMonsterPvOriginHint(interpolateMonsterStats(linkedMonster, selectedLevelRatio))})
+              </span>
+            </div>
+          )}
 
           {manualOverrideWarning ? (
             <div className="rounded bg-amber-950/80 border border-amber-500/70 p-2 space-y-1.5 text-[10px] text-amber-100">

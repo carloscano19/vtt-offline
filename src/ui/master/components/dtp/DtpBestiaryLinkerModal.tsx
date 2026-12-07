@@ -14,7 +14,8 @@ import {
   loadBestiary,
   searchBestiary
 } from '../../../../modules/dtp/bestiaryService';
-import { createTokenDtpFromMonster } from '../../../../modules/dtp/tokenDtpHelpers';
+import { createTokenDtpFromMonster, formatMonsterPvOriginHint } from '../../../../modules/dtp/tokenDtpHelpers';
+import { interpolateMonsterStats } from '../../../../modules/dtp/dtpCalculator';
 
 export const DtpBestiaryLinkerModal: React.FC = () => {
   const tokenId = useUIStore((s) => s.dtpBestiaryLinkerTokenId);
@@ -302,7 +303,7 @@ export const DtpBestiaryLinkerModal: React.FC = () => {
                     onChange={(e) => setLevelRatio(parseFloat(e.target.value))}
                     className="w-full accent-amber-400 cursor-pointer"
                   />
-                  <div className="grid grid-cols-5 gap-1">
+                  <div className="grid grid-cols-3 gap-1">
                     {BESTIARY_LEVEL_PRESETS.map((p) => (
                       <button
                         key={p.label}
@@ -319,6 +320,15 @@ export const DtpBestiaryLinkerModal: React.FC = () => {
                     ))}
                   </div>
                 </div>
+
+                {previewDtp.resistanceLabel && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-amber-950/35 border border-amber-700/40 rounded-lg px-3 py-1.5 text-amber-200">
+                    <span className="font-semibold">⚔️ {previewDtp.resistanceLabel}</span>
+                    <span className="text-[11px] text-slate-300 font-mono">
+                      ({formatMonsterPvOriginHint(interpolateMonsterStats(selectedMonster, levelRatio))})
+                    </span>
+                  </div>
+                )}
 
                 {/* Vista previa de estadísticas */}
                 <div className="grid grid-cols-4 gap-2 text-center font-mono">

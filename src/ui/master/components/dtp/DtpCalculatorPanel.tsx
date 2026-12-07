@@ -24,6 +24,7 @@ import {
   DtpMonster,
   DtpPifiaTableKey,
   DtpSocialFailTableKey,
+  INITIAL_BESTIARY,
   MANEUVER_TABLE,
   OPEN_THRESHOLD,
   PIFIA_TABLES,
@@ -51,10 +52,15 @@ import {
 } from '../../../../modules/dtp/dtpCalculator';
 import {
   BestiaryLoadResult,
+  getCachedBestiary,
   loadBestiary,
   searchBestiary
 } from '../../../../modules/dtp/bestiaryService';
-import { createTokenDtpFromMonster } from '../../../../modules/dtp/tokenDtpHelpers';
+import {
+  createTokenDtpFromMonster,
+  getBestiaryLevelLabel,
+  getBestiaryLevelPresetIndex
+} from '../../../../modules/dtp/tokenDtpHelpers';
 import { cleanTokenName, resolveTokenDisplayName } from '../../../../utils/tokenName';
 import { getAllAssets } from '../../../../db/dexie';
 import { DeathCinematicPopover } from '../DeathCinematicPopover';
@@ -204,6 +210,8 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   const addTokenStatus = useGameStore((s) => s.addTokenStatus);
   const addEntity = useGameStore((s) => s.addEntity);
   const linkTokenToBestiaryMonster = useGameStore((s) => s.linkTokenToBestiaryMonster);
+  const setTokenBestiaryLevel = useGameStore((s) => s.setTokenBestiaryLevel);
+  const syncLinkedTokensWithBestiary = useGameStore((s) => s.syncLinkedTokensWithBestiary);
 
   const dtpToolTab = useUIStore((s) => s.dtpToolTab);
   const setDtpToolTab = useUIStore((s) => s.setDtpToolTab);
@@ -366,6 +374,28 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     setInlineFumbleRoll('');
     setExtraCritPv('');
   }, [attacker?.id, attackerHasDtp]);
+
+  // Al cambiar el nivel o los stats del mismo atacante (selector de nivel, bestiario o Ctrl+Z),
+  // actualizar B1 al momento SIN borrar la tirada en curso para recalcular el resultado al instante.
+  useEffect(() => {
+    if (!attacker?.dtp) return;
+    if (activeActionIndex !== null) return;
+    const val =
+      bonusStat === 'BM'
+        ? attacker.dtp.BM
+        : bonusStat === 'BL'
+        ? attacker.dtp.BL
+        : attacker.dtp.BO;
+    setBonus1(String(val));
+  }, [
+    attacker?.id,
+    attacker?.dtp?.BO,
+    attacker?.dtp?.BL,
+    attacker?.dtp?.BM,
+    attacker?.dtp?.levelRatio,
+    bonusStat,
+    activeActionIndex
+  ]);
 
   // Autocompletar armadura del defensor al cambiar de defensor o al rellenarse su ficha
   const defenderHasDtp = Boolean(defender?.dtp);
@@ -650,30 +680,84 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   };
 
   // ── Estado de Subpestaña Bestiario ───────────────────────────────────────
-  const [bestiaryState, setBestiaryState] = useState<BestiaryLoadResult | null>(null);
+  const [bestiaryState, setBestiaryState] = useState<BestiaryLoadResult | null>(() =>
+    getCachedBestiary()
+  );
   const [bestiaryLoading, setBestiaryLoading] = useState(false);
   const [bestiaryQuery, setBestiaryQuery] = useState('');
   const [selectedMonsterId, setSelectedMonsterId] = useState<string>('trasgo');
   const [levelRatio, setLevelRatio] = useState<number>(0.4);
+  const [skippedManualSync, setSkippedManualSync] = useState<
+    Array<{ id: string; name: string; modifiedStats: string[] }>
+  >([]);
 
   const fetchBestiaryData = async (forceRefresh = false) => {
     setBestiaryLoading(true);
     try {
       const res = await loadBestiary({ forceRefresh });
       setBestiaryState(res);
-      if (res.monsters.length > 0 && !res.monsters.some((m) => m.id === selectedMonsterId)) {
-        setSelectedMonsterId(res.monsters[0].id);
+      if (res.monsters.length > 0) {
+        const syncRes = syncLinkedTokensWithBestiary(res.monsters);
+        setSkippedManualSync(syncRes.skippedManual);
+        if (!res.monsters.some((m) => m.id === selectedMonsterId)) {
+          setSelectedMonsterId(res.monsters[0].id);
+        }
       }
     } finally {
       setBestiaryLoading(false);
     }
   };
 
+  // Al abrir la calculadora (vista normal o ampliada), cargar bestiario y sincronizar tokens vinculados
   useEffect(() => {
-    if (dtpToolTab === 'bestiary' && !bestiaryState && !bestiaryLoading) {
-      fetchBestiaryData(false);
-    }
-  }, [dtpToolTab, bestiaryState, bestiaryLoading]);
+    let cancelled = false;
+    loadBestiary({ forceRefresh: false })
+      .then((res) => {
+        if (cancelled) return;
+        setBestiaryState(res);
+        if (res.monsters.length > 0) {
+          const syncRes = syncLinkedTokensWithBestiary(res.monsters);
+          setSkippedManualSync(syncRes.skippedManual);
+          if (!res.monsters.some((m) => m.id === selectedMonsterId)) {
+            setSelectedMonsterId(res.monsters[0].id);
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [syncLinkedTokensWithBestiary]);
+
+  const bestiaryById = useMemo(() => {
+    const all = bestiaryState?.monsters || INITIAL_BESTIARY;
+    return new Map(all.map((m) => [m.id, m]));
+  }, [bestiaryState]);
+
+  const attackerMonster = useMemo(
+    () => (attacker?.dtp?.monsterId ? bestiaryById.get(attacker.dtp.monsterId) || null : null),
+    [attacker?.dtp?.monsterId, bestiaryById]
+  );
+
+  const defenderMonster = useMemo(
+    () => (defender?.dtp?.monsterId ? bestiaryById.get(defender.dtp.monsterId) || null : null),
+    [defender?.dtp?.monsterId, bestiaryById]
+  );
+
+  const handleChangeCombatantLevel = (
+    combatant: Entity,
+    monster: DtpMonster,
+    nextFactor: number
+  ) => {
+    setTokenBestiaryLevel(combatant.id, monster, nextFactor);
+    setActiveActionIndex(null);
+    setSkippedManualSync((prev) => prev.filter((item) => item.id !== combatant.id));
+    addToast(
+      `Nivel de ${getTokenLabel(combatant)}: ${getBestiaryLevelLabel(nextFactor)} (Ctrl+Z para deshacer)`,
+      'info',
+      2200
+    );
+  };
 
   const filteredMonsters = useMemo(() => {
     const all = bestiaryState?.monsters || [];
@@ -967,13 +1051,58 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
             })}
           </div>
 
+          {/* Aviso discreto si algún token vinculado tenía cambios manuales al sincronizar */}
+          {skippedManualSync.length > 0 && (
+            <div
+              role="status"
+              className="px-2.5 py-1.5 rounded-lg bg-amber-950/50 border border-amber-700/40 text-[10px] text-amber-200 flex items-center justify-between gap-2"
+            >
+              <span className="truncate">
+                Cambios manuales conservados (no sobrescritos):{' '}
+                <strong>{skippedManualSync.map((s) => s.name).join(', ')}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => setSkippedManualSync([])}
+                className="text-amber-300 hover:text-white underline shrink-0 cursor-pointer"
+              >
+                Ocultar
+              </button>
+            </div>
+          )}
+
           {/* Selector Atacante / Defensor */}
           <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-2 space-y-1.5">
             <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-1.5">
-              <div className="min-w-0">
-                <label className="block text-[10px] font-semibold text-emerald-400 mb-0.5">
-                  Atacante
-                </label>
+              <div className="min-w-0 space-y-1">
+                <div className="flex items-center justify-between gap-1">
+                  <label className="block text-[10px] font-semibold text-emerald-400">
+                    Atacante
+                  </label>
+                  {attacker?.dtp?.monsterId && attackerMonster && (
+                    <select
+                      aria-label={`Nivel de atacante ${attackerDisplayName}`}
+                      value={String(
+                        BESTIARY_LEVEL_PRESETS[getBestiaryLevelPresetIndex(attacker.dtp.levelRatio)]
+                          .factor
+                      )}
+                      onChange={(e) => {
+                        const nextFactor = parseFloat(e.target.value);
+                        if (Number.isFinite(nextFactor)) {
+                          handleChangeCombatantLevel(attacker, attackerMonster, nextFactor);
+                        }
+                      }}
+                      title="Cambiar nivel del atacante (Ctrl+Z para deshacer)"
+                      className="max-w-[130px] bg-slate-900 border border-amber-500/60 rounded px-1 py-0.5 text-[10px] font-semibold text-amber-200 focus:outline-none focus:border-amber-400 cursor-pointer"
+                    >
+                      {BESTIARY_LEVEL_PRESETS.map((p) => (
+                        <option key={p.factor} value={String(p.factor)}>
+                          {p.shortLabel}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
                 <select
                   aria-label="Atacante"
                   value={dtpAttackerId || ''}
@@ -1004,10 +1133,35 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
                 <ArrowLeftRight className="w-3.5 h-3.5" />
               </button>
 
-              <div className="min-w-0">
-                <label className="block text-[10px] font-semibold text-rose-400 mb-0.5">
-                  Objetivo
-                </label>
+              <div className="min-w-0 space-y-1">
+                <div className="flex items-center justify-between gap-1">
+                  <label className="block text-[10px] font-semibold text-rose-400">
+                    Objetivo
+                  </label>
+                  {defender?.dtp?.monsterId && defenderMonster && (
+                    <select
+                      aria-label={`Nivel de objetivo ${defenderDisplayName}`}
+                      value={String(
+                        BESTIARY_LEVEL_PRESETS[getBestiaryLevelPresetIndex(defender.dtp.levelRatio)]
+                          .factor
+                      )}
+                      onChange={(e) => {
+                        const nextFactor = parseFloat(e.target.value);
+                        if (Number.isFinite(nextFactor)) {
+                          handleChangeCombatantLevel(defender, defenderMonster, nextFactor);
+                        }
+                      }}
+                      title="Cambiar nivel del objetivo (Ctrl+Z para deshacer)"
+                      className="max-w-[130px] bg-slate-900 border border-amber-500/60 rounded px-1 py-0.5 text-[10px] font-semibold text-amber-200 focus:outline-none focus:border-amber-400 cursor-pointer"
+                    >
+                      {BESTIARY_LEVEL_PRESETS.map((p) => (
+                        <option key={p.factor} value={String(p.factor)}>
+                          {p.shortLabel}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
                 <select
                   aria-label="Objetivo"
                   value={dtpDefenderId || ''}

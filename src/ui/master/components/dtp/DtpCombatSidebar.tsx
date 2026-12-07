@@ -21,11 +21,13 @@ import {
 import { useGameStore } from '../../../../stores/useGameStore';
 import { useUIStore } from '../../../../stores/useUIStore';
 import { getAsset } from '../../../../db/dexie';
-import { ARMOR_NAMES, INITIAL_BESTIARY } from '../../../../modules/dtp/dtpTables';
+import { ARMOR_NAMES, BESTIARY_LEVEL_PRESETS, INITIAL_BESTIARY } from '../../../../modules/dtp/dtpTables';
 import { BestiaryLoadResult, loadBestiary } from '../../../../modules/dtp/bestiaryService';
+import { interpolateMonsterStats } from '../../../../modules/dtp/dtpCalculator';
 import {
+  formatMonsterPvOriginHint,
   getBestiaryLevelLabel,
-  stepBestiaryLevelRatio
+  getBestiaryLevelPresetIndex
 } from '../../../../modules/dtp/tokenDtpHelpers';
 import { resolveTokenDisplayName } from '../../../../utils/tokenName';
 import {
@@ -125,6 +127,7 @@ export const DtpCombatSidebar: React.FC = () => {
   const adjustTokenPp = useGameStore((s) => s.adjustTokenPp);
   const patchTokenDtp = useGameStore((s) => s.patchTokenDtp);
   const setTokenBestiaryLevel = useGameStore((s) => s.setTokenBestiaryLevel);
+  const syncLinkedTokensWithBestiary = useGameStore((s) => s.syncLinkedTokensWithBestiary);
   const updateEntity = useGameStore((s) => s.updateEntity);
   const setMasterCamera = useGameStore((s) => s.setMasterCamera);
 
@@ -262,16 +265,26 @@ export const DtpCombatSidebar: React.FC = () => {
   // Estado del bestiario visible siempre en la parte superior del panel
   const [bestiaryState, setBestiaryState] = useState<BestiaryLoadResult | null>(null);
   const [bestiaryLoading, setBestiaryLoading] = useState(false);
+  const [skippedManualSync, setSkippedManualSync] = useState<
+    Array<{ id: string; name: string; modifiedStats: string[] }>
+  >([]);
 
-  const refreshBestiaryStatus = useCallback(async (forceRefresh = false) => {
-    setBestiaryLoading(true);
-    try {
-      const res = await loadBestiary({ forceRefresh });
-      setBestiaryState(res);
-    } finally {
-      setBestiaryLoading(false);
-    }
-  }, []);
+  const refreshBestiaryStatus = useCallback(
+    async (forceRefresh = false) => {
+      setBestiaryLoading(true);
+      try {
+        const res = await loadBestiary({ forceRefresh });
+        setBestiaryState(res);
+        if (res.monsters.length > 0) {
+          const syncRes = syncLinkedTokensWithBestiary(res.monsters);
+          setSkippedManualSync(syncRes.skippedManual);
+        }
+      } finally {
+        setBestiaryLoading(false);
+      }
+    },
+    [syncLinkedTokensWithBestiary]
+  );
 
   useEffect(() => {
     if (dtpPanelOpen && !bestiaryState && !bestiaryLoading) {
@@ -314,13 +327,12 @@ export const DtpCombatSidebar: React.FC = () => {
     return new Map(list.map((m) => [m.id, m]));
   }, [bestiaryState]);
 
-  const handleStepEnemyLevel = (enemy: Entity, direction: -1 | 1) => {
+  const handleSelectEnemyLevel = (enemy: Entity, nextRatio: number) => {
     if (!enemy.dtp?.monsterId) return;
     const monster = bestiaryById.get(enemy.dtp.monsterId);
     if (!monster) return;
-    const nextRatio = stepBestiaryLevelRatio(enemy.dtp.levelRatio, direction);
-    if (nextRatio === null) return;
     setTokenBestiaryLevel(enemy.id, monster, nextRatio);
+    setSkippedManualSync((prev) => prev.filter((item) => item.id !== enemy.id));
     addToast(
       `Nivel de ${getDisplayName(enemy)}: ${getBestiaryLevelLabel(nextRatio)} (Ctrl+Z para deshacer)`,
       'info',
@@ -494,6 +506,26 @@ export const DtpCombatSidebar: React.FC = () => {
           <RefreshCw className={`w-3.5 h-3.5 ${bestiaryLoading ? 'animate-spin' : ''}`} />
         </button>
       </div>
+
+      {/* Aviso discreto si algún token vinculado tenía cambios manuales al sincronizar */}
+      {skippedManualSync.length > 0 && (
+        <div
+          role="status"
+          className="px-3.5 py-1.5 bg-amber-950/50 border-b border-amber-700/40 text-[11px] text-amber-200 flex items-center justify-between gap-2 shrink-0"
+        >
+          <span className="truncate">
+            Cambios manuales conservados (no sobrescritos):{' '}
+            <strong>{skippedManualSync.map((s) => s.name).join(', ')}</strong>
+          </span>
+          <button
+            type="button"
+            onClick={() => setSkippedManualSync([])}
+            className="text-amber-300 hover:text-white text-[10px] underline shrink-0 cursor-pointer"
+          >
+            Ocultar
+          </button>
+        </div>
+      )}
 
       {/* Cuerpo desplazable: PJs + Enemigos + Otros (sin bando) + Calculadora D100 */}
       <div className="flex-1 overflow-y-auto p-3 space-y-4">
@@ -937,46 +969,8 @@ export const DtpCombatSidebar: React.FC = () => {
                       {/* Segunda línea: Resumen stats + iconos de acción */}
                       <div className="flex items-center justify-between gap-2 mb-2">
                         {dtp ? (
-                          <div className="min-w-0 space-y-1">
-                            <div className="text-xs text-slate-300 font-mono truncate">
-                              BO {dtp.BO} · BD {dtp.BD} · {ARMOR_NAMES[dtp.armor || 'cuero']}
-                            </div>
-                            {dtp.monsterId && (() => {
-                              const linkedMonster = bestiaryById.get(dtp.monsterId);
-                              const canStepDown = Boolean(
-                                linkedMonster && stepBestiaryLevelRatio(dtp.levelRatio, -1) !== null
-                              );
-                              const canStepUp = Boolean(
-                                linkedMonster && stepBestiaryLevelRatio(dtp.levelRatio, 1) !== null
-                              );
-                              return (
-                                <div className="flex items-center gap-1.5 text-[11px]">
-                                  <span className="text-amber-300 font-semibold">
-                                    Nivel: {getBestiaryLevelLabel(dtp.levelRatio)}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    disabled={!canStepDown}
-                                    onClick={() => handleStepEnemyLevel(enemy, -1)}
-                                    aria-label={`Bajar nivel de ${displayName}`}
-                                    title="Bajar un escalón de nivel"
-                                    className="w-6 h-6 rounded bg-slate-800 hover:bg-amber-700/70 disabled:opacity-35 disabled:cursor-not-allowed text-amber-200 font-bold text-xs flex items-center justify-center border border-slate-700 cursor-pointer"
-                                  >
-                                    −
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={!canStepUp}
-                                    onClick={() => handleStepEnemyLevel(enemy, 1)}
-                                    aria-label={`Subir nivel de ${displayName}`}
-                                    title="Subir un escalón de nivel"
-                                    className="w-6 h-6 rounded bg-slate-800 hover:bg-amber-700/70 disabled:opacity-35 disabled:cursor-not-allowed text-amber-200 font-bold text-xs flex items-center justify-center border border-slate-700 cursor-pointer"
-                                  >
-                                    +
-                                  </button>
-                                </div>
-                              );
-                            })()}
+                          <div className="text-xs text-slate-300 font-mono truncate min-w-0">
+                            BO {dtp.BO} · BD {dtp.BD} · {ARMOR_NAMES[dtp.armor || 'cuero']}
                           </div>
                         ) : (
                           <div className="text-xs text-amber-400 font-medium">
@@ -1050,6 +1044,41 @@ export const DtpCombatSidebar: React.FC = () => {
                         </div>
                       </div>
 
+                      {/* Selector de 6 niveles (roldice) para enemigos vinculados al bestiario */}
+                      {dtp?.monsterId && (() => {
+                        const linkedMonster = bestiaryById.get(dtp.monsterId);
+                        const activePreset = BESTIARY_LEVEL_PRESETS[getBestiaryLevelPresetIndex(dtp.levelRatio)];
+                        return (
+                          <div className="flex items-center justify-between gap-2 mb-2 text-[11px]">
+                            <label
+                              htmlFor={`dtp-level-${enemy.id}`}
+                              className="text-amber-300 font-semibold shrink-0"
+                            >
+                              Nivel:
+                            </label>
+                            <select
+                              id={`dtp-level-${enemy.id}`}
+                              aria-label={`Nivel de ${displayName}`}
+                              disabled={!linkedMonster}
+                              value={String(activePreset.factor)}
+                              onChange={(e) => {
+                                const nextFactor = parseFloat(e.target.value);
+                                if (Number.isFinite(nextFactor)) {
+                                  handleSelectEnemyLevel(enemy, nextFactor);
+                                }
+                              }}
+                              className="flex-1 min-w-0 bg-slate-900 border border-amber-600/50 rounded-md px-2 py-1 text-xs font-semibold text-amber-100 focus:outline-none focus:border-amber-400 disabled:opacity-50 cursor-pointer"
+                            >
+                              {BESTIARY_LEVEL_PRESETS.map((p) => (
+                                <option key={p.factor} value={String(p.factor)}>
+                                  {p.shortLabel}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        );
+                      })()}
+
                       {/* Sin ficha vs Vida (PV) del enemigo (solo máster) */}
                       {!dtp ? (
                         <div className="bg-slate-900/80 border border-slate-800 rounded-lg p-2.5 space-y-2">
@@ -1093,11 +1122,15 @@ export const DtpCombatSidebar: React.FC = () => {
                               <input
                                 type="number"
                                 aria-label={`Vida (PV) actual de ${enemy.name}`}
-                                value={dtp.pvCurrent}
+                                min={0}
+                                max={dtp.pvMax}
+                                value={Math.min(dtp.pvCurrent, dtp.pvMax)}
                                 onChange={(e) => {
                                   const n = parseInt(e.target.value, 10);
                                   if (Number.isFinite(n)) {
-                                    patchTokenDtp(enemy.id, { pvCurrent: Math.max(0, n) });
+                                    patchTokenDtp(enemy.id, {
+                                      pvCurrent: Math.max(0, Math.min(dtp.pvMax, n))
+                                    });
                                   }
                                 }}
                                 className={`w-14 h-8 bg-slate-900 border rounded-md px-1 text-center text-[15px] font-bold focus:outline-none ${
@@ -1144,6 +1177,24 @@ export const DtpCombatSidebar: React.FC = () => {
                               style={{ width: `${pvPct}%` }}
                             />
                           </div>
+                          {dtp.resistanceLabel && (() => {
+                            const linkedMonster = dtp.monsterId ? bestiaryById.get(dtp.monsterId) : undefined;
+                            const originHint = linkedMonster
+                              ? formatMonsterPvOriginHint(
+                                  interpolateMonsterStats(linkedMonster, dtp.levelRatio ?? 0.4)
+                                )
+                              : null;
+                            return (
+                              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] text-amber-200/90">
+                                <span className="font-medium">⚔️ {dtp.resistanceLabel}</span>
+                                {originHint && (
+                                  <span className="text-[10px] text-slate-400 font-mono">
+                                    ({originHint})
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </div>
                       )}
 

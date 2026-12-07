@@ -315,6 +315,7 @@ export interface TokenDtpStats {
   specials?: string[];
   resistanceLabel?: string;
   isIndestructible?: boolean;
+  manualStatsEdited?: boolean;
   notes?: string;
 }
 
