@@ -4,6 +4,7 @@ import { useUIStore } from '../../stores/useUIStore';
 import { PixiCanvas } from '../../pixi/PixiCanvas';
 import { CanvasErrorBoundary } from '../common/CanvasErrorBoundary';
 import { syncChannel } from '../../modules/sync/syncChannel';
+import { attackAnimationBus } from '../../modules/combat/attackAnimations';
 import { invalidateCachedTexture } from '../../pixi/utils/textureCache';
 import {
   PERF_REFRESH_INTERVAL_MS,
@@ -11,6 +12,7 @@ import {
 } from '../../modules/performance/performanceMonitor';
 import { DiceRollOverlay } from '../dice/DiceRollOverlay';
 import { TokenSpotlightModal } from '../common/TokenSpotlightModal';
+import { PartyStatusHud } from './PartyStatusHud';
 import { Maximize2, Minimize2, Tv } from 'lucide-react';
 
 export const PlayersApp: React.FC = () => {
@@ -184,6 +186,11 @@ export const PlayersApp: React.FC = () => {
       }, 4000);
     });
 
+    // 8. Recibir animaciones de ataque efímeras desde el máster (sin audio en la TV)
+    const cleanupAttackAnim = syncChannel.onAttackAnimation((event) => {
+      attackAnimationBus.emit(event);
+    });
+
     return () => {
       cleanupState();
       cleanupEntityPos();
@@ -193,6 +200,7 @@ export const PlayersApp: React.FC = () => {
       cleanupAsset();
       cleanupReload();
       cleanupTurnNotice();
+      cleanupAttackAnim();
     };
   }, [setGame, setPlayerCamera, setRulerMode, setRulerDiagonalRule, setRulerVisibleToPlayers, startRulerMeasure, updateRulerMeasure, clearRuler]);
 
@@ -235,6 +243,9 @@ export const PlayersApp: React.FC = () => {
           <span>El máster tiene una versión anterior: actualízalo</span>
         </div>
       )}
+
+      {/* Panel compacto de estado del grupo (solo PJ visibles) */}
+      <PartyStatusHud />
 
       {/* Overlay de tiradas de dados en la esquina */}
       <DiceRollOverlay />

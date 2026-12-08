@@ -1,6 +1,8 @@
 import { GameState, RulerState, CameraState } from '../../types/game';
 import { DiceRollResult } from '../../types/dice';
+import type { AttackAnimationEvent } from '../combat/attackAnimations';
 import { onlineRoomManager } from '../online/onlineRoomManager';
+import { buildPartyStatusSummary } from '../combat/partyStatus';
 
 export type SyncMessage =
   | { type: 'STATE_SYNC'; state: GameState; appVersion?: string; appBuildTime?: number }
@@ -15,6 +17,7 @@ export type SyncMessage =
   | { type: 'ASSET_DOWNLOADED'; assetId: string }
   | { type: 'APP_RELOAD_REQUEST'; version?: string }
   | { type: 'DICE_ROLL_SYNC'; roll: DiceRollResult }
+  | { type: 'ATTACK_ANIMATION'; event: AttackAnimationEvent }
   | { type: 'TURN_ENDED_NOTICE'; message: string }
   | { type: 'TV_PERF_REPORT'; currentFps: number; avgFps: number; timestamp: number }
   | { type: 'MASTER_HELLO'; id: string }
@@ -28,9 +31,11 @@ const CHANNEL_NAME = 'vtt_offline_sync_channel';
  * Filtra el estado antes de enviarlo a la pantalla de jugadores (TV):
  * - Si la vista ampliada (spotlight) solo está abierta en el máster, no se envía a la TV.
  * - Elimina `entity.dtp` de todas las entidades (estadísticas DTP son exclusivas del máster).
+ * - Genera un resumen `partyStatus` exclusivamente con PV/PP de los PJ visibles (si la opción está activa).
  * - Filtra animaciones de muerte de tokens ocultos.
  */
 export function filterStateForPlayers(state: GameState): GameState {
+  const partyStatus = buildPartyStatusSummary(state);
   const sanitizedEntities = (state.entities || []).map((ent) => {
     if (!('dtp' in ent)) return ent;
     const { dtp: _dtp, ...rest } = ent;
@@ -40,6 +45,7 @@ export function filterStateForPlayers(state: GameState): GameState {
   return {
     ...state,
     entities: sanitizedEntities,
+    partyStatus,
     spotlight: state.spotlight?.showOnPlayers ? { ...state.spotlight } : null,
     deathAnimations: Array.isArray(state.deathAnimations)
       ? state.deathAnimations.filter((ev) => ev.visibleToPlayers !== false)
@@ -61,6 +67,7 @@ class SyncManager {
   private appReloadListeners: Set<() => void> = new Set();
   private playerVersionListeners: Set<(info: { appVersion: string; appBuildTime: number }) => void> = new Set();
   private diceRollListeners: Set<(roll: DiceRollResult) => void> = new Set();
+  private attackAnimationListeners: Set<(event: AttackAnimationEvent) => void> = new Set();
   private turnEndedNoticeListeners: Set<(message: string) => void> = new Set();
   private tvPerfListeners: Set<(report: { currentFps: number; avgFps: number; timestamp: number }) => void> = new Set();
   private isDraggingActive = false;
@@ -155,6 +162,11 @@ class SyncManager {
             break;
           case 'DICE_ROLL_SYNC':
             this.diceRollListeners.forEach((listener) => listener(msg.roll));
+            break;
+          case 'ATTACK_ANIMATION':
+            if (msg.event) {
+              this.attackAnimationListeners.forEach((listener) => listener(msg.event));
+            }
             break;
           case 'TURN_ENDED_NOTICE':
             this.turnEndedNoticeListeners.forEach((listener) => listener(msg.message));
@@ -477,6 +489,23 @@ class SyncManager {
   public onDiceRoll(callback: (roll: DiceRollResult) => void): () => void {
     this.diceRollListeners.add(callback);
     return () => this.diceRollListeners.delete(callback);
+  }
+
+  /**
+   * Envía un evento efímero `ATTACK_ANIMATION` a la TV (y a los jugadores remotos si hay sala abierta).
+   * Nunca se guarda en GameState ni en la partida.
+   */
+  public sendAttackAnimation(event: AttackAnimationEvent) {
+    if (!this.canEmit) return;
+    this.post({ type: 'ATTACK_ANIMATION', event });
+    if (onlineRoomManager.isRoomActive()) {
+      onlineRoomManager.broadcastAttackAnimation(event).catch(() => {});
+    }
+  }
+
+  public onAttackAnimation(callback: (event: AttackAnimationEvent) => void): () => void {
+    this.attackAnimationListeners.add(callback);
+    return () => this.attackAnimationListeners.delete(callback);
   }
 
   public sendTurnEndedNotice(message: string) {

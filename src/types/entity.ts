@@ -5,26 +5,27 @@ export type EntityType = 'map' | 'token' | 'object' | 'door' | 'light' | 'wall' 
 export type TokenSide = 'jugador' | 'enemigo' | 'neutral';
 
 export const DEFAULT_STATUS_TYPES = [
-  'Cegado',
-  'Hechizado',
-  'Ensordecido',
-  'Asustado',
+  'Acelerado',
   'Agarrado',
+  'Agotamiento',
+  'Asustado',
+  'Aturdido',
+  'Bendecido',
+  'Cegado',
+  'Congelado',
+  'Derribado',
+  'Dormido',
+  'Ensordecido',
+  'Envenenado',
+  'Hechizado',
   'Incapacitado',
+  'Inconsciente',
   'Invisible',
   'Paralizado',
   'Petrificado',
-  'Envenenado',
-  'Derribado',
-  'Restringido',
-  'Aturdido',
-  'Inconsciente',
-  'Agotamiento',
-  'Congelado',
   'Quemado',
-  'Sangrando',
-  'Bendecido',
-  'Acelerado'
+  'Restringido',
+  'Sangrando'
 ] as const;
 
 export type DefaultStatusType = (typeof DEFAULT_STATUS_TYPES)[number];
@@ -48,6 +49,7 @@ export const DEFAULT_STATUS_DESCRIPTIONS: Record<string, string> = {
   Congelado: 'Velocidad reducida y vulnerable a impactos físicos.',
   Quemado: 'Sufre daño continuo por fuego al inicio de su turno.',
   Sangrando: 'Pierde puntos de golpe gradualmente cada asalto.',
+  Dormido: 'Sumido en un sueño profundo; incapacitado, no puede moverse ni actuar hasta despertar o recibir daño.',
   Bendecido: 'Bonificador a tiradas de ataque y salvaciones.',
   Acelerado: 'Velocidad duplicada, bonificador a CA y acción adicional.'
 };

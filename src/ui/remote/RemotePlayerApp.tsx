@@ -4,11 +4,14 @@ import { PixiCanvas } from '../../pixi/PixiCanvas';
 import { CanvasErrorBoundary } from '../common/CanvasErrorBoundary';
 import { onlineRoomManager } from '../../modules/online/onlineRoomManager';
 import { audioManager } from '../../modules/audio/audioManager';
+import { sfxManager } from '../../modules/audio/sfxManager';
+import { attackAnimationBus } from '../../modules/combat/attackAnimations';
 import { movementManager } from '../../modules/movement/movementManager';
 import { movementSound } from '../../modules/movement/movementSound';
 import { DicePanel } from '../dice/DicePanel';
 import { DiceRollOverlay } from '../dice/DiceRollOverlay';
 import { TokenSpotlightModal } from '../common/TokenSpotlightModal';
+import { PartyStatusHud } from '../players/PartyStatusHud';
 import { RemotePrivateMessageLayer } from './RemotePrivateMessageLayer';
 import {
   clearPersonalPlayerSession,
@@ -215,11 +218,21 @@ export const RemotePlayerApp: React.FC<RemotePlayerAppProps> = ({ roomCode, init
       useGameStore.getState().updateEntity(id, { x, y }, false);
     });
 
+    const cleanupSfx = onlineRoomManager.onSfxPlay((payload) => {
+      sfxManager.playFromRemoteEvent(payload).catch(() => {});
+    });
+
+    const cleanupAttackAnim = onlineRoomManager.onAttackAnimation((event) => {
+      attackAnimationBus.emit(event);
+    });
+
     return () => {
       cleanupStatus();
       cleanupWarning();
       cleanupState();
       cleanupPos();
+      cleanupSfx();
+      cleanupAttackAnim();
       onlineRoomManager.closeRoom();
     };
   }, [isJoined, savedName, pmSnapshot.playerName, roomCode, messagesOnly, personalSecret, setGame, setPlayerCamera]);
@@ -625,6 +638,9 @@ export const RemotePlayerApp: React.FC<RemotePlayerAppProps> = ({ roomCode, init
           <span>{warningMessage}</span>
         </div>
       )}
+
+      {/* Panel compacto de estado del grupo (solo PJ visibles; nunca en modo solo mensajes) */}
+      <PartyStatusHud />
 
       {/* Overlay de dados rodando en la esquina inferior derecha */}
       <DiceRollOverlay />

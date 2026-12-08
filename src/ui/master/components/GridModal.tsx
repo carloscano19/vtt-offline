@@ -2,6 +2,11 @@ import React, { useState } from 'react';
 import { useGameStore } from '../../../stores/useGameStore';
 import { X, Grid } from 'lucide-react';
 import { getZoomSensitivity, setZoomSensitivity } from '../../../modules/settings/zoomSensitivity';
+import {
+  getMasterSpotlightDefaultRotation,
+  setMasterSpotlightDefaultRotation,
+  SpotlightRotation
+} from '../../../modules/settings/spotlightOrientation';
 import { EyeDropperButton } from '../../common/EyeDropperButton';
 
 interface GridModalProps {
@@ -16,18 +21,34 @@ export const GridModal: React.FC<GridModalProps> = ({ isOpen, onClose }) => {
   const setTokenNameVisibility = useGameStore((s) => s.setTokenNameVisibility);
   const tokenStatusPosition = useGameStore((s) => s.game.tokenStatusPosition ?? 'center');
   const setTokenStatusPosition = useGameStore((s) => s.setTokenStatusPosition);
+  const showPartyStatusToPlayers = useGameStore((s) => s.game.showPartyStatusToPlayers !== false);
+  const setShowPartyStatusToPlayers = useGameStore((s) => s.setShowPartyStatusToPlayers);
+  const statusAnimationsEnabled = useGameStore((s) => s.game.statusAnimationsEnabled !== false);
+  const setStatusAnimationsEnabled = useGameStore((s) => s.setStatusAnimationsEnabled);
+  const statusAnimationsIntensity = useGameStore((s) => s.game.statusAnimationsIntensity ?? 'medium');
+  const setStatusAnimationsIntensity = useGameStore((s) => s.setStatusAnimationsIntensity);
+  const attackAnimationsEnabled = useGameStore((s) => s.game.attackAnimationsEnabled !== false);
+  const setAttackAnimationsEnabled = useGameStore((s) => s.setAttackAnimationsEnabled);
   const [zoomSensitivity, setZoomSensState] = useState(() => getZoomSensitivity());
+  const [spotlightRotation, setSpotlightRotationState] = useState<SpotlightRotation>(() =>
+    getMasterSpotlightDefaultRotation()
+  );
 
   const handleSensitivityChange = (val: number) => {
     setZoomSensState(val);
     setZoomSensitivity(val);
   };
 
+  const handleSpotlightRotationChange = (val: SpotlightRotation) => {
+    setSpotlightRotationState(val);
+    setMasterSpotlightDefaultRotation(val);
+  };
+
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 select-none">
-      <div className="bg-slate-900 border border-slate-700 rounded-lg shadow-2xl w-96 p-5 text-slate-200 space-y-4">
+    <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 select-none p-4">
+      <div className="bg-slate-900 border border-slate-700 rounded-lg shadow-2xl w-96 max-h-[90vh] overflow-y-auto p-5 text-slate-200 space-y-4">
         {/* Cabecera */}
         <div className="flex items-center justify-between border-b border-slate-700/80 pb-3">
           <div className="flex items-center gap-2">
@@ -194,6 +215,104 @@ export const GridModal: React.FC<GridModalProps> = ({ isOpen, onClose }) => {
           </select>
           <p className="text-[10px] text-slate-500">
             Muestra los estados grandes en el centro del token para verlos bien en pantalla o TV, o arriba del borde.
+          </p>
+        </div>
+
+        {/* Animaciones de estado sobre tokens */}
+        <div className="pt-2 border-t border-slate-700/80 space-y-2">
+          <label className="flex items-center justify-between text-xs cursor-pointer p-1.5 rounded hover:bg-slate-800/40">
+            <div>
+              <span className="text-slate-300 font-medium block">Animaciones de estado</span>
+              <span className="text-[10px] text-slate-500 block">
+                Efectos visuales en bucle sobre tokens (Aturdido, Congelado, Dormido, Envenenado, Quemado, Sangrando).
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              aria-label="Animaciones de estado"
+              checked={statusAnimationsEnabled}
+              onChange={(e) => setStatusAnimationsEnabled(e.target.checked)}
+              className="w-4 h-4 accent-sky-500 cursor-pointer ml-3 shrink-0"
+            />
+          </label>
+          <div className="space-y-1 px-1.5">
+            <label
+              htmlFor="status-animations-intensity"
+              className="text-[11px] text-slate-400 block"
+            >
+              Intensidad de animaciones de estado
+            </label>
+            <select
+              id="status-animations-intensity"
+              aria-label="Intensidad de animaciones de estado"
+              value={statusAnimationsIntensity}
+              disabled={!statusAnimationsEnabled}
+              onChange={(e) => setStatusAnimationsIntensity(e.target.value as 'low' | 'medium' | 'high')}
+              className="w-full bg-slate-800 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-sky-500 disabled:opacity-45 cursor-pointer"
+            >
+              <option value="low">Baja</option>
+              <option value="medium">Media (por defecto)</option>
+              <option value="high">Alta</option>
+            </select>
+          </div>
+          <label className="flex items-center justify-between text-xs cursor-pointer p-1.5 rounded hover:bg-slate-800/40">
+            <div>
+              <span className="text-slate-300 font-medium block">Animaciones de ataque</span>
+              <span className="text-[10px] text-slate-500 block">
+                Efectos visuales con sonido (espada, mazo, puño, flecha y hechizo) al pulsar Animar ataque.
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              aria-label="Animaciones de ataque"
+              checked={attackAnimationsEnabled}
+              onChange={(e) => setAttackAnimationsEnabled(e.target.checked)}
+              className="w-4 h-4 accent-sky-500 cursor-pointer ml-3 shrink-0"
+            />
+          </label>
+        </div>
+
+        {/* Estado del grupo en TV y jugadores remotos */}
+        <div className="pt-2 border-t border-slate-700/80">
+          <label className="flex items-center justify-between text-xs cursor-pointer p-1.5 rounded hover:bg-slate-800/40">
+            <div>
+              <span className="text-slate-300 font-medium block">Mostrar estado del grupo a los jugadores</span>
+              <span className="text-[10px] text-slate-500 block">
+                Muestra en TV y jugadores remotos un panel compacto con los PV y PP de los PJ visibles (nunca enemigos ni stats).
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              checked={showPartyStatusToPlayers}
+              onChange={(e) => setShowPartyStatusToPlayers(e.target.checked)}
+              className="w-4 h-4 accent-sky-500 cursor-pointer ml-3 shrink-0"
+            />
+          </label>
+        </div>
+
+        {/* Vista ampliada: orientación por defecto (solo máster) */}
+        <div className="pt-2 border-t border-slate-700/80 space-y-1.5">
+          <div className="flex items-center justify-between text-xs">
+            <label htmlFor="spotlight-default-orientation" className="text-slate-300 font-medium">
+              Vista ampliada: orientación por defecto
+            </label>
+          </div>
+          <select
+            id="spotlight-default-orientation"
+            aria-label="Vista ampliada: orientación por defecto"
+            value={spotlightRotation}
+            onChange={(e) =>
+              handleSpotlightRotationChange(Number(e.target.value) as SpotlightRotation)
+            }
+            className="w-full bg-slate-800 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-sky-500 cursor-pointer"
+          >
+            <option value={0}>0° (Derecha)</option>
+            <option value={90}>90°</option>
+            <option value={180}>180° (Boca abajo para jugadores enfrente, por defecto)</option>
+            <option value={270}>270°</option>
+          </select>
+          <p className="text-[10px] text-slate-500">
+            Orientación inicial en la pantalla del máster. Al abrir, la TV y los jugadores la ven derecha (0°) y siguen tus giros si la proyectas.
           </p>
         </div>
 

@@ -5,10 +5,11 @@ import { DtpCalculatorPanel } from './DtpCalculatorPanel';
 
 export const DtpCalculatorModal: React.FC = () => {
   const isOpen = useUIStore((s) => s.dtpCalculatorModalOpen);
+  const temporarilyHidden = useUIStore((s) => s.dtpCalculatorModalTemporarilyHidden);
   const setOpen = useUIStore((s) => s.setDtpCalculatorModalOpen);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || temporarilyHidden) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
@@ -17,14 +18,20 @@ export const DtpCalculatorModal: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, setOpen]);
+  }, [isOpen, temporarilyHidden, setOpen]);
 
   if (!isOpen) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4 select-none"
-      onClick={() => setOpen(false)}
+      className={`fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4 select-none transition-opacity duration-200 ${
+        temporarilyHidden ? 'opacity-0 pointer-events-none' : 'opacity-100'
+      }`}
+      data-dtp-modal-temporarily-hidden={temporarilyHidden ? 'true' : 'false'}
+      aria-hidden={temporarilyHidden}
+      onClick={() => {
+        if (!temporarilyHidden) setOpen(false);
+      }}
       role="dialog"
       aria-modal="true"
       aria-label="Calculadora D100 en grande"

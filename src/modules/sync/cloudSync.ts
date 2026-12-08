@@ -538,6 +538,24 @@ class CloudSyncManager {
         });
       }
 
+      // 2b. Sincronizar metadatos de tags (p. ej. marca 📌 Conservar) en assets ya descargados localmente
+      for (const cloudItem of cloudList) {
+        const local = localMap.get(cloudItem.id);
+        if (!local || this.uploadQueue.includes(cloudItem.id)) continue;
+        const cloudTags = Array.isArray(cloudItem.tags) ? cloudItem.tags : [];
+        const localTags = Array.isArray(local.tags) ? local.tags : [];
+        if (
+          cloudTags.length !== localTags.length ||
+          cloudTags.some((t, idx) => t !== localTags[idx])
+        ) {
+          try {
+            await db.assets.update(cloudItem.id, { tags: cloudTags });
+          } catch {
+            // ignore metadata merge error
+          }
+        }
+      }
+
       // 3. Encolar los elementos locales que no están en la nube
       const cloudIds = new Set(cloudList.map((c) => c.id));
       for (const local of localAssets) {
@@ -558,6 +576,39 @@ class CloudSyncManager {
     } catch (err: any) {
       console.error('[cloudSync] Error durante syncOnLogin:', err);
       this.updateStatus('error', this.uploadQueue.length, err?.message || 'Error de sincronización');
+    }
+  }
+
+  /**
+   * Actualiza los tags (metadatos como 📌 Conservar o categoría SFX) en Dexie local
+   * y los sincroniza inmediatamente con `vtt.library_assets.tags` en la nube sin resubir el archivo.
+   */
+  public async syncAssetTags(assetId: string, tags: string[]): Promise<void> {
+    const cleanTags = Array.from(new Set(tags.filter((t) => typeof t === 'string' && t.length > 0)));
+    try {
+      const local = await db.assets.get(assetId);
+      if (local) {
+        await db.assets.update(assetId, { tags: cleanTags });
+      }
+    } catch (localErr) {
+      console.warn(`[cloudSync] Error actualizando tags locales de ${assetId}:`, localErr);
+    }
+
+    if (supabase && authManager.isAuthenticated()) {
+      try {
+        const { error } = await supabase
+          .from('library_assets')
+          .update({
+            tags: cleanTags,
+            updated_at: new Date().toISOString()
+          })
+          .eq('id', assetId);
+        if (error) {
+          console.warn(`[cloudSync] Error sincronizando tags de ${assetId} en la nube:`, error);
+        }
+      } catch (cloudErr) {
+        console.warn(`[cloudSync] Error de red sincronizando tags de ${assetId}:`, cloudErr);
+      }
     }
   }
 

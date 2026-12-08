@@ -70,7 +70,10 @@ import { Entity } from '../src/types/entity';
 import { DeathCinematicType } from '../src/types/game';
 import { DEATH_CINEMATICS, cancelAllPendingDeathFinalizers } from '../src/modules/combat/deathCinematics';
 import {
+  ACCENT_COLORS,
   DeathCinematicsLayer,
+  MAX_IMPACT_FLASH_DURATION_SEC,
+  MAX_PARTICLES_PER_DEATH,
   MAX_SCREEN_FLASH_ALPHA,
   MAX_SCREEN_FLASH_DURATION_SEC,
   MAX_TOTAL_ACTIVE_PARTICLES,
@@ -78,10 +81,14 @@ import {
   computeCameraShakeOffset,
   computeDeathTimeScale,
   computeGlowLocalFilterArea,
+  computeParticleFadeAlpha,
   getDeathPhaseMetrics,
   getLightningBoltFlashState,
-  shouldEnableHeavyFilters
+  shouldEnableHeavyFilters,
+  shouldUseShockwaveForDeath,
+  stepDeathParticlePhysics
 } from '../src/pixi/layers/DeathCinematicsLayer';
+import { Graphics } from 'pixi.js';
 import { computeViewportWorldFilterArea } from '../src/pixi/PixiRenderer';
 import { TokensLayer } from '../src/pixi/layers/TokensLayer';
 import { filterStateForPlayers } from '../src/modules/sync/syncChannel';
@@ -470,7 +477,7 @@ describe('Bloque 7 — Cinemáticas de muerte y rastro en el suelo', () => {
 
     const deathLights = layer.getActiveDeathLights(70);
     expect(deathLights.length).toBe(1);
-    expect(deathLights[0].color).toBe('#facc15');
+    expect(deathLights[0].color).toBe(ACCENT_COLORS.lightning_strike.lightHex);
     expect(deathLights[0].totalRangePx).toBeGreaterThanOrEqual(180);
 
     const flash = layer.getScreenFlashState();
@@ -650,5 +657,254 @@ describe('Bloque 7 — Cinemáticas de muerte y rastro en el suelo', () => {
       expect(layer.getScreenFlashState()).toBeNull();
       layer.clearAll();
     }
+  });
+
+  it('9. Realismo sin círculos/anillo en anticipación, destello suave <0,15 s, física con rebote, pool de sprites, tope de partículas y Shockwave selectivo', () => {
+    // 1. La anticipación ya NO dibuja el anillo/halo común ni círculos/elipses crecientes en ninguno de los tipos
+    const allTypes: DeathCinematicType[] = [
+      'blood_explosion',
+      'bone_explosion',
+      'turn_to_dust',
+      'incinerate',
+      'spectral_fade',
+      'freeze_shatter',
+      'lightning_strike',
+      'acid_dissolve',
+      'void_consume'
+    ];
+    const circleSpy = vi.spyOn(Graphics.prototype, 'circle');
+    const ellipseSpy = vi.spyOn(Graphics.prototype, 'ellipse');
+    try {
+      for (const type of allTypes) {
+        circleSpy.mockClear();
+        ellipseSpy.mockClear();
+        const layer = new DeathCinematicsLayer(true);
+        const now = Date.now();
+        layer.sync(
+          [
+            {
+              id: `antic_check_${type}`,
+              entityId: 'enemy_1',
+              x: 200,
+              y: 200,
+              radius: 40,
+              type,
+              startedAt: now - 120, // en mitad de la fase de anticipación (~0.12 s < 0.4 s)
+              durationMs: 2500,
+              visibleToPlayers: true
+            }
+          ],
+          false
+        );
+        layer.tick(0.05, null);
+        expect(circleSpy).not.toHaveBeenCalled();
+        expect(ellipseSpy).not.toHaveBeenCalled();
+        layer.clearAll();
+      }
+    } finally {
+      circleSpy.mockRestore();
+      ellipseSpy.mockRestore();
+    }
+
+    // Confirmar en código que el antiguo anillo de carga y la doble onda de anillos no existen
+    const layerSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src/pixi/layers/DeathCinematicsLayer.ts'),
+      'utf8'
+    );
+    expect(layerSrc).not.toContain('const chargeR =');
+    expect(layerSrc).not.toContain('const ring1R =');
+    expect(layerSrc).not.toContain('const ring2R =');
+
+    // 2. Destello breve de impacto (< 0,15 s) usando sprite de degradado radial suave
+    expect(MAX_IMPACT_FLASH_DURATION_SEC).toBeLessThan(0.15);
+    const flashLayer = new DeathCinematicsLayer(true);
+    const durMs = 2500;
+    const { anticipationDuration } = getDeathPhaseMetrics(0, durMs / 1000);
+    const impactMs = Math.round(anticipationDuration * 1000);
+    flashLayer.sync(
+      [
+        {
+          id: 'impact_flash_check',
+          entityId: 'enemy_1',
+          x: 300,
+          y: 300,
+          radius: 40,
+          type: 'blood_explosion',
+          startedAt: Date.now() - (impactMs + 30), // 30 ms tras el impacto
+          durationMs: durMs,
+          visibleToPlayers: true
+        }
+      ],
+      false
+    );
+    const glowLayer = (flashLayer.children[0] as any).children[2];
+    const impactFlashSprite = glowLayer.children[1]; // [0] glowGfx, [1] impactFlashSprite
+    expect(impactFlashSprite.visible).toBe(true);
+    // Avanzar 140 ms (total ~170 ms > 0.15 s): el destello ya debe estar apagado
+    flashLayer.tick(0.07, null);
+    flashLayer.tick(0.07, null);
+    expect(impactFlashSprite.visible).toBe(false);
+    flashLayer.clearAll();
+
+    // 3. Tope estricto de partículas por muerte (incluso solicitando presupuesto mayor) y colores naturales de sangre
+    for (const type of allTypes) {
+      const capped = buildDeathParticles(
+        {
+          id: `cap_${type}`,
+          entityId: 'e1',
+          x: 0,
+          y: 0,
+          radius: 40,
+          type,
+          startedAt: Date.now(),
+          durationMs: 2500
+        },
+        MAX_PARTICLES_PER_DEATH * 3
+      );
+      expect(capped.length).toBeLessThanOrEqual(MAX_PARTICLES_PER_DEATH);
+      // Desvanecimiento escalonado: las partículas tienen distintos fadeStart y life
+      const uniqueFadeStarts = new Set(capped.map((p) => Math.round(p.fadeStart * 100)));
+      expect(uniqueFadeStarts.size).toBeGreaterThan(5);
+    }
+
+    // La sangre usa tonos rojo oscuro natural (no rojo saturado de dibujo animado)
+    const bloodParticles = buildDeathParticles({
+      id: 'blood_natural_palette',
+      entityId: 'e1',
+      x: 0,
+      y: 0,
+      radius: 40,
+      type: 'blood_explosion',
+      startedAt: Date.now(),
+      durationMs: 2500
+    });
+    for (const p of bloodParticles) {
+      const rChan = (p.color >> 16) & 0xff;
+      const gChan = (p.color >> 8) & 0xff;
+      expect(rChan).toBeLessThanOrEqual(0x90);
+      expect(gChan).toBeLessThanOrEqual(0x28);
+    }
+
+    // 4. Física real: gravedad, rozamiento, giro, rebote en el suelo y desvanecimiento progresivo
+    const boneParticles = buildDeathParticles({
+      id: 'physics_bone_test',
+      entityId: 'e1',
+      x: 0,
+      y: 0,
+      radius: 40,
+      type: 'bone_explosion',
+      startedAt: Date.now(),
+      durationMs: 2500
+    });
+    const bouncingBone = boneParticles.find((p) => p.kind === 'bone' && p.bouncesRemaining >= 2)!;
+    expect(bouncingBone).toBeDefined();
+    const initialSpeed = Math.hypot(bouncingBone.vx, bouncingBone.vy);
+    const initialAngle = bouncingBone.angle;
+    for (let step = 0; step < 90; step++) {
+      stepDeathParticlePhysics(bouncingBone, 1 / 60);
+      expect(bouncingBone.z).toBeGreaterThanOrEqual(0);
+    }
+    expect(bouncingBone.bounceCount).toBeGreaterThanOrEqual(1);
+    expect(Math.hypot(bouncingBone.vx, bouncingBone.vy)).toBeLessThan(initialSpeed);
+    expect(bouncingBone.angle).not.toBe(initialAngle);
+    expect(computeParticleFadeAlpha(bouncingBone, bouncingBone.life * 0.2)).toBeGreaterThan(
+      computeParticleFadeAlpha(bouncingBone, bouncingBone.life * 0.92)
+    );
+
+    // 5. Reutilización de sprites en pool entre muertes
+    const poolLayer = new DeathCinematicsLayer(true);
+    poolLayer.sync(
+      [
+        {
+          id: 'pool_death_1',
+          entityId: 'e1',
+          x: 100,
+          y: 100,
+          radius: 38,
+          type: 'blood_explosion',
+          startedAt: Date.now(),
+          durationMs: 600,
+          visibleToPlayers: true
+        }
+      ],
+      false
+    );
+    expect(poolLayer.getPooledSpriteCount()).toBe(0);
+    for (let i = 0; i < 10; i++) {
+      poolLayer.tick(0.08, null);
+    }
+    expect(poolLayer.getActiveCount()).toBe(0);
+    const pooledAfterFirst = poolLayer.getPooledSpriteCount();
+    expect(pooledAfterFirst).toBeGreaterThan(50);
+
+    // Una segunda muerte reutiliza los sprites del pool en lugar de crearlos de cero
+    poolLayer.sync(
+      [
+        {
+          id: 'pool_death_2',
+          entityId: 'e2',
+          x: 200,
+          y: 200,
+          radius: 38,
+          type: 'freeze_shatter',
+          startedAt: Date.now(),
+          durationMs: 600,
+          visibleToPlayers: true
+        }
+      ],
+      false
+    );
+    expect(poolLayer.getPooledSpriteCount()).toBeLessThan(pooledAfterFirst);
+    poolLayer.clearAll();
+
+    // 6. ShockwaveFilter solo en rayo y vacío (y desactivado bajo 30 FPS)
+    expect(shouldUseShockwaveForDeath('lightning_strike')).toBe(true);
+    expect(shouldUseShockwaveForDeath('void_consume')).toBe(true);
+    expect(shouldUseShockwaveForDeath('blood_explosion')).toBe(false);
+    expect(shouldUseShockwaveForDeath('bone_explosion')).toBe(false);
+    expect(shouldUseShockwaveForDeath('turn_to_dust')).toBe(false);
+    expect(shouldUseShockwaveForDeath('incinerate')).toBe(false);
+    expect(shouldUseShockwaveForDeath('spectral_fade')).toBe(false);
+    expect(shouldUseShockwaveForDeath('freeze_shatter')).toBe(false);
+    expect(shouldUseShockwaveForDeath('acid_dissolve')).toBe(false);
+
+    const swLayer = new DeathCinematicsLayer(true);
+    swLayer.sync(
+      [
+        {
+          id: 'sw_blood',
+          entityId: 'e_blood',
+          x: 100,
+          y: 100,
+          radius: 40,
+          type: 'blood_explosion',
+          startedAt: Date.now() - (impactMs + 50),
+          durationMs: durMs,
+          visibleToPlayers: true
+        },
+        {
+          id: 'sw_void',
+          entityId: 'e_void',
+          x: 200,
+          y: 200,
+          radius: 40,
+          type: 'void_consume',
+          startedAt: Date.now() - (impactMs + 50),
+          durationMs: durMs,
+          visibleToPlayers: true
+        }
+      ],
+      false
+    );
+    const activeWaves = swLayer.getActiveShockwaves();
+    expect(activeWaves.map((w) => w.id)).toEqual(['sw_void']);
+
+    // Auto-degradación < 30 FPS apaga también esa shockwave y el bloom
+    for (let i = 0; i < 25; i++) {
+      swLayer.tick(0.05, null);
+    }
+    expect(swLayer.areHeavyFiltersEnabled()).toBe(false);
+    expect(swLayer.getActiveShockwaves()).toEqual([]);
+    swLayer.clearAll();
   });
 });

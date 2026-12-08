@@ -19,11 +19,11 @@ export const DEATH_CINEMATICS: DeathCinematicMeta[] = [
     label: 'Explosión de sangre',
     shortLabel: 'Sangre',
     description: 'Chorros arteriales, onda carmesí y salpicaduras',
-    accentHex: '#ef4444',
+    accentHex: '#8a2327',
     durationMs: 2450,
     decalPreset: 'death_blood_pool',
     decalName: 'Charco de sangre',
-    decalColor: '#991b1b'
+    decalColor: '#5c0e11'
   },
   {
     type: 'bone_explosion',
@@ -96,11 +96,11 @@ export const DEATH_CINEMATICS: DeathCinematicMeta[] = [
     label: 'Disuelto en ácido',
     shortLabel: 'Ácido',
     description: 'Burbujea y se derrite en un charco verde humeante',
-    accentHex: '#84cc16',
+    accentHex: '#739138',
     durationMs: 2600,
     decalPreset: 'death_acid_pool',
     decalName: 'Charco de ácido',
-    decalColor: '#65a30d'
+    decalColor: '#4c6622'
   },
   {
     type: 'void_consume',

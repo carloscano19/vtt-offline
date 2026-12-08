@@ -1,9 +1,21 @@
 import { Entity, getDefaultSnapToGrid } from '../../types/entity';
-import { GameState, TokenSpotlightState, DeathAnimationEvent, DeathCinematicType } from '../../types/game';
+import {
+  GameState,
+  TokenSpotlightState,
+  DeathAnimationEvent,
+  DeathCinematicType,
+  PartyMemberStatus
+} from '../../types/game';
 import { normalizeTokenDtp } from '../dtp/tokenDtpHelpers';
 import { safeClip } from '../vision/safeClip';
 import { parseColor, colorToHex } from '../../utils/color';
 import { fitMapInViewport, isPlayerCameraOutOfBounds } from '../camera/cameraUtils';
+import {
+  clampSpotlightPan,
+  clampSpotlightZoom,
+  normalizeRelativeSpotlightRotation,
+  SPOTLIGHT_ZOOM_MIN
+} from '../settings/spotlightOrientation';
 
 const VALID_DEATH_TYPES = new Set<DeathCinematicType>([
   'blood_explosion',
@@ -18,8 +30,47 @@ const VALID_DEATH_TYPES = new Set<DeathCinematicType>([
  * Supabase (saved_games / games) o archivos .vttsave / .vtt.
  */
 export function stripEphemeralGameState(state: GameState): GameState {
-  const { spotlight: _spotlight, deathAnimations: _deathAnimations, ...persisted } = state;
+  const {
+    spotlight: _spotlight,
+    deathAnimations: _deathAnimations,
+    partyStatus: _partyStatus,
+    ...persisted
+  } = state;
   return persisted;
+}
+
+function normalizePartyStatus(raw: PartyMemberStatus[] | undefined): PartyMemberStatus[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: PartyMemberStatus[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || typeof item.id !== 'string') continue;
+    if (typeof item.pvMax !== 'number' || !Number.isFinite(item.pvMax) || item.pvMax <= 0) continue;
+    const pvMax = Math.max(1, Math.round(item.pvMax));
+    const pvCurrent = Math.max(
+      0,
+      Math.min(pvMax, Math.round(typeof item.pvCurrent === 'number' && Number.isFinite(item.pvCurrent) ? item.pvCurrent : 0))
+    );
+    const clean: PartyMemberStatus = {
+      id: item.id,
+      name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : 'Token sin nombre',
+      pvCurrent,
+      pvMax
+    };
+    if (typeof item.assetId === 'string' && item.assetId) {
+      clean.assetId = item.assetId;
+    }
+    if (typeof item.ppMax === 'number' && Number.isFinite(item.ppMax) && item.ppMax > 0) {
+      const ppMax = Math.max(1, Math.round(item.ppMax));
+      const ppCurrent = Math.max(
+        0,
+        Math.min(ppMax, Math.round(typeof item.ppCurrent === 'number' && Number.isFinite(item.ppCurrent) ? item.ppCurrent : ppMax))
+      );
+      clean.ppCurrent = ppCurrent;
+      clean.ppMax = ppMax;
+    }
+    out.push(clean);
+  }
+  return out;
 }
 
 function normalizeDeathAnimations(raw: DeathAnimationEvent[] | undefined): DeathAnimationEvent[] {
@@ -46,13 +97,21 @@ function normalizeSpotlight(raw: TokenSpotlightState | null | undefined): TokenS
   if (!raw || typeof raw !== 'object' || !raw.entityId || !raw.assetId) {
     return null;
   }
+  const zoom = clampSpotlightZoom(typeof raw.zoom === 'number' ? raw.zoom : SPOTLIGHT_ZOOM_MIN);
+  const panX = zoom > SPOTLIGHT_ZOOM_MIN && typeof raw.panX === 'number' ? clampSpotlightPan(raw.panX) : 0;
+  const panY = zoom > SPOTLIGHT_ZOOM_MIN && typeof raw.panY === 'number' ? clampSpotlightPan(raw.panY) : 0;
+  const relativeRotation = normalizeRelativeSpotlightRotation(raw.relativeRotation ?? 0);
   return {
     entityId: String(raw.entityId),
     assetId: String(raw.assetId),
     name: typeof raw.name === 'string' ? raw.name : '',
     showOnPlayers: Boolean(raw.showOnPlayers),
     chromaKey: raw.chromaKey ? { ...raw.chromaKey } : undefined,
-    openedAt: typeof raw.openedAt === 'number' && Number.isFinite(raw.openedAt) ? raw.openedAt : Date.now()
+    openedAt: typeof raw.openedAt === 'number' && Number.isFinite(raw.openedAt) ? raw.openedAt : Date.now(),
+    zoom,
+    panX,
+    panY,
+    relativeRotation
   };
 }
 
@@ -535,6 +594,27 @@ export function normalizeGameState(game: GameState): GameState {
         ? game.tokenNameVisibility
         : 'master_only',
       tokenStatusPosition: game.tokenStatusPosition === 'above' ? 'above' : 'center',
+      showPartyStatusToPlayers: game.showPartyStatusToPlayers !== false,
+      statusAnimationsEnabled: game.statusAnimationsEnabled !== false,
+      statusAnimationsIntensity:
+        game.statusAnimationsIntensity === 'low' || game.statusAnimationsIntensity === 'high'
+          ? game.statusAnimationsIntensity
+          : 'medium',
+      attackAnimationsEnabled: game.attackAnimationsEnabled !== false,
+      statusUsageCounts: (() => {
+        const raw = (game as any).statusUsageCounts;
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+        const clean: Record<string, number> = {};
+        for (const [k, v] of Object.entries(raw)) {
+          const key = typeof k === 'string' ? k.trim() : '';
+          const num = Number(v);
+          if (key && Number.isFinite(num) && num > 0) {
+            clean[key] = Math.floor(num);
+          }
+        }
+        return clean;
+      })(),
+      partyStatus: normalizePartyStatus(game.partyStatus),
       cloudSavedId: game.cloudSavedId ?? null,
       cloudSavedName: game.cloudSavedName ?? null,
       cloudSavedOwner: game.cloudSavedOwner ?? null,

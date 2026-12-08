@@ -17,6 +17,11 @@ import { WeatherLayer } from './layers/WeatherLayer';
 import { LightsLayer } from './layers/LightsLayer';
 import { EffectsLayer } from './layers/EffectsLayer';
 import { DeathCinematicsLayer } from './layers/DeathCinematicsLayer';
+import { StatusEffectsLayer } from './layers/StatusEffectsLayer';
+import { AttackAnimationsLayer } from './layers/AttackAnimationsLayer';
+import { attackAnimationBus } from '../modules/combat/attackAnimations';
+import { sfxManager } from '../modules/audio/sfxManager';
+import type { StatusAnimationIntensity } from '../types/game';
 import { MovementPathLayer } from './layers/MovementPathLayer';
 import { PlayerFrameLayout } from './layers/PlayerFrameLayout';
 import { visionManager } from '../modules/vision/visionManager';
@@ -61,6 +66,9 @@ export class PixiRenderer {
   public fogLayer!: FogLayer;
   public weatherLayer!: WeatherLayer;
   public effectsLayer!: EffectsLayer;
+  public statusEffectsLayer!: StatusEffectsLayer;
+  public statusPillsLayer!: Container;
+  public attackAnimationsLayer!: AttackAnimationsLayer;
   public deathCinematicsLayer!: DeathCinematicsLayer;
   public lightsLayer!: LightsLayer;
   public wallsLayer!: WallsLayer;
@@ -110,6 +118,10 @@ export class PixiRenderer {
   private lastSyncFogDragRectRef: any = null;
   private lastSyncTokenNameVis: any = null;
   private lastSyncTokenStatusPos: any = null;
+  private lastSyncStatusAnimsEnabled = true;
+  private lastSyncStatusAnimsIntensity: StatusAnimationIntensity = 'medium';
+  private lastSyncAttackAnimsEnabled = true;
+  private unsubAttackAnim: (() => void) | null = null;
   private lastSyncDeathAnimationsRef: any = null;
   private lastSyncOnlineRoomOpen = false;
   private lastSyncScreenW = 0;
@@ -219,6 +231,45 @@ export class PixiRenderer {
       this.tokensLayer.setHighlightLayer(this.highlightLayer);
       this.effectsLayer.setHighlightLayer(this.highlightLayer);
 
+      // 6b2. Capa de Efectos Animados de Estado sobre tokens (encima de tokens, debajo de píldoras y niebla)
+      this.statusEffectsLayer = new StatusEffectsLayer(this.isMaster);
+      this.statusEffectsLayer.label = 'StatusEffectsLayer';
+      this.worldContainer.addChild(this.statusEffectsLayer);
+
+      // 6b3. Capa de Píldoras de Estado (siempre POR ENCIMA de StatusEffectsLayer y manchas, bajo FogLayer)
+      this.statusPillsLayer = new Container();
+      this.statusPillsLayer.label = 'StatusPillsLayer';
+      this.statusPillsLayer.sortableChildren = true;
+      this.worldContainer.addChild(this.statusPillsLayer);
+      this.tokensLayer.setStatusPillsLayer(this.statusPillsLayer);
+
+      // 6b4. Capa de Animaciones de Ataque con sonido sincronizado (máster y remotos suenan; TV sin audio)
+      const isRemotePlayerWindow =
+        !this.isMaster && typeof window !== 'undefined' && window.location.search.includes('play=');
+      const attackSoundHandler =
+        this.isMaster || isRemotePlayerWindow
+          ? (soundId: string) => {
+              sfxManager.playLocal(soundId).catch(() => {});
+            }
+          : undefined;
+      this.attackAnimationsLayer = new AttackAnimationsLayer(this.isMaster, attackSoundHandler);
+      this.attackAnimationsLayer.label = 'AttackAnimationsLayer';
+      this.worldContainer.addChild(this.attackAnimationsLayer);
+
+      this.unsubAttackAnim = attackAnimationBus.subscribe((event) => {
+        if (this.isDestroyed || !this.attackAnimationsLayer) return;
+        this.attackAnimationsLayer.trigger(
+          event,
+          this.lastEntities,
+          this.lastVisibilities ?? [],
+          this.lastIsPlayerPreview,
+          this.lastFogEnabled,
+          this.lastGridSize || 70,
+          this.fogLayer?.getVisibleRegion(),
+          this.tokensLayer
+        );
+      });
+
       // 6c. Capa de Cinemáticas de Muerte (por encima de tokens/ambiente, bajo FogLayer)
       this.deathCinematicsLayer = new DeathCinematicsLayer(this.isMaster);
       this.deathCinematicsLayer.label = 'DeathCinematicsLayer';
@@ -311,6 +362,11 @@ export class PixiRenderer {
         }
 
         this.ambientLayer?.tick(deltaSec);
+        this.statusEffectsLayer?.tick(deltaSec, this.tokensLayer);
+        this.attackAnimationsLayer?.tick(deltaSec, this.tokensLayer);
+        if (this.isMaster && this.statusEffectsLayer) {
+          performanceMonitor.setLiveStatusEffectsMetrics(this.statusEffectsLayer.getMetrics());
+        }
         const currentZoom = Math.max(0.05, this.lastCamera?.zoom || 1);
         this.deathCinematicsLayer?.tick(deltaSec, this.tokensLayer, {
           worldX: this.baseWorldX,
@@ -320,13 +376,16 @@ export class PixiRenderer {
           screenH: this.app.screen.height
         });
 
-        // Efectos épicos efímeros durante cinemáticas de muerte (temblor, ShockwaveFilter, luz y viñeta)
-        if (this.worldContainer && this.deathCinematicsLayer) {
-          // 1. Temblor de cámara (máster y TV, desactivable)
-          const shake = this.deathCinematicsLayer.getCameraShakeOffset();
-          if (shake.x !== 0 || shake.y !== 0) {
-            this.worldContainer.x = this.baseWorldX + shake.x;
-            this.worldContainer.y = this.baseWorldY + shake.y;
+        // Efectos épicos efímeros durante cinemáticas de muerte y ataques (temblor, ShockwaveFilter, luz y viñeta)
+        if (this.worldContainer && (this.deathCinematicsLayer || this.attackAnimationsLayer)) {
+          // 1. Temblor de cámara combinado (desactivado en ataques por debajo de 30 FPS)
+          const deathShake = this.deathCinematicsLayer?.getCameraShakeOffset() ?? { x: 0, y: 0 };
+          const attackShake = this.attackAnimationsLayer?.getCameraShakeOffset() ?? { x: 0, y: 0 };
+          const shakeX = deathShake.x + attackShake.x;
+          const shakeY = deathShake.y + attackShake.y;
+          if (shakeX !== 0 || shakeY !== 0) {
+            this.worldContainer.x = this.baseWorldX + shakeX;
+            this.worldContainer.y = this.baseWorldY + shakeY;
             this.hadDeathCameraShake = true;
           } else if (this.hadDeathCameraShake) {
             this.worldContainer.x = this.baseWorldX;
@@ -353,7 +412,12 @@ export class PixiRenderer {
                 this.shockwaveFilter = null;
               }
             }
-            if (this.shockwaveFilter) {
+            this.statusEffectsLayer?.clearAll(this.tokensLayer);
+    if (this.isMaster) {
+      performanceMonitor.setLiveStatusEffectsMetrics(null);
+    }
+
+    if (this.shockwaveFilter) {
               const screenX = this.worldContainer.x + w.worldX * currentZoom;
               const screenY = this.worldContainer.y + w.worldY * currentZoom;
               const screenRadius = Math.max(60, w.worldRadius * currentZoom);
@@ -590,9 +654,10 @@ export class PixiRenderer {
     this.worldContainer.scale.set(zoom);
     this.baseWorldX = width / 2 - camera.x * zoom;
     this.baseWorldY = height / 2 - camera.y * zoom;
-    const shake = this.deathCinematicsLayer?.getCameraShakeOffset();
-    this.worldContainer.x = this.baseWorldX + (shake?.x ?? 0);
-    this.worldContainer.y = this.baseWorldY + (shake?.y ?? 0);
+    const deathShake = this.deathCinematicsLayer?.getCameraShakeOffset();
+    const attackShake = this.attackAnimationsLayer?.getCameraShakeOffset();
+    this.worldContainer.x = this.baseWorldX + (deathShake?.x ?? 0) + (attackShake?.x ?? 0);
+    this.worldContainer.y = this.baseWorldY + (deathShake?.y ?? 0) + (attackShake?.y ?? 0);
 
     const isRoomOpen = Boolean(
       game.onlineRoomOpen ||
@@ -600,6 +665,12 @@ export class PixiRenderer {
     );
     const tokenNameVis = game.tokenNameVisibility || 'master_only';
     const tokenStatusPos = game.tokenStatusPosition === 'above' ? 'above' : 'center';
+    const statusAnimsEnabled = game.statusAnimationsEnabled !== false;
+    const statusAnimsIntensity: StatusAnimationIntensity =
+      game.statusAnimationsIntensity === 'low' || game.statusAnimationsIntensity === 'high'
+        ? game.statusAnimationsIntensity
+        : 'medium';
+    const attackAnimsEnabled = game.attackAnimationsEnabled !== false;
 
     // Fast-path de cámara: si únicamente cambió la cámara (pan/zoom o marco de TV) sin cambios en
     // entidades, niebla, luces, herramientas ni selección, evitamos recomputar visión/luces/niebla.
@@ -620,6 +691,9 @@ export class PixiRenderer {
       fogDragRect === this.lastSyncFogDragRectRef &&
       tokenNameVis === this.lastSyncTokenNameVis &&
       tokenStatusPos === this.lastSyncTokenStatusPos &&
+      statusAnimsEnabled === this.lastSyncStatusAnimsEnabled &&
+      statusAnimsIntensity === this.lastSyncStatusAnimsIntensity &&
+      attackAnimsEnabled === this.lastSyncAttackAnimsEnabled &&
       game.deathAnimations === this.lastSyncDeathAnimationsRef &&
       isRoomOpen === this.lastSyncOnlineRoomOpen &&
       width === this.lastSyncScreenW &&
@@ -746,6 +820,20 @@ export class PixiRenderer {
       game.fog.enabled,
       this.fogLayer.getVisibleRegion()
     );
+    this.statusEffectsLayer?.setSettings(statusAnimsEnabled, statusAnimsIntensity);
+    this.statusEffectsLayer?.sync(
+      game.entities,
+      visibilities,
+      isPlayerPreview,
+      game.fog.enabled,
+      gridSize,
+      this.fogLayer.getVisibleRegion(),
+      this.tokensLayer
+    );
+    this.attackAnimationsLayer?.setEnabled(attackAnimsEnabled);
+    if (this.isMaster && this.statusEffectsLayer) {
+      performanceMonitor.setLiveStatusEffectsMetrics(this.statusEffectsLayer.getMetrics());
+    }
     this.deathCinematicsLayer?.sync(game.deathAnimations ?? [], isPlayerPreview);
     this.ambientLayer.update(game.ambient, lights, worldBounds, 0.016, visibilities);
     this.weatherLayer.update(game.weather, camera, width, height, 0.016);
@@ -778,6 +866,9 @@ export class PixiRenderer {
     this.lastSyncFogDragRectRef = fogDragRect;
     this.lastSyncTokenNameVis = tokenNameVis;
     this.lastSyncTokenStatusPos = tokenStatusPos;
+    this.lastSyncStatusAnimsEnabled = statusAnimsEnabled;
+    this.lastSyncStatusAnimsIntensity = statusAnimsIntensity;
+    this.lastSyncAttackAnimsEnabled = attackAnimsEnabled;
     this.lastSyncDeathAnimationsRef = game.deathAnimations;
     this.lastSyncOnlineRoomOpen = isRoomOpen;
     this.lastSyncScreenW = width;
@@ -792,11 +883,21 @@ export class PixiRenderer {
       this.unsubTextureInvalidated();
       this.unsubTextureInvalidated = null;
     }
+    if (this.unsubAttackAnim) {
+      this.unsubAttackAnim();
+      this.unsubAttackAnim = null;
+    }
 
     if (this.initPromise) {
       try {
         await this.initPromise;
       } catch {}
+    }
+
+    this.statusEffectsLayer?.clearAll(this.tokensLayer);
+    this.attackAnimationsLayer?.clearAll(this.tokensLayer);
+    if (this.isMaster) {
+      performanceMonitor.setLiveStatusEffectsMetrics(null);
     }
 
     if (this.shockwaveFilter) {

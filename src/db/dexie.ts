@@ -1,5 +1,6 @@
 import Dexie, { type Table } from 'dexie';
 import { AssetItem, GameState } from '../types/game';
+import { isInternalMetadataTag } from '../modules/sync/assetProtection';
 import type { EditorAssetToolType, EditorMapRecord } from '../types/mapEditor';
 
 export type { EditorAssetToolType, EditorMapRecord };
@@ -140,7 +141,13 @@ export async function searchAssets(query: string): Promise<AssetItem[]> {
   if (!q) return getAllAssets();
 
   return await db.assets
-    .filter((asset) => Boolean(asset.name.toLowerCase().includes(q) || (asset.tags && asset.tags.some((t) => t.toLowerCase().includes(q)))))
+    .filter((asset) =>
+      Boolean(
+        asset.name.toLowerCase().includes(q) ||
+          (asset.tags &&
+            asset.tags.some((t) => !isInternalMetadataTag(t) && t.toLowerCase().includes(q)))
+      )
+    )
     .toArray();
 }
 
@@ -150,4 +157,8 @@ export async function deleteAsset(id: string): Promise<void> {
 
 export async function updateAssetName(id: string, name: string): Promise<void> {
   await db.assets.update(id, { name });
+}
+
+export async function updateAssetTags(id: string, tags: string[]): Promise<void> {
+  await db.assets.update(id, { tags });
 }

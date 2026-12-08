@@ -452,26 +452,78 @@ class ProceduralEffectNode extends Container {
 
     const alphaBase = Math.max(0.35, Math.min(1, intensity));
 
-    if (preset === 'death_blood_pool') {
-      // Charco principal irregular + gotas satélite
-      bg.ellipse(0, 0, 26, 20);
-      bg.fill({ color: 0x7f1d1d, alpha: 0.72 * alphaBase });
-      for (let i = 0; i < 6; i++) {
-        const ang = (i / 6) * Math.PI * 2 + rand() * 0.5;
-        const dist = 7 + rand() * 13;
-        bg.ellipse(Math.cos(ang) * dist, Math.sin(ang) * dist, 10 + rand() * 9, 8 + rand() * 7);
-        bg.fill({ color, alpha: (0.68 + rand() * 0.2) * alphaBase });
+    // Helper orgánico: genera manchas con contorno irregular por ruido radial (sin elipses limpias)
+    const drawOrganicBlob = (
+      cx: number,
+      cy: number,
+      rx: number,
+      ry: number,
+      rot: number,
+      fillColor: number,
+      fillAlpha: number,
+      verts = 14,
+      jag = 0.28
+    ) => {
+      const p1 = rand() * Math.PI * 2;
+      const p2 = rand() * Math.PI * 2;
+      const p3 = rand() * Math.PI * 2;
+      const cosR = Math.cos(rot);
+      const sinR = Math.sin(rot);
+      const pts: number[] = [];
+      for (let i = 0; i < verts; i++) {
+        const ang = (i / verts) * Math.PI * 2;
+        const mod =
+          1 +
+          Math.sin(ang * 3 + p1) * (jag * 0.55) +
+          Math.sin(ang * 5 + p2) * (jag * 0.32) +
+          Math.cos(ang * 7 + p3) * (jag * 0.18) +
+          (rand() - 0.5) * (jag * 0.42);
+        const lx = Math.cos(ang) * rx * Math.max(0.45, mod);
+        const ly = Math.sin(ang) * ry * Math.max(0.45, mod);
+        pts.push(cx + lx * cosR - ly * sinR, cy + lx * sinR + ly * cosR);
       }
-      for (let i = 0; i < 12; i++) {
+      bg.poly(pts);
+      bg.fill({ color: fillColor, alpha: fillAlpha });
+    };
+
+    if (preset === 'death_blood_pool') {
+      // Charco de sangre oscura irregular con múltiples lóbulos superpuestos y salpicaduras satélite
+      const darkBlood = [0x3d0709, 0x520b0e, 0x661115, 0x731519];
+      drawOrganicBlob(0, 0, 26, 20, rand() * Math.PI, 0x45090c, 0.72 * alphaBase, 16, 0.34);
+      for (let i = 0; i < 6; i++) {
+        const ang = (i / 6) * Math.PI * 2 + (rand() - 0.5) * 0.6;
+        const dist = 6 + rand() * 14;
+        drawOrganicBlob(
+          Math.cos(ang) * dist,
+          Math.sin(ang) * dist,
+          9 + rand() * 9,
+          7 + rand() * 7,
+          ang,
+          darkBlood[Math.floor(rand() * darkBlood.length)],
+          (0.62 + rand() * 0.22) * alphaBase,
+          12,
+          0.32
+        );
+      }
+      for (let i = 0; i < 14; i++) {
         const ang = rand() * Math.PI * 2;
-        const dist = 22 + rand() * 18;
-        bg.circle(Math.cos(ang) * dist, Math.sin(ang) * dist, 1.8 + rand() * 3.2);
-        bg.fill({ color: 0x991b1b, alpha: 0.8 * alphaBase });
+        const dist = 20 + rand() * 20;
+        drawOrganicBlob(
+          Math.cos(ang) * dist,
+          Math.sin(ang) * dist,
+          2.2 + rand() * 3.8,
+          1.4 + rand() * 2.2,
+          ang,
+          darkBlood[Math.floor(rand() * darkBlood.length)],
+          (0.55 + rand() * 0.3) * alphaBase,
+          8,
+          0.26
+        );
       }
     } else if (preset === 'death_bone_pile') {
-      // Sombra tenue + montoncito de huesos y una calavera pequeña
-      bg.ellipse(0, 2, 24, 18);
-      bg.fill({ color: 0x0f172a, alpha: 0.28 * alphaBase });
+      // Sombra irregular + montoncito de huesos envejecidos y una calavera pequeña
+      drawOrganicBlob(0, 2, 24, 18, rand() * Math.PI, 0x1a1917, 0.28 * alphaBase, 12, 0.3);
+      const bonePalette = [0xd6cfc2, 0xc7beae, 0xe0d9cc, 0xb5ac9d];
       for (let i = 0; i < 9; i++) {
         const ang = rand() * Math.PI * 2;
         const dist = rand() * 14;
@@ -483,73 +535,89 @@ class ProceduralEffectNode extends Container {
         const y1 = cy - Math.sin(rot) * len;
         const x2 = cx + Math.cos(rot) * len;
         const y2 = cy + Math.sin(rot) * len;
+        const bCol = bonePalette[Math.floor(rand() * bonePalette.length)];
         bg.moveTo(x1, y1);
         bg.lineTo(x2, y2);
-        bg.stroke({ color: 0xe2e8f0, width: 2.8, cap: 'round', alpha: 0.9 * alphaBase });
-        bg.circle(x1, y1, 2.2);
-        bg.circle(x2, y2, 2.2);
-        bg.fill({ color: 0xf8fafc, alpha: 0.92 * alphaBase });
+        bg.stroke({ color: bCol, width: 2.6, cap: 'round', alpha: 0.9 * alphaBase });
+        bg.circle(x1, y1, 2.0);
+        bg.circle(x2, y2, 2.0);
+        bg.fill({ color: bCol, alpha: 0.92 * alphaBase });
       }
-      // Calavera pequeña reposando en el montoncito
-      bg.circle(4, -3, 6.5);
-      bg.fill({ color: 0xf8fafc, alpha: 0.95 * alphaBase });
-      bg.stroke({ color: 0x334155, width: 1.2, alpha: 0.7 * alphaBase });
-      bg.circle(2, -3.5, 1.5);
-      bg.circle(6, -3.5, 1.5);
-      bg.fill({ color: 0x0f172a, alpha: 0.9 * alphaBase });
+      bg.circle(4, -3, 6.2);
+      bg.fill({ color: 0xded7ca, alpha: 0.94 * alphaBase });
+      bg.stroke({ color: 0x45413b, width: 1.2, alpha: 0.7 * alphaBase });
+      bg.circle(2, -3.5, 1.4);
+      bg.circle(6, -3.5, 1.4);
+      bg.fill({ color: 0x1c1917, alpha: 0.9 * alphaBase });
     } else if (preset === 'death_ash_pile') {
-      // Montón suave de ceniza y polvo
-      bg.ellipse(0, 0, 26, 20);
-      bg.fill({ color: 0x57534e, alpha: 0.45 * alphaBase });
-      bg.ellipse(2, -1, 18, 13);
-      bg.fill({ color: 0xa8a29e, alpha: 0.65 * alphaBase });
-      bg.ellipse(-3, 2, 11, 8);
-      bg.fill({ color: 0xd6d3d1, alpha: 0.55 * alphaBase });
+      // Montón irregular de ceniza y polvo natural
+      drawOrganicBlob(0, 0, 27, 21, rand() * Math.PI, 0x524d48, 0.44 * alphaBase, 14, 0.34);
+      drawOrganicBlob(2, -1, 18, 14, rand() * Math.PI, 0x8c857d, 0.6 * alphaBase, 12, 0.3);
+      drawOrganicBlob(-3, 2, 11, 8, rand() * Math.PI, 0xb8b0a6, 0.5 * alphaBase, 10, 0.28);
       for (let i = 0; i < 16; i++) {
         const ang = rand() * Math.PI * 2;
         const dist = 10 + rand() * 22;
-        bg.circle(Math.cos(ang) * dist, Math.sin(ang) * dist, 1.2 + rand() * 2.4);
-        bg.fill({ color: 0xd6d3d1, alpha: 0.5 * alphaBase });
+        drawOrganicBlob(
+          Math.cos(ang) * dist,
+          Math.sin(ang) * dist,
+          1.5 + rand() * 2.8,
+          1.1 + rand() * 2.2,
+          ang,
+          0xa69e94,
+          0.46 * alphaBase,
+          7,
+          0.3
+        );
       }
     } else if (preset === 'death_scorch_mark') {
-      // Cráter/mancha carbonizada con algunas brasas tenues
-      bg.ellipse(0, 0, 29, 24);
-      bg.fill({ color: 0x0f172a, alpha: 0.68 * alphaBase });
-      bg.ellipse(0, 0, 20, 16);
-      bg.fill({ color: 0x1e293b, alpha: 0.72 * alphaBase });
+      // Mancha carbonizada irregular con hollín y brasas tenues
+      drawOrganicBlob(0, 0, 30, 24, rand() * Math.PI, 0x141210, 0.66 * alphaBase, 16, 0.36);
+      drawOrganicBlob(2, -1, 20, 16, rand() * Math.PI, 0x26201c, 0.7 * alphaBase, 14, 0.32);
       for (let i = 0; i < 8; i++) {
         const ang = (i / 8) * Math.PI * 2 + rand() * 0.4;
-        const len = 18 + rand() * 14;
+        const len = 17 + rand() * 14;
         bg.moveTo(0, 0);
         bg.lineTo(Math.cos(ang) * len, Math.sin(ang) * len);
-        bg.stroke({ color: 0x090d16, width: 3.5, cap: 'round', alpha: 0.55 * alphaBase });
+        bg.stroke({ color: 0x0f0d0c, width: 3.0, cap: 'round', alpha: 0.5 * alphaBase });
       }
       for (let i = 0; i < 6; i++) {
         const ang = rand() * Math.PI * 2;
         const dist = rand() * 14;
-        bg.circle(Math.cos(ang) * dist, Math.sin(ang) * dist, 1.5 + rand() * 1.5);
-        bg.fill({ color: 0xf97316, alpha: 0.75 * alphaBase });
+        drawOrganicBlob(
+          Math.cos(ang) * dist,
+          Math.sin(ang) * dist,
+          1.4 + rand() * 1.6,
+          1.2 + rand() * 1.4,
+          ang,
+          0xc86022,
+          0.68 * alphaBase,
+          7,
+          0.25
+        );
       }
     } else if (preset === 'death_spectral_residue') {
-      // Anillo etéreo apagado y motas cian/violeta
-      bg.circle(0, 0, 24);
-      bg.fill({ color: 0x38bdf8, alpha: 0.16 * alphaBase });
-      bg.circle(0, 0, 17);
-      bg.stroke({ color: 0x818cf8, width: 2, alpha: 0.5 * alphaBase });
-      bg.circle(0, 0, 9);
-      bg.fill({ color: 0xa855f7, alpha: 0.25 * alphaBase });
-      for (let i = 0; i < 10; i++) {
+      // Residuo espectral irregular y tenue (sin anillo geométrico limpio)
+      drawOrganicBlob(0, 0, 25, 20, rand() * Math.PI, 0x456e80, 0.22 * alphaBase, 14, 0.38);
+      drawOrganicBlob(2, -2, 16, 13, rand() * Math.PI, 0x5d5380, 0.26 * alphaBase, 12, 0.34);
+      for (let i = 0; i < 12; i++) {
         const ang = rand() * Math.PI * 2;
-        const dist = 6 + rand() * 20;
-        bg.circle(Math.cos(ang) * dist, Math.sin(ang) * dist, 1.5 + rand() * 2);
-        bg.fill({ color: i % 2 === 0 ? 0x38bdf8 : 0xc084fc, alpha: 0.65 * alphaBase });
+        const dist = 5 + rand() * 20;
+        drawOrganicBlob(
+          Math.cos(ang) * dist,
+          Math.sin(ang) * dist,
+          2 + rand() * 3.5,
+          1.4 + rand() * 2.4,
+          ang,
+          i % 2 === 0 ? 0x6da6b8 : 0x897ca8,
+          0.48 * alphaBase,
+          8,
+          0.3
+        );
       }
     } else if (preset === 'death_ice_shards') {
-      // Escarcha cristalina y esquirlas de hielo dispersas
-      bg.ellipse(0, 0, 28, 22);
-      bg.fill({ color: 0x0ea5e9, alpha: 0.24 * alphaBase });
-      bg.ellipse(0, 0, 18, 14);
-      bg.fill({ color: 0xbae6fd, alpha: 0.38 * alphaBase });
+      // Escarcha irregular y esquirlas de hielo glaciar desaturadas
+      drawOrganicBlob(0, 0, 28, 22, rand() * Math.PI, 0x5c869e, 0.24 * alphaBase, 14, 0.35);
+      drawOrganicBlob(-2, 1, 18, 14, rand() * Math.PI, 0xa8c8db, 0.34 * alphaBase, 12, 0.32);
       for (let i = 0; i < 14; i++) {
         const ang = rand() * Math.PI * 2;
         const dist = 5 + rand() * 24;
@@ -557,20 +625,18 @@ class ProceduralEffectNode extends Container {
         const cy = Math.sin(ang) * dist;
         const rot = rand() * Math.PI * 2;
         const len = 5 + rand() * 8;
-        const wid = 2 + rand() * 2.5;
+        const wid = 2 + rand() * 2.4;
         bg.moveTo(cx + Math.cos(rot) * len, cy + Math.sin(rot) * len);
         bg.lineTo(cx + Math.cos(rot + 1.8) * wid, cy + Math.sin(rot + 1.8) * wid);
         bg.lineTo(cx - Math.cos(rot) * (len * 0.7), cy - Math.sin(rot) * (len * 0.7));
         bg.lineTo(cx + Math.cos(rot - 1.8) * wid, cy + Math.sin(rot - 1.8) * wid);
         bg.closePath();
-        bg.fill({ color: i % 2 === 0 ? 0xe0f2fe : 0x7dd3fc, alpha: 0.85 * alphaBase });
+        bg.fill({ color: i % 2 === 0 ? 0xdbeaf2 : 0x8db5cc, alpha: 0.82 * alphaBase });
       }
     } else if (preset === 'death_lightning_crater') {
-      // Cráter carbonizado con vetas eléctricas fulminadas
-      bg.ellipse(0, 0, 30, 25);
-      bg.fill({ color: 0x090d16, alpha: 0.72 * alphaBase });
-      bg.ellipse(0, 0, 16, 13);
-      bg.fill({ color: 0x1e293b, alpha: 0.75 * alphaBase });
+      // Cráter carbonizado irregular con vetas fulminadas
+      drawOrganicBlob(0, 0, 30, 25, rand() * Math.PI, 0x0e1117, 0.7 * alphaBase, 16, 0.36);
+      drawOrganicBlob(1, -1, 16, 13, rand() * Math.PI, 0x202530, 0.74 * alphaBase, 12, 0.32);
       for (let i = 0; i < 9; i++) {
         const ang = (i / 9) * Math.PI * 2 + rand() * 0.35;
         const midR = 12 + rand() * 8;
@@ -580,39 +646,53 @@ class ProceduralEffectNode extends Container {
         bg.moveTo(0, 0);
         bg.lineTo(mx, my);
         bg.lineTo(Math.cos(ang) * endR, Math.sin(ang) * endR);
-        bg.stroke({ color: i % 2 === 0 ? 0xfacc15 : 0x38bdf8, width: 1.6, alpha: 0.72 * alphaBase });
+        bg.stroke({ color: i % 2 === 0 ? 0xd9cf8f : 0x89b3d9, width: 1.5, alpha: 0.65 * alphaBase });
       }
     } else if (preset === 'death_acid_pool') {
-      // Charco verde ácido humeante con burbujas fosforescentes
-      bg.ellipse(0, 0, 29, 23);
-      bg.fill({ color: 0x365314, alpha: 0.72 * alphaBase });
+      // Charco corrosivo irregular verde oliva natural
+      const acidPalette = [0x354718, 0x4c6622, 0x607d2c, 0x739138];
+      drawOrganicBlob(0, 0, 29, 23, rand() * Math.PI, 0x2d3b14, 0.72 * alphaBase, 16, 0.36);
       for (let i = 0; i < 6; i++) {
-        const ang = (i / 6) * Math.PI * 2 + rand() * 0.5;
-        const dist = 6 + rand() * 13;
-        bg.ellipse(Math.cos(ang) * dist, Math.sin(ang) * dist, 10 + rand() * 9, 8 + rand() * 7);
-        bg.fill({ color: 0x65a30d, alpha: 0.68 * alphaBase });
+        const ang = (i / 6) * Math.PI * 2 + (rand() - 0.5) * 0.6;
+        const dist = 6 + rand() * 14;
+        drawOrganicBlob(
+          Math.cos(ang) * dist,
+          Math.sin(ang) * dist,
+          10 + rand() * 8,
+          8 + rand() * 7,
+          ang,
+          acidPalette[Math.floor(rand() * acidPalette.length)],
+          0.66 * alphaBase,
+          12,
+          0.32
+        );
       }
-      for (let i = 0; i < 10; i++) {
+      for (let i = 0; i < 9; i++) {
         const ang = rand() * Math.PI * 2;
         const dist = rand() * 20;
-        const rad = 2 + rand() * 3.5;
-        bg.circle(Math.cos(ang) * dist, Math.sin(ang) * dist, rad);
-        bg.stroke({ color: 0xbef264, width: 1.3, alpha: 0.85 * alphaBase });
+        drawOrganicBlob(
+          Math.cos(ang) * dist,
+          Math.sin(ang) * dist,
+          2 + rand() * 3.2,
+          1.8 + rand() * 2.8,
+          ang,
+          0x9bb556,
+          0.55 * alphaBase,
+          8,
+          0.22
+        );
       }
     } else if (preset === 'death_void_rift') {
-      // Grieta abisal oscura rodeada de aura violeta
-      bg.circle(0, 0, 27);
-      bg.fill({ color: 0x581c87, alpha: 0.32 * alphaBase });
-      bg.ellipse(0, 0, 17, 11);
-      bg.fill({ color: 0x05020d, alpha: 0.92 * alphaBase });
-      bg.ellipse(0, 0, 19, 13);
-      bg.stroke({ color: 0xa855f7, width: 2.2, alpha: 0.8 * alphaBase });
+      // Grieta abisal irregular oscura rodeada de penumbra violácea desaturada
+      drawOrganicBlob(0, 0, 27, 22, rand() * Math.PI, 0x3b2259, 0.34 * alphaBase, 14, 0.38);
+      drawOrganicBlob(0, 0, 17, 11, 0.2, 0x0a0612, 0.92 * alphaBase, 14, 0.34);
       for (let i = 0; i < 8; i++) {
         const ang = (i / 8) * Math.PI * 2 + rand() * 0.3;
         const len = 18 + rand() * 14;
-        bg.moveTo(Math.cos(ang) * 10, Math.sin(ang) * 7);
+        bg.moveTo(Math.cos(ang) * 9, Math.sin(ang) * 6);
+        bg.lineTo(Math.cos(ang + 0.12) * (len * 0.6), Math.sin(ang + 0.12) * (len * 0.5));
         bg.lineTo(Math.cos(ang) * len, Math.sin(ang) * len * 0.8);
-        bg.stroke({ color: 0xc084fc, width: 1.4, alpha: 0.65 * alphaBase });
+        bg.stroke({ color: 0x8661ab, width: 1.4, alpha: 0.6 * alphaBase });
       }
     }
   }

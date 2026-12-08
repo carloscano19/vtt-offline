@@ -42,6 +42,7 @@ const STATUS_ABBREVIATIONS: Record<string, string> = {
   Congelado: 'Cong',
   Quemado: 'Quem',
   Sangrando: 'Sangr',
+  Dormido: 'Dorm',
   Bendecido: 'Bend',
   Acelerado: 'Acel'
 };
@@ -65,6 +66,7 @@ export const STATUS_COLORS: Record<string, number> = {
   Agarrado: 0x9a3412,
   Agotamiento: 0x7f1d1d,
   Congelado: 0x0284c7,
+  Dormido: 0x6366f1,
   Hechizado: 0x7c3aed,
   Invisible: 0x4f46e5,
   Bendecido: 0xca8a04,
@@ -91,11 +93,15 @@ export class TokensLayer extends Container {
   private cameraZoom = 1.0;
   private playfieldLayer: Container | null = null;
   private highlightLayer: Container | null = null;
+  private statusPillsLayer: Container | null = null;
+  private statusOverlayMap = new Map<string, Container>();
   private showAnimCtrl = new ShowAnimationController();
   private prevVisibleMap = new Map<string, boolean>();
   private tokenNameVisibility: TokenNameVisibility = 'master_only';
   private tokenStatusPosition: TokenStatusPosition = 'center';
   private deathFadeMap = new Map<string, number>();
+  private statusTintMap = new Map<string, number>();
+  private attackRecoilMap = new Map<string, { x: number; y: number }>();
   private hoveredEntityId: string | null = null;
   private lastEntityMap = new Map<string, Entity>();
   private lastSelectedIdSet = new Set<string>();
@@ -130,6 +136,7 @@ export class TokensLayer extends Container {
     if (container && !container.destroyed) {
       const baseAlpha = (container as any)._baseAlpha ?? container.alpha;
       container.alpha = baseAlpha * clamped;
+      this.syncStatusOverlayTransform(entityId, container);
     }
   }
 
@@ -153,8 +160,9 @@ export class TokensLayer extends Container {
         container.scale.set(entity.scaleX, entity.scaleY);
       }
       if (sprite) {
-        sprite.tint = 0xffffff;
+        sprite.tint = this.statusTintMap.get(entityId) ?? 0xffffff;
       }
+      this.syncStatusOverlayTransform(entityId, container);
       return;
     }
 
@@ -169,6 +177,7 @@ export class TokensLayer extends Container {
     if (sprite && typeof opts.tintColor === 'number') {
       sprite.tint = opts.tintColor;
     }
+    this.syncStatusOverlayTransform(entityId, container);
   }
 
   public clearDeathFade(entityId: string) {
@@ -181,7 +190,71 @@ export class TokensLayer extends Container {
       if (typeof baseAlpha === 'number') {
         container.alpha = baseAlpha;
       }
+      this.syncStatusOverlayTransform(entityId, container);
     }
+  }
+
+  /**
+   * Aplica o limpia un pequeño desplazamiento de retroceso visual cuando un token recibe un ataque.
+   */
+  public applyAttackRecoil(entityId: string, offsetX: number, offsetY: number) {
+    const container = this.containerMap.get(entityId);
+    const entity = this.lastEntityMap.get(entityId);
+    if (Math.abs(offsetX) < 0.05 && Math.abs(offsetY) < 0.05) {
+      this.attackRecoilMap.delete(entityId);
+      if (container && !container.destroyed && entity) {
+        container.x = entity.x;
+        container.y = entity.y;
+        this.syncStatusOverlayTransform(entityId, container);
+      }
+      return;
+    }
+    this.attackRecoilMap.set(entityId, { x: offsetX, y: offsetY });
+    if (container && !container.destroyed) {
+      const baseX = entity ? entity.x : ((container as any)._baseX ?? container.x);
+      const baseY = entity ? entity.y : ((container as any)._baseY ?? container.y);
+      container.x = baseX + offsetX;
+      container.y = baseY + offsetY;
+      this.syncStatusOverlayTransform(entityId, container);
+    }
+  }
+
+  /**
+   * Aplica o retira un tinte de estado persistente sobre el sprite del token (p. ej. Congelado o Envenenado).
+   */
+  public applyStatusTint(entityId: string, tintColor: number | null) {
+    if (tintColor === null) {
+      this.statusTintMap.delete(entityId);
+    } else {
+      this.statusTintMap.set(entityId, tintColor);
+    }
+    const container = this.containerMap.get(entityId);
+    if (!container || container.destroyed) return;
+    const sprite = container.getChildByLabel('sprite') as Sprite | null;
+    if (sprite) {
+      sprite.tint = tintColor ?? 0xffffff;
+    }
+  }
+
+  /**
+   * Devuelve posición y radio en coordenadas del mundo del token actualmente renderizado
+   * para que StatusEffectsLayer lo siga suavemente al moverlo y escale con su tamaño.
+   */
+  public getTokenLiveBounds(entityId: string): { x: number; y: number; radius: number; visible: boolean } | null {
+    const container = this.containerMap.get(entityId);
+    if (!container || container.destroyed) return null;
+    const sprite = container.getChildByLabel('sprite') as Sprite | null;
+    const entity = this.lastEntityMap.get(entityId);
+    const sx = Math.max(0.001, Math.abs(container.scale?.x || entity?.scaleX || 1));
+    const sy = Math.max(0.001, Math.abs(container.scale?.y || entity?.scaleY || 1));
+    const avgScale = (sx + sy) * 0.5;
+    const baseRadius = sprite ? Math.max(25, (sprite.width || 50) / 2) : this.gridSize * 0.5;
+    return {
+      x: container.x,
+      y: container.y,
+      radius: Math.max(16, baseRadius * avgScale),
+      visible: container.visible !== false && container.alpha > 0.01
+    };
   }
 
   public setTokenNameVisibility(visibility: TokenNameVisibility) {
@@ -215,6 +288,65 @@ export class TokensLayer extends Container {
     this.highlightLayer = layer;
   }
 
+  /**
+   * Asigna una capa overlay dedicada para las píldoras de estado (por encima de StatusEffectsLayer)
+   * y reparenta cualquier contenedor de estados ya existente.
+   */
+  public setStatusPillsLayer(layer: Container | null) {
+    this.statusPillsLayer = layer;
+    for (const [id, statusCont] of this.statusOverlayMap.entries()) {
+      if (statusCont.destroyed) continue;
+      if (statusCont.parent) {
+        statusCont.parent.removeChild(statusCont);
+      }
+      const tokenContainer = this.containerMap.get(id);
+      if (layer) {
+        layer.addChild(statusCont);
+        if (tokenContainer && !tokenContainer.destroyed) {
+          this.syncStatusOverlayTransform(id, tokenContainer);
+        }
+      } else if (tokenContainer && !tokenContainer.destroyed) {
+        tokenContainer.addChild(statusCont);
+      }
+    }
+  }
+
+  public getStatusPillsContainer(entityId: string): Container | null {
+    const mapped = this.statusOverlayMap.get(entityId);
+    if (mapped && !mapped.destroyed) return mapped;
+    const tokenCont = this.containerMap.get(entityId);
+    if (!tokenCont || tokenCont.destroyed) return null;
+    return (tokenCont.getChildByLabel('statuses') as Container | null) ?? null;
+  }
+
+  private syncStatusOverlayTransform(entityId: string, tokenContainer: Container): void {
+    if (!this.statusPillsLayer) return;
+    const statusCont = this.statusOverlayMap.get(entityId);
+    if (!statusCont || statusCont.destroyed) return;
+
+    const hasStatuses = Boolean((statusCont as any)._hasVisibleStatuses);
+    const worldOffsetY = Number((statusCont as any)._worldOffsetY) || 0;
+    statusCont.x = tokenContainer.x;
+    statusCont.y = tokenContainer.y + worldOffsetY;
+    statusCont.rotation = 0;
+    statusCont.scale.set(1, 1);
+    statusCont.zIndex = tokenContainer.zIndex ?? 10;
+    statusCont.alpha = tokenContainer.alpha;
+    statusCont.visible = hasStatuses && tokenContainer.visible !== false;
+  }
+
+  private destroyStatusOverlay(entityId: string): void {
+    const statusCont = this.statusOverlayMap.get(entityId);
+    if (!statusCont) return;
+    this.statusOverlayMap.delete(entityId);
+    if (!statusCont.destroyed) {
+      if (statusCont.parent) {
+        statusCont.parent.removeChild(statusCont);
+      }
+      statusCont.destroy({ children: true });
+    }
+  }
+
 
   public tick(deltaSeconds: number) {
     if (this.isMaster) return;
@@ -228,6 +360,7 @@ export class TokensLayer extends Container {
           const entityOpacity = (container as any)._entityOpacity ?? 1.0;
           container.alpha = entityOpacity * fade.current;
           container.visible = fade.current > 0.001;
+          this.syncStatusOverlayTransform(id, container);
         }
       }
 
@@ -244,7 +377,9 @@ export class TokensLayer extends Container {
             }
             container.destroy({ children: true });
             this.containerMap.delete(id);
+            this.statusTintMap.delete(id);
           }
+          this.destroyStatusOverlay(id);
           this.fadeMap.delete(id);
         }
       }
@@ -300,6 +435,9 @@ export class TokensLayer extends Container {
         this.fadeMap.set(entity.id, fade);
       } else {
         fade.target = targetVisibility;
+        if (this.isMaster) {
+          fade.current = targetVisibility;
+        }
       }
 
       if (evaluatePlayerVisibility && fade.current <= 0.001 && targetVisibility === 0.0) {
@@ -498,6 +636,9 @@ export class TokensLayer extends Container {
         }
         container.destroy({ children: true });
         this.containerMap.delete(id);
+        this.statusTintMap.delete(id);
+        this.attackRecoilMap.delete(id);
+        this.destroyStatusOverlay(id);
         this.fadeMap.delete(id);
         this.showAnimCtrl.stop(id);
       }
@@ -525,6 +666,13 @@ export class TokensLayer extends Container {
     ring.clear();
     const radius = Math.max(25, (sprite.width || 50) / 2);
     const worldRadius = radius * sx;
+
+    if (sprite) {
+      const activeStatusTint = this.statusTintMap.get(entity.id);
+      if (activeStatusTint !== undefined) {
+        sprite.tint = activeStatusTint;
+      }
+    }
 
     // 1. Filtros visuales (Tono, saturación y brillo)
     if (entity.filters) {
@@ -573,12 +721,27 @@ export class TokensLayer extends Container {
       ring.stroke({ width: innerStroke, color: 0xfef08a, alpha: 1.0 });
     }
 
-    // 3. Gestión de estados para tokens (borde rojo sutil y badges apilados)
-    let statusesContainer = container.getChildByLabel('statuses') as Container;
-    if (!statusesContainer) {
+    // 3. Gestión de estados para tokens (borde rojo sutil y píldoras en capa dedicada por encima de efectos)
+    let statusesContainer = this.statusOverlayMap.get(entity.id)
+      ?? (container.getChildByLabel('statuses') as Container | null);
+    if (!statusesContainer || statusesContainer.destroyed) {
       statusesContainer = new Container();
-      statusesContainer.label = 'statuses';
-      container.addChild(statusesContainer);
+      statusesContainer.label = this.statusPillsLayer ? `statuses_${entity.id}` : 'statuses';
+      this.statusOverlayMap.set(entity.id, statusesContainer);
+      if (this.statusPillsLayer) {
+        this.statusPillsLayer.addChild(statusesContainer);
+      } else {
+        container.addChild(statusesContainer);
+      }
+    } else {
+      this.statusOverlayMap.set(entity.id, statusesContainer);
+      const expectedParent = this.statusPillsLayer || container;
+      if (statusesContainer.parent !== expectedParent) {
+        if (statusesContainer.parent) {
+          statusesContainer.parent.removeChild(statusesContainer);
+        }
+        expectedParent.addChild(statusesContainer);
+      }
     }
 
     if (entity.type === 'token') {
@@ -595,37 +758,44 @@ export class TokensLayer extends Container {
       }
 
       if (visibleStatuses.length > 0) {
-        statusesContainer.visible = true;
-        statusesContainer.rotation = -entity.rotation;
-        statusesContainer.scale.x = (entity.scaleX < 0 ? -1 : 1) * invSx;
-        statusesContainer.scale.y = (entity.scaleY < 0 ? -1 : 1) * invSy;
-
         const isCentered = this.tokenStatusPosition !== 'above';
-        if (isCentered) {
-          // Centrado directamente sobre el token para máxima legibilidad en máster y TV
-          statusesContainer.x = 0;
-          statusesContainer.y = 0;
-        } else {
-          // Modo "Arriba del token": sobre el borde superior en el espacio del mundo
+        (statusesContainer as any)._hasVisibleStatuses = true;
+
+        if (this.statusPillsLayer) {
           const gap = Math.max(6, 8 / cameraZoom);
           const worldDy = worldRadius + gap;
-          const rot = entity.rotation;
-          const cosR = Math.cos(rot);
-          const sinR = Math.sin(rot);
-          statusesContainer.x = (-worldDy * sinR) / entity.scaleX;
-          statusesContainer.y = (-worldDy * cosR) / entity.scaleY;
+          (statusesContainer as any)._worldOffsetY = isCentered ? 0 : -worldDy;
+          this.syncStatusOverlayTransform(entity.id, container);
+        } else {
+          statusesContainer.visible = true;
+          statusesContainer.rotation = -entity.rotation;
+          statusesContainer.scale.x = (entity.scaleX < 0 ? -1 : 1) * invSx;
+          statusesContainer.scale.y = (entity.scaleY < 0 ? -1 : 1) * invSy;
+
+          if (isCentered) {
+            statusesContainer.x = 0;
+            statusesContainer.y = 0;
+          } else {
+            // Modo "Arriba del token": sobre el borde superior en el espacio del mundo
+            const gap = Math.max(6, 8 / cameraZoom);
+            const worldDy = worldRadius + gap;
+            const rot = entity.rotation;
+            const cosR = Math.cos(rot);
+            const sinR = Math.sin(rot);
+            statusesContainer.x = (-worldDy * sinR) / entity.scaleX;
+            statusesContainer.y = (-worldDy * cosR) / entity.scaleY;
+          }
         }
 
-        // Tamaño grande en el centro del token (~0.24 * gridSize, mín. 13 px en pantalla)
-        // o compacto pero legible arriba del token (~0.16 * gridSize, mín. 10 px)
+        // Píldoras ~20 % más compactas para no tapar el token ni la animación, manteniendo legibilidad a 100 % y TV
         const targetTextHeight = isCentered
-          ? Math.max(13 / cameraZoom, 0.24 * gridSize)
-          : Math.max(10 / cameraZoom, 0.16 * gridSize);
+          ? Math.max(10.5 / cameraZoom, 0.19 * gridSize)
+          : Math.max(8.5 / cameraZoom, 0.13 * gridSize);
         const fontSize = Math.round(targetTextHeight);
-        const pillPadX = Math.round(fontSize * (isCentered ? 0.45 : 0.4));
-        const pillPadY = Math.round(fontSize * (isCentered ? 0.26 : 0.2));
-        const strokeW = Math.max(isCentered ? 1.5 : 1, Math.round(((isCentered ? 2 : 1.2) / cameraZoom) * 10) / 10);
-        const cornerRadius = Math.max(4, Math.round(fontSize * 0.35));
+        const pillPadX = Math.max(3, Math.round(fontSize * (isCentered ? 0.36 : 0.34)));
+        const pillPadY = Math.max(2, Math.round(fontSize * (isCentered ? 0.19 : 0.16)));
+        const strokeW = Math.max(isCentered ? 1.2 : 0.9, Math.round(((isCentered ? 1.6 : 1.0) / cameraZoom) * 10) / 10);
+        const cornerRadius = Math.max(3, Math.round(fontSize * 0.34));
 
         type CachedStatusPill = {
           badgeItem: Container;
@@ -642,12 +812,24 @@ export class TokensLayer extends Container {
           (statusesContainer as any)._pillPool = pillPool;
         }
 
+        // En modo centrado sobre el token: máximo 3 niveles (el 3.º agrega "+N" si hay 4 o más estados)
+        const MAX_CENTER_PILLS = 3;
+        const displayedStatuses =
+          isCentered && visibleStatuses.length > MAX_CENTER_PILLS
+            ? visibleStatuses.slice(0, MAX_CENTER_PILLS)
+            : visibleStatuses;
+        const extraStatusesCount =
+          isCentered && visibleStatuses.length > MAX_CENTER_PILLS
+            ? visibleStatuses.length - MAX_CENTER_PILLS
+            : 0;
+
         const activePills: CachedStatusPill[] = [];
-        for (let i = 0; i < visibleStatuses.length; i++) {
-          const s = visibleStatuses[i];
+        for (let i = 0; i < displayedStatuses.length; i++) {
+          const s = displayedStatuses[i];
           const abbrev = STATUS_ABBREVIATIONS[s.type] || (s.type.length > 4 ? s.type.slice(0, 4) : s.type);
           const turnsText = s.turnsRemaining !== null ? s.turnsRemaining : '∞';
-          const label = `${abbrev} ${turnsText}`;
+          const isOverflowSlot = isCentered && i === MAX_CENTER_PILLS - 1 && extraStatusesCount > 0;
+          const label = isOverflowSlot ? `${abbrev} +${extraStatusesCount}` : `${abbrev} ${turnsText}`;
           const fillColor = getStatusFillColor(s.type);
           const textColor = getStatusTextColor(s.type);
           const pillAlpha =
@@ -714,42 +896,81 @@ export class TokensLayer extends Container {
         }
 
         // Ocultar píldoras sobrantes del pool sin destruir ni filtrar texturas GPU
-        for (let i = visibleStatuses.length; i < pillPool.length; i++) {
+        for (let i = displayedStatuses.length; i < pillPool.length; i++) {
           pillPool[i].badgeItem.visible = false;
         }
 
-        // Distribuir en 1 fila (1-2 estados) o en 2 filas (3 o más estados)
-        const rows: CachedStatusPill[][] =
-          activePills.length >= 3
-            ? [
-                activePills.slice(0, Math.ceil(activePills.length / 2)),
-                activePills.slice(Math.ceil(activePills.length / 2))
-              ]
-            : [activePills];
+        if (isCentered) {
+          // 3 niveles dentro del cuadrado del token de ARRIBA ABAJO (orden de llegada):
+          // Nivel 1 (index 0): tercio superior, pegado al borde superior
+          // Nivel 2 (index 1): tercio del medio (centrado)
+          // Nivel 3 (index 2, o "+N" desde el 4.º): tercio inferior, pegado al borde inferior
+          const halfBox = Math.max(worldRadius, gridSize * 0.5 * sy);
+          const edgeInset = 1;
+          const minGap = 2;
 
-        const gapX = Math.max(3, Math.round(fontSize * 0.25));
-        const gapY = Math.max(3, Math.round(fontSize * 0.22));
-        const rowHeights = rows.map((r) => Math.max(...r.map((p) => p.height)));
-        const totalHeight = rowHeights.reduce((a, b) => a + b, 0) + gapY * (rows.length - 1);
+          const p0 = activePills[0];
+          const p1 = activePills[1];
+          const p2 = activePills[2];
 
-        let curY = isCentered ? -Math.round(totalHeight / 2) : -totalHeight;
-        for (let rIdx = 0; rIdx < rows.length; rIdx++) {
-          const row = rows[rIdx];
-          const rowW = row.reduce((acc, p) => acc + p.width, 0) + gapX * (row.length - 1);
-          let curX = -Math.round(rowW / 2);
-          const rowH = rowHeights[rIdx];
-
-          for (const pill of row) {
-            pill.badgeItem.x = curX;
-            pill.badgeItem.y = curY + Math.round((rowH - pill.height) / 2);
-            curX += pill.width + gapX;
+          const yMid = p1 ? -Math.round(p1.height / 2) : 0;
+          let yTop = Math.round(-halfBox + edgeInset);
+          if (p1 && yTop + p0.height + minGap > yMid) {
+            yTop = yMid - p0.height - minGap;
           }
-          curY += rowH + gapY;
+
+          p0.badgeItem.x = -Math.round(p0.width / 2);
+          p0.badgeItem.y = yTop;
+
+          if (p1) {
+            p1.badgeItem.x = -Math.round(p1.width / 2);
+            p1.badgeItem.y = yMid;
+          }
+
+          if (p2) {
+            let yBot = Math.round(halfBox - p2.height - edgeInset);
+            if (p1 && yBot < yMid + p1.height + minGap) {
+              yBot = yMid + p1.height + minGap;
+            }
+            p2.badgeItem.x = -Math.round(p2.width / 2);
+            p2.badgeItem.y = yBot;
+          }
+        } else {
+          // Modo "Arriba del token": respeta el apilado encima del borde superior
+          const rows: CachedStatusPill[][] =
+            activePills.length >= 3
+              ? [
+                  activePills.slice(0, Math.ceil(activePills.length / 2)),
+                  activePills.slice(Math.ceil(activePills.length / 2))
+                ]
+              : [activePills];
+
+          const gapX = Math.max(3, Math.round(fontSize * 0.25));
+          const gapY = Math.max(3, Math.round(fontSize * 0.22));
+          const rowHeights = rows.map((r) => Math.max(...r.map((p) => p.height)));
+          const totalHeight = rowHeights.reduce((a, b) => a + b, 0) + gapY * (rows.length - 1);
+
+          let curY = -totalHeight;
+          for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+            const row = rows[rIdx];
+            const rowW = row.reduce((acc, p) => acc + p.width, 0) + gapX * (row.length - 1);
+            let curX = -Math.round(rowW / 2);
+            const rowH = rowHeights[rIdx];
+
+            for (const pill of row) {
+              pill.badgeItem.x = curX;
+              pill.badgeItem.y = curY + Math.round((rowH - pill.height) / 2);
+              curX += pill.width + gapX;
+            }
+            curY += rowH + gapY;
+          }
         }
       } else {
+        (statusesContainer as any)._hasVisibleStatuses = false;
         statusesContainer.visible = false;
       }
     } else {
+      (statusesContainer as any)._hasVisibleStatuses = false;
       statusesContainer.visible = false;
     }
 
@@ -928,8 +1149,9 @@ export class TokensLayer extends Container {
         pivot
       );
 
-      container.x = transformed.x + offsetX;
-      container.y = transformed.y + offsetY;
+      const recoil = this.attackRecoilMap.get(id);
+      container.x = transformed.x + offsetX + (recoil?.x ?? 0);
+      container.y = transformed.y + offsetY + (recoil?.y ?? 0);
       container.rotation = transformed.rotation;
 
       const showT = this.showAnimCtrl.getTransform(container.label);
@@ -944,6 +1166,9 @@ export class TokensLayer extends Container {
       } else if (baseScaleX !== undefined && baseScaleY !== undefined) {
         container.scale.set(baseScaleX, baseScaleY);
       }
+
+      // Mantener sincronizada la capa de píldoras por encima de StatusEffectsLayer
+      this.syncStatusOverlayTransform(id, container);
     }
   }
 

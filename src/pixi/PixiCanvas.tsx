@@ -25,7 +25,16 @@ import {
   computeGroupArrowStep,
   GroupEntityInitial
 } from '../modules/selection/groupSelection';
-import { Eye, EyeOff, Lock, Unlock, Trash2, X, Swords } from 'lucide-react';
+import { Eye, EyeOff, Lock, Unlock, Trash2, X, Swords, Sparkles } from 'lucide-react';
+import {
+  ATTACK_ANIMATION_TYPES,
+  ATTACK_SPELL_VARIANTS,
+  AttackAnimationOutcome,
+  AttackAnimationType,
+  AttackSpellVariant,
+  inferAttackAnimationFromTable
+} from '../modules/combat/attackAnimations';
+import { triggerAttackAnimation } from '../modules/combat/attackAnimationDispatcher';
 
 const ROTATE_CURSOR = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8' fill='none' stroke='%23000' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpolyline points='21 3 21 8 16 8' fill='none' stroke='%23000' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpolyline points='21 3 21 8 16 8' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") 12 12, crosshair`;
 
@@ -86,9 +95,20 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
   const dtpTargetingAttackerId = useUIStore((s) => s.dtpTargetingAttackerId);
   const selectDtpCombatPair = useUIStore((s) => s.selectDtpCombatPair);
   const cancelDtpAttackTargeting = useUIStore((s) => s.cancelDtpAttackTargeting);
+  const startDtpAttackTargeting = useUIStore((s) => s.startDtpAttackTargeting);
+  const setEditingTokenStatusesId = useUIStore((s) => s.setEditingTokenStatusesId);
+  const attackAnimTargeting = useUIStore((s) => s.attackAnimTargeting);
+  const startAttackAnimTargeting = useUIStore((s) => s.startAttackAnimTargeting);
+  const updateAttackAnimTargeting = useUIStore((s) => s.updateAttackAnimTargeting);
+  const cancelAttackAnimTargeting = useUIStore((s) => s.cancelAttackAnimTargeting);
   const hoveredDtpEntityId = useUIStore((s) => s.hoveredDtpEntityId);
 
-  // Estado para la herramienta de Paredes invisibles, Niebla y Selección por caja
+  // Estado para la herramienta de Paredes invisibles, Niebla, Selección por caja y Menú contextual de token
+  const [tokenContextMenu, setTokenContextMenu] = useState<{
+    tokenId: string;
+    screenX: number;
+    screenY: number;
+  } | null>(null);
   const [draftWallPoints, setDraftWallPoints] = useState<Point2D[]>([]);
   const [fogDragRect, setFogDragRect] = useState<{ start: Point2D; current: Point2D } | null>(null);
   const [marqueeRect, setMarqueeRect] = useState<{ start: Point2D; current: Point2D } | null>(null);
@@ -1022,6 +1042,27 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
         }
       );
 
+      if (tokenContextMenu) {
+        setTokenContextMenu(null);
+      }
+
+      // 5a. Modo "Atacar a…" desde el menú contextual de un token (clic en objetivo lanza animación con sonido)
+      if (attackAnimTargeting && !isPlayerPreviewMode) {
+        if (hitEntity && hitEntity.type === 'token' && hitEntity.id !== attackAnimTargeting.attackerId) {
+          triggerAttackAnimation({
+            attackerId: attackAnimTargeting.attackerId,
+            targetId: hitEntity.id,
+            type: attackAnimTargeting.type,
+            outcome: attackAnimTargeting.outcome,
+            spellVariant: attackAnimTargeting.type === 'spell' ? attackAnimTargeting.spellVariant : undefined
+          });
+          cancelAttackAnimTargeting();
+        } else {
+          cancelAttackAnimTargeting();
+        }
+        return;
+      }
+
       // 5b. Modo selección de objetivo para ataque DTP (clic en atacante -> ⚔️ Atacar -> clic en objetivo)
       if (dtpTargetingAttackerId && !isPlayerPreviewMode) {
         if (hitEntity && hitEntity.type === 'token') {
@@ -1563,11 +1604,17 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
       setHoverCursor(newCursor);
     }
 
-    // Detección de token con estados bajo el cursor para la tarjeta flotante del máster
-    if (isMaster && !isDragging && e.buttons === 0) {
+    // Detección de token con estados bajo el cursor para la tarjeta flotante (máster y jugadores)
+    if (!isDragging && e.buttons === 0) {
+      const isPlayerView = !isMaster || isPlayerPreviewMode;
       const hovered = game.entities.find((ent) => {
         if (ent.type !== 'token') return false;
-        const statuses = Array.isArray(ent.statuses) ? ent.statuses : [];
+        if (isPlayerView && ent.visibleToPlayers === false) return false;
+        const liveBounds = rendererRef.current?.tokensLayer?.getTokenLiveBounds(ent.id);
+        if (isPlayerView && liveBounds && !liveBounds.visible) return false;
+        const statuses = (Array.isArray(ent.statuses) ? ent.statuses : []).filter(
+          (st) => !isPlayerView || st.visibleToPlayers !== false
+        );
         if (statuses.length === 0) return false;
 
         let baseRadius = 35;
@@ -2200,7 +2247,7 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
     activeCursor = '';
     cursorStyle = { cursor: ROTATE_CURSOR };
   } else if (
-    (isMaster && !isPlayerPreviewMode && dtpTargetingAttackerId) ||
+    (isMaster && !isPlayerPreviewMode && (dtpTargetingAttackerId || attackAnimTargeting)) ||
     activeTool === 'wall' ||
     activeTool === 'door' ||
     activeTool === 'light' ||
@@ -2212,6 +2259,44 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
   } else if (hoverCursor !== 'default') {
     activeCursor = `cursor-${hoverCursor}`;
   }
+
+  const handleContextMenu = (e: React.MouseEvent) => {
+    if (!isMaster || isPlayerPreviewMode) return;
+    const container = containerRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    const localMouse = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    const camera = getCamera();
+    const worldPos = screenToWorld(localMouse, camera, canvasDimensions.width, canvasDimensions.height);
+
+    const hitEntity = findEntityAtPosition(
+      game.entities,
+      worldPos,
+      camera.zoom,
+      (ent) => {
+        if (rendererRef.current?.gizmoLayer) {
+          return rendererRef.current.gizmoLayer.getEntityLocalBounds(ent);
+        }
+        if (rendererRef.current?.tokensLayer) {
+          const tb = rendererRef.current.tokensLayer.getEntityBounds(ent.id);
+          if (tb) return { width: tb.radius * 2, height: tb.radius * 2 };
+        }
+        return null;
+      }
+    );
+
+    if (hitEntity && hitEntity.type === 'token') {
+      e.preventDefault();
+      selectEntity(hitEntity.id, false);
+      setTokenContextMenu({
+        tokenId: hitEntity.id,
+        screenX: localMouse.x,
+        screenY: localMouse.y
+      });
+    } else if (tokenContextMenu) {
+      setTokenContextMenu(null);
+    }
+  };
 
   const handlePointerLeave = (e: React.PointerEvent) => {
     setHoveredStatusToken(null);
@@ -2232,6 +2317,7 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
         onPointerCancel={handlePointerUp}
         onPointerLeave={handlePointerLeave}
         onDoubleClick={handleDoubleClick}
+        onContextMenu={handleContextMenu}
         onDragOver={handleDragOver}
         onDrop={handleDrop}
       />
@@ -2248,6 +2334,118 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
             className="pointer-events-none absolute z-30 border-2 border-sky-400 bg-sky-500/20 rounded-xs"
             style={{ left, top, width: w, height: h }}
           />
+        );
+      })()}
+      {isMaster && !isPlayerPreviewMode && attackAnimTargeting && (() => {
+        const attackerEnt = game.entities.find((ent) => ent.id === attackAnimTargeting.attackerId);
+        return (
+          <div
+            className="absolute top-3 left-1/2 -translate-x-1/2 z-40 bg-amber-950/95 border border-amber-400/75 text-amber-100 px-3.5 py-2 rounded-xl shadow-2xl backdrop-blur-md flex flex-wrap items-center gap-2 text-xs select-none"
+            onPointerDown={(e) => e.stopPropagation()}
+            data-testid="attack-anim-targeting-banner"
+          >
+            <Swords className="w-4 h-4 text-amber-400 animate-pulse shrink-0" />
+            <span>
+              Atacar con <strong className="text-white">{attackerEnt?.name || 'Token'}</strong>: haz clic en el objetivo
+            </span>
+            <select
+              aria-label="Tipo de ataque rápido"
+              value={attackAnimTargeting.type}
+              onChange={(e) => updateAttackAnimTargeting({ type: e.target.value as AttackAnimationType })}
+              className="bg-slate-900 border border-amber-500/50 rounded px-1.5 py-0.5 text-[11px] text-white cursor-pointer"
+            >
+              {ATTACK_ANIMATION_TYPES.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.emoji} {t.label}
+                </option>
+              ))}
+            </select>
+            {attackAnimTargeting.type === 'spell' && (
+              <select
+                aria-label="Color de hechizo rápido"
+                value={attackAnimTargeting.spellVariant}
+                onChange={(e) => updateAttackAnimTargeting({ spellVariant: e.target.value as AttackSpellVariant })}
+                className="bg-slate-900 border border-purple-500/60 rounded px-1.5 py-0.5 text-[11px] text-purple-100 cursor-pointer"
+              >
+                {ATTACK_SPELL_VARIANTS.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.emoji} {v.label}
+                  </option>
+                ))}
+              </select>
+            )}
+            <select
+              aria-label="Resultado del ataque rápido"
+              value={attackAnimTargeting.outcome}
+              onChange={(e) => updateAttackAnimTargeting({ outcome: e.target.value as AttackAnimationOutcome })}
+              className="bg-slate-900 border border-amber-500/50 rounded px-1.5 py-0.5 text-[11px] text-white cursor-pointer"
+            >
+              <option value="hit">Impacto</option>
+              <option value="crit">Crítico</option>
+              <option value="miss">Fallo</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => cancelAttackAnimTargeting()}
+              className="px-2 py-0.5 rounded-full bg-slate-900/80 hover:bg-slate-800 text-slate-300 hover:text-white text-[11px] font-semibold cursor-pointer"
+            >
+              Cancelar (Esc)
+            </button>
+          </div>
+        );
+      })()}
+      {isMaster && !isPlayerPreviewMode && tokenContextMenu && (() => {
+        const ctxToken = game.entities.find((ent) => ent.id === tokenContextMenu.tokenId && ent.type === 'token');
+        if (!ctxToken) return null;
+        const defaultType = inferAttackAnimationFromTable(ctxToken.dtp?.defaultAttackType);
+        return (
+          <div
+            className="absolute z-50 bg-slate-900/95 border border-slate-700 rounded-xl shadow-2xl p-1.5 w-48 text-xs text-slate-100 backdrop-blur-md space-y-0.5"
+            style={{
+              left: Math.min(tokenContextMenu.screenX, Math.max(8, canvasDimensions.width - 204)),
+              top: Math.min(tokenContextMenu.screenY, Math.max(8, canvasDimensions.height - 150))
+            }}
+            onPointerDown={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+            data-testid="token-context-menu"
+          >
+            <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-800 truncate">
+              {ctxToken.name}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setTokenContextMenu(null);
+                startAttackAnimTargeting(ctxToken.id, defaultType, 'hit', 'arcane');
+              }}
+              className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-amber-500/20 text-amber-200 hover:text-amber-100 font-semibold flex items-center gap-2 cursor-pointer"
+            >
+              <Swords className="w-3.5 h-3.5 text-amber-400" />
+              <span>Atacar a…</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTokenContextMenu(null);
+                startDtpAttackTargeting(ctxToken.id);
+              }}
+              className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-800 text-slate-200 flex items-center gap-2 cursor-pointer"
+            >
+              <Swords className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Atacar en calculadora…</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTokenContextMenu(null);
+                setEditingTokenStatusesId(ctxToken.id);
+              }}
+              className="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-800 text-slate-200 flex items-center gap-2 cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+              <span>Estados…</span>
+            </button>
+          </div>
         );
       })()}
       {isMaster && !isPlayerPreviewMode && dtpTargetingAttackerId && (() => {
@@ -2346,43 +2544,50 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
           isDragging={isDragging}
         />
       )}
-      {isMaster && !isPlayerPreviewMode && hoveredStatusToken && (
-        <div
-          className="pointer-events-none absolute z-40 bg-slate-900/95 border border-red-500/40 rounded-lg p-3 shadow-2xl text-xs max-w-xs backdrop-blur-md animate-in fade-in zoom-in-95 duration-150 text-slate-200"
-          style={{
-            left: Math.min(hoveredStatusToken.screenX + 16, Math.max(10, canvasDimensions.width - 290)),
-            top: Math.max(10, Math.min(hoveredStatusToken.screenY - 10, Math.max(10, canvasDimensions.height - 240)))
-          }}
-        >
-          <div className="font-bold text-white text-sm mb-1.5 flex items-center justify-between border-b border-slate-700/60 pb-1">
-            <span>{hoveredStatusToken.entity.name}</span>
-            <span className="text-[10px] uppercase font-semibold px-1.5 py-0.5 rounded bg-red-950/80 text-red-300 border border-red-800/40">
-              {(hoveredStatusToken.entity.statuses || []).length}{' '}
-              {(hoveredStatusToken.entity.statuses || []).length === 1 ? 'estado' : 'estados'}
-            </span>
-          </div>
-          <div className="space-y-2 max-h-60 overflow-y-auto">
-            {(hoveredStatusToken.entity.statuses || []).map((st) => {
-              const desc = DEFAULT_STATUS_DESCRIPTIONS[st.type] || 'Condición activa en la criatura.';
-              const turnsText =
-                st.turnsRemaining !== null ? `${st.turnsRemaining} turnos` : 'Permanente / Indefinido (∞)';
-              return (
-                <div key={st.id} className="bg-slate-800/70 rounded p-1.5 border border-slate-700/50">
-                  <div className="flex items-center justify-between font-semibold text-red-300 text-xs">
-                    <span>{st.type}</span>
-                    <span className="text-[10px] text-amber-300/90 font-normal">
-                      {turnsText}
-                    </span>
+      {hoveredStatusToken && (() => {
+        const isPlayerView = !isMaster || isPlayerPreviewMode;
+        const visibleHoveredStatuses = (hoveredStatusToken.entity.statuses || []).filter(
+          (st) => !isPlayerView || st.visibleToPlayers !== false
+        );
+        if (visibleHoveredStatuses.length === 0) return null;
+        return (
+          <div
+            className="pointer-events-none absolute z-40 bg-slate-900/95 border border-red-500/40 rounded-lg p-3 shadow-2xl text-xs max-w-xs backdrop-blur-md animate-in fade-in zoom-in-95 duration-150 text-slate-200"
+            style={{
+              left: Math.min(hoveredStatusToken.screenX + 16, Math.max(10, canvasDimensions.width - 290)),
+              top: Math.max(10, Math.min(hoveredStatusToken.screenY - 10, Math.max(10, canvasDimensions.height - 240)))
+            }}
+          >
+            <div className="font-bold text-white text-sm mb-1.5 flex items-center justify-between border-b border-slate-700/60 pb-1">
+              <span>{hoveredStatusToken.entity.name}</span>
+              <span className="text-[10px] uppercase font-semibold px-1.5 py-0.5 rounded bg-red-950/80 text-red-300 border border-red-800/40">
+                {visibleHoveredStatuses.length}{' '}
+                {visibleHoveredStatuses.length === 1 ? 'estado' : 'estados'}
+              </span>
+            </div>
+            <div className="space-y-2 max-h-60 overflow-y-auto">
+              {visibleHoveredStatuses.map((st) => {
+                const desc = DEFAULT_STATUS_DESCRIPTIONS[st.type] || 'Condición activa en la criatura.';
+                const turnsText =
+                  st.turnsRemaining !== null ? `${st.turnsRemaining} turnos` : 'Permanente / Indefinido (∞)';
+                return (
+                  <div key={st.id} className="bg-slate-800/70 rounded p-1.5 border border-slate-700/50">
+                    <div className="flex items-center justify-between font-semibold text-red-300 text-xs">
+                      <span>{st.type}</span>
+                      <span className="text-[10px] text-amber-300/90 font-normal">
+                        {turnsText}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-300 mt-0.5 leading-snug">
+                      {desc}
+                    </div>
                   </div>
-                  <div className="text-[11px] text-slate-300 mt-0.5 leading-snug">
-                    {desc}
-                  </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
       {isMaster && !isPlayerPreviewMode && activeTool === 'wall' && (
         <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 z-30 bg-slate-900/90 border border-slate-700/80 text-slate-300 text-xs px-3.5 py-1.5 rounded-full shadow-lg backdrop-blur-xs flex items-center gap-2 select-none animate-in fade-in duration-150">
           <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />

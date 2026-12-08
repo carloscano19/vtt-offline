@@ -80,6 +80,7 @@ export interface PlayerViewport {
 
 export type TokenNameVisibility = 'all' | 'master_only' | 'none';
 export type TokenStatusPosition = 'center' | 'above';
+export type StatusAnimationIntensity = 'low' | 'medium' | 'high';
 
 export interface TokenSpotlightState {
   entityId: string;
@@ -88,6 +89,25 @@ export interface TokenSpotlightState {
   showOnPlayers: boolean;
   chromaKey?: EntityChromaKey;
   openedAt: number;
+  /** Zoom sincronizado (1 = 100 %, hasta 4 = 400 %). */
+  zoom?: number;
+  /** Desplazamiento horizontal relativo al ancho de la imagen (fracción, p. ej. 0.25 = 25 %). */
+  panX?: number;
+  /** Desplazamiento vertical relativo al alto de la imagen (fracción, p. ej. -0.15 = -15 %). */
+  panY?: number;
+  /** Giro relativo respecto a la orientación por defecto del máster (0, 90, 180, 270). */
+  relativeRotation?: 0 | 90 | 180 | 270;
+}
+
+/** Resumen estrictamente filtrado para mostrar PV/PP de los PJ visibles a TV y jugadores remotos. */
+export interface PartyMemberStatus {
+  id: string;
+  name: string;
+  assetId?: string;
+  pvCurrent: number;
+  pvMax: number;
+  ppCurrent?: number;
+  ppMax?: number;
 }
 
 export type DeathCinematicType =
@@ -134,6 +154,16 @@ export interface GameState {
   music: MusicState;
   tokenNameVisibility?: TokenNameVisibility;
   tokenStatusPosition?: TokenStatusPosition;
+  /** Mostrar el panel compacto de estado del grupo (PV/PP de PJs visibles) en TV y jugadores remotos (default true). */
+  showPartyStatusToPlayers?: boolean;
+  /** Activar animaciones visuales en bucle sobre tokens con estados (default true). */
+  statusAnimationsEnabled?: boolean;
+  /** Intensidad de partículas de las animaciones de estado (default 'medium'). */
+  statusAnimationsIntensity?: StatusAnimationIntensity;
+  /** Activar animaciones de ataque con sonido (default true). */
+  attackAnimationsEnabled?: boolean;
+  /** Contador de frecuencia de uso por nombre de estado en esta partida (para fila de frecuentes). */
+  statusUsageCounts?: Record<string, number>;
   createdAt: number;
   updatedAt: number;
   appVersion?: string;
@@ -147,6 +177,8 @@ export interface GameState {
   spotlight?: TokenSpotlightState | null;
   /** Eventos temporales de cinemáticas de muerte (no se persisten en Dexie, saved_games ni .vttsave). */
   deathAnimations?: DeathAnimationEvent[];
+  /** Resumen derivado temporal de PV/PP solo para PJ visibles enviado a TV y jugadores (no se persiste). */
+  partyStatus?: PartyMemberStatus[];
 }
 
 export type AssetType = 'image' | 'gif' | 'video' | 'map' | 'audio';

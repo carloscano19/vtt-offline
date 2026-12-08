@@ -1,6 +1,21 @@
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
+vi.mock('zustand', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('zustand')>();
+  const { createStore } = await import('zustand/vanilla');
+  const createImpl = (createState: any) => {
+    const api = createStore(createState);
+    const useBoundStore: any = (selector?: any) => (selector ? selector(api.getState()) : api.getState());
+    Object.assign(useBoundStore, api);
+    return useBoundStore;
+  };
+  return {
+    ...actual,
+    create: (createState?: any) => (createState ? createImpl(createState) : createImpl)
+  };
+});
+
 const savedGamesTable = new Map<string, any>();
 const gamesTable = new Map<string, any>();
 const queriedLibraryAssetIds: string[][] = [];
@@ -91,6 +106,10 @@ vi.mock('../src/modules/supabase/supabaseClient', () => {
 });
 
 import JSZip from 'jszip';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import fs from 'node:fs';
+import path from 'node:path';
 import { db } from '../src/db/dexie';
 import { useGameStore } from '../src/stores/useGameStore';
 import { Entity } from '../src/types/entity';
@@ -101,6 +120,25 @@ import { saveGameToCloudSaved } from '../src/modules/persistence/cloudSavedGames
 import { cloudGameSync } from '../src/modules/persistence/cloudGameSync';
 import { exportVttSave, importVttSave } from '../src/modules/persistence/exporter';
 import { authManager } from '../src/modules/auth/authManager';
+import {
+  clampSpotlightPan,
+  clampSpotlightZoom,
+  DEFAULT_MASTER_SPOTLIGHT_ROTATION,
+  getEffectiveSpotlightRotation,
+  getEffectiveSpotlightZoom,
+  getMasterSpotlightDefaultRotation,
+  getNextSpotlightRotation,
+  getRelativeSpotlightRotation,
+  screenDragToSpotlightPanDelta,
+  setMasterSpotlightDefaultRotation,
+  SPOTLIGHT_ORIENTATION_STORAGE_KEY,
+  SPOTLIGHT_SYNC_THROTTLE_MS,
+  SPOTLIGHT_ZOOM_MAX,
+  SPOTLIGHT_ZOOM_MIN
+} from '../src/modules/settings/spotlightOrientation';
+import { normalizeGameState } from '../src/modules/persistence/normalizer';
+import { TokenSpotlightModal } from '../src/ui/common/TokenSpotlightModal';
+import { GridModal } from '../src/ui/master/components/GridModal';
 
 function makeToken(overrides: Partial<Entity> = {}): Entity {
   return {
@@ -235,7 +273,12 @@ describe('Bloque 6 — Vista ampliada de tokens (Spotlight)', () => {
   it('4. spotlight es temporal: NO se guarda en Dexie, ni en saved_games, ni en games, ni en archivos .vttsave / .vtt, y se limpia en closeBoard', async () => {
     useGameStore.getState().addEntity(makeToken());
     useGameStore.getState().openTokenSpotlight('tok_dragon');
-    useGameStore.getState().setSpotlightShowOnPlayers(true);
+    useGameStore.getState().setSpotlightShowOnPlayers(true, {
+      zoom: 2.5,
+      panX: 0.2,
+      panY: -0.15,
+      relativeRotation: 90
+    });
 
     const gameWithSpotlight = {
       ...useGameStore.getState().game,
@@ -244,6 +287,8 @@ describe('Bloque 6 — Vista ampliada de tokens (Spotlight)', () => {
       cloudSavedOwner: 'Carlos'
     };
     expect(gameWithSpotlight.spotlight?.entityId).toBe('tok_dragon');
+    expect(gameWithSpotlight.spotlight?.zoom).toBe(2.5);
+    expect(gameWithSpotlight.spotlight?.relativeRotation).toBe(90);
 
     // 1. Dexie savedGames y autoSave
     await saveGameToDb(gameWithSpotlight);
@@ -292,5 +337,233 @@ describe('Bloque 6 — Vista ampliada de tokens (Spotlight)', () => {
     expect(useGameStore.getState().game.spotlight).not.toBeNull();
     await cloudGameSync.closeBoard();
     expect(useGameStore.getState().game.spotlight).toBeNull();
+  });
+
+  it('5. Giro relativo en vista ampliada: TV sale a 0° con máster a 180° por defecto, y un giro de +90° en máster da 90° en TV y remotos', () => {
+    // Mock mínimo de localStorage en Node
+    const storageMap = new Map<string, string>();
+    const prevStorage = (globalThis as any).localStorage;
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => (storageMap.has(k) ? storageMap.get(k)! : null),
+      setItem: (k: string, v: string) => storageMap.set(k, String(v)),
+      removeItem: (k: string) => storageMap.delete(k)
+    };
+
+    try {
+      // 1. Por defecto 180° sin configuración previa
+      expect(DEFAULT_MASTER_SPOTLIGHT_ROTATION).toBe(180);
+      expect(getMasterSpotlightDefaultRotation()).toBe(180);
+
+      // 2. Ciclo de los 4 giros (0 → 90 → 180 → 270 → 0) y cálculo de giro relativo
+      expect(getNextSpotlightRotation(0)).toBe(90);
+      expect(getNextSpotlightRotation(90)).toBe(180);
+      expect(getNextSpotlightRotation(180)).toBe(270);
+      expect(getNextSpotlightRotation(270)).toBe(0);
+
+      // Con orientación por defecto 180°: abrir (180°) -> TV 0°; +90° (270°) -> TV 90°; +180° (0°) -> TV 180°; +270° (90°) -> TV 270°
+      expect(getRelativeSpotlightRotation(180, 180)).toBe(0);
+      expect(getRelativeSpotlightRotation(270, 180)).toBe(90);
+      expect(getRelativeSpotlightRotation(360, 180)).toBe(180);
+      expect(getRelativeSpotlightRotation(450, 180)).toBe(270);
+
+      // Con orientación por defecto 90°: abrir (90°) -> TV 0°; +90° (180°) -> TV 90°
+      expect(getRelativeSpotlightRotation(90, 90)).toBe(0);
+      expect(getRelativeSpotlightRotation(180, 90)).toBe(90);
+
+      expect(getEffectiveSpotlightRotation(true, 180)).toBe(180);
+      expect(getEffectiveSpotlightRotation(true, 270)).toBe(270);
+      expect(getEffectiveSpotlightRotation(false, 180, 0)).toBe(0);
+      expect(getEffectiveSpotlightRotation(false, 270, 90)).toBe(90);
+
+      // 3. Al abrir con el máster a 180° por defecto y proyectar, TV y remotos salen a 0°
+      useGameStore.getState().addEntity(makeToken());
+      useGameStore.getState().openTokenSpotlight('tok_dragon');
+      useGameStore.getState().setSpotlightShowOnPlayers(true);
+
+      const masterHtml = renderToStaticMarkup(
+        React.createElement(TokenSpotlightModal, { isMaster: true })
+      );
+      expect(masterHtml).toContain('aria-label="Girar vista ampliada"');
+      expect(masterHtml).toContain('Girar');
+      expect(masterHtml).toContain('data-spotlight-rotation="180"');
+      expect(masterHtml).toContain('rotate(180deg)');
+      expect(masterHtml).toContain('transition-transform');
+      const rotatedContentIdx = masterHtml.indexOf('data-spotlight-content="true"');
+      expect(rotatedContentIdx).toBeGreaterThan(-1);
+      expect(masterHtml.slice(rotatedContentIdx)).toContain('Dragón Rojo');
+
+      const tvInitialHtml = renderToStaticMarkup(
+        React.createElement(TokenSpotlightModal, { isMaster: false })
+      );
+      expect(tvInitialHtml).toContain('data-spotlight-rotation="0"');
+      expect(tvInitialHtml).toContain('rotate(0deg)');
+      expect(tvInitialHtml).not.toContain('Girar vista ampliada');
+
+      // 4. Al girar +90° en el máster (180° -> 270°, giro relativo 90°), TV y remotos reciben y renderizan 90°
+      const relativeAfterPlus90 = getRelativeSpotlightRotation(270, 180);
+      expect(relativeAfterPlus90).toBe(90);
+      useGameStore.getState().setSpotlightTransform({ relativeRotation: relativeAfterPlus90 });
+
+      const tvState = filterStateForPlayers(useGameStore.getState().game);
+      const remoteState = filterStateForRemote(useGameStore.getState().game);
+      expect(tvState.spotlight?.relativeRotation).toBe(90);
+      expect(remoteState.spotlight?.relativeRotation).toBe(90);
+
+      // TV y jugador remoto tras recibir y normalizar el estado
+      useGameStore.getState().setGame(normalizeGameState(tvState));
+      const tvRotatedHtml = renderToStaticMarkup(
+        React.createElement(TokenSpotlightModal, { isMaster: false })
+      );
+      expect(tvRotatedHtml).toContain('data-spotlight-rotation="90"');
+      expect(tvRotatedHtml).toContain('rotate(90deg)');
+
+      useGameStore.getState().setGame(normalizeGameState(remoteState));
+      const remoteRotatedHtml = renderToStaticMarkup(
+        React.createElement(TokenSpotlightModal, { isMaster: false, allowLocalDismiss: true })
+      );
+      expect(remoteRotatedHtml).toContain('data-spotlight-rotation="90"');
+      expect(remoteRotatedHtml).toContain('rotate(90deg)');
+      expect(remoteRotatedHtml).not.toContain('Girar vista ampliada');
+
+      // 5. Persistencia en localStorage desde Ajustes (0°, 90°, 180°, 270°)
+      setMasterSpotlightDefaultRotation(90);
+      expect(storageMap.get(SPOTLIGHT_ORIENTATION_STORAGE_KEY)).toBe('90');
+      expect(getMasterSpotlightDefaultRotation()).toBe(90);
+
+      const gridHtml = renderToStaticMarkup(
+        React.createElement(GridModal, { isOpen: true, onClose: () => {} })
+      );
+      expect(gridHtml).toContain('Vista ampliada: orientación por defecto');
+      expect(gridHtml).toContain('0°');
+      expect(gridHtml).toContain('90°');
+      expect(gridHtml).toContain('180°');
+      expect(gridHtml).toContain('270°');
+
+      // Atajo de teclado R
+      const modalSrc = fs.readFileSync(
+        path.join(process.cwd(), 'src/ui/common/TokenSpotlightModal.tsx'),
+        'utf8'
+      );
+      expect(modalSrc).toContain("e.key === 'r' || e.key === 'R'");
+    } finally {
+      (globalThis as any).localStorage = prevStorage;
+    }
+  });
+
+  it('6. Zoom y desplazamiento relativo: llegan a TV y remotos al proyectar (con throttle 100 ms), y nada se envía si no se proyecta', () => {
+    // 1. Límites de zoom/paneo y conversión proporcional compensando rotación
+    expect(SPOTLIGHT_ZOOM_MIN).toBe(1);
+    expect(SPOTLIGHT_ZOOM_MAX).toBe(4);
+    expect(SPOTLIGHT_SYNC_THROTTLE_MS).toBe(100);
+    expect(clampSpotlightZoom(0.25)).toBe(1);
+    expect(clampSpotlightZoom(2.5)).toBe(2.5);
+    expect(clampSpotlightZoom(6)).toBe(4);
+    expect(clampSpotlightPan(5)).toBe(1.5);
+    expect(clampSpotlightPan(-5)).toBe(-1.5);
+    expect(getEffectiveSpotlightZoom(true, 2.5)).toBe(2.5);
+    expect(getEffectiveSpotlightZoom(false, 1, 2.5)).toBe(2.5);
+    expect(getEffectiveSpotlightZoom(false, 2.5, undefined)).toBe(1);
+
+    // Con el máster a 180° y zoom 2x, arrastrar +40 px a la derecha en un cuadro de 400 px
+    // da -0.05 (-5 %) en el espacio de la imagen, manteniendo el mismo punto centrado en la TV (0°)
+    const dragAt180 = screenDragToSpotlightPanDelta(40, 0, 400, 400, 2, 180);
+    expect(dragAt180.dPanX).toBeCloseTo(-0.05, 5);
+    expect(dragAt180.dPanY).toBeCloseTo(0, 5);
+
+    // 2. Si "Mostrar en TV / Jugadores" está desactivado, NO se envía nada (ni zoom ni pan ni giro)
+    useGameStore.getState().addEntity(makeToken());
+    useGameStore.getState().openTokenSpotlight('tok_dragon');
+    useGameStore.setState({ past: [], future: [] });
+    const beforeUpdatedAt = useGameStore.getState().game.updatedAt;
+
+    useGameStore.getState().setSpotlightTransform({
+      zoom: 2.5,
+      panX: 0.25,
+      panY: -0.1,
+      relativeRotation: 90
+    });
+
+    // Efímero: no ensucia historial ni updatedAt
+    expect(useGameStore.getState().canUndo()).toBe(false);
+    expect(useGameStore.getState().game.updatedAt).toBe(beforeUpdatedAt);
+
+    const hiddenMasterState = useGameStore.getState().game;
+    expect(filterStateForPlayers(hiddenMasterState).spotlight).toBeNull();
+    expect(filterStateForRemote(hiddenMasterState).spotlight).toBeNull();
+
+    // TV y remoto no renderizan nada mientras no se proyecte
+    expect(
+      renderToStaticMarkup(React.createElement(TokenSpotlightModal, { isMaster: false }))
+    ).toBe('');
+    expect(
+      renderToStaticMarkup(
+        React.createElement(TokenSpotlightModal, { isMaster: false, allowLocalDismiss: true })
+      )
+    ).toBe('');
+
+    // 3. Al activar "Mostrar en TV / Jugadores", TV y remotos reciben el mismo zoom, paneo relativo y giro relativo
+    useGameStore.getState().setSpotlightShowOnPlayers(true, {
+      zoom: 2.5,
+      panX: 0.25,
+      panY: -0.1,
+      relativeRotation: 90
+    });
+
+    const masterState = useGameStore.getState().game;
+    const tvState = filterStateForPlayers(masterState);
+    const remoteState = filterStateForRemote(masterState);
+
+    for (const filtered of [tvState, remoteState]) {
+      expect(filtered.spotlight?.showOnPlayers).toBe(true);
+      expect(filtered.spotlight?.zoom).toBe(2.5);
+      expect(filtered.spotlight?.panX).toBe(0.25);
+      expect(filtered.spotlight?.panY).toBe(-0.1);
+      expect(filtered.spotlight?.relativeRotation).toBe(90);
+    }
+
+    // Máster muestra los controles − / % / + / volver al tamaño normal
+    const masterHtml = renderToStaticMarkup(
+      React.createElement(TokenSpotlightModal, { isMaster: true })
+    );
+    expect(masterHtml).toContain('aria-label="Alejar vista ampliada"');
+    expect(masterHtml).toContain('aria-label="Acercar vista ampliada"');
+    expect(masterHtml).toContain('aria-label="Volver al tamaño normal"');
+
+    // TV aplica zoom 250 %, giro relativo 90° y desplazamiento relativo 25 %, -10 % sin mostrar botones del máster
+    useGameStore.getState().setGame(normalizeGameState(tvState));
+    const tvHtml = renderToStaticMarkup(
+      React.createElement(TokenSpotlightModal, { isMaster: false })
+    );
+    expect(tvHtml).toContain('data-spotlight-zoom="250"');
+    expect(tvHtml).toContain('data-spotlight-rotation="90"');
+    expect(tvHtml).toContain('data-spotlight-pan-x="0.25"');
+    expect(tvHtml).toContain('data-spotlight-pan-y="-0.1"');
+    expect(tvHtml).toContain('scale(2.5) rotate(90deg) translate3d(25%, -10%, 0)');
+    expect(tvHtml).not.toContain('Alejar vista ampliada');
+    expect(tvHtml).not.toContain('Acercar vista ampliada');
+    expect(tvHtml).not.toContain('Volver al tamaño normal');
+
+    // Jugador remoto aplica exactamente lo mismo
+    useGameStore.getState().setGame(normalizeGameState(remoteState));
+    const remoteHtml = renderToStaticMarkup(
+      React.createElement(TokenSpotlightModal, { isMaster: false, allowLocalDismiss: true })
+    );
+    expect(remoteHtml).toContain('data-spotlight-zoom="250"');
+    expect(remoteHtml).toContain('data-spotlight-rotation="90"');
+    expect(remoteHtml).toContain('scale(2.5) rotate(90deg) translate3d(25%, -10%, 0)');
+    expect(remoteHtml).not.toContain('Alejar vista ampliada');
+
+    // 4. Atajos +/−/0, rueda, arrastre, throttle de 100 ms y reinicio al abrir
+    const modalSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src/ui/common/TokenSpotlightModal.tsx'),
+      'utf8'
+    );
+    expect(modalSrc).toContain("e.key === '+' || e.key === '=' || e.code === 'NumpadAdd'");
+    expect(modalSrc).toContain("e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract'");
+    expect(modalSrc).toContain('onWheel={handleWheelZoom}');
+    expect(modalSrc).toContain('onPointerDown={handleContentPointerDown}');
+    expect(modalSrc).toContain('SPOTLIGHT_SYNC_THROTTLE_MS');
+    expect(modalSrc).toContain('setMasterZoom(SPOTLIGHT_ZOOM_MIN)');
+    expect(modalSrc).toContain('setMasterPan({ x: 0, y: 0 })');
   });
 });

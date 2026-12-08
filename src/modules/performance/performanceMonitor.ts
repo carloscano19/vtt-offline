@@ -9,6 +9,10 @@ import {
   isDeathHeavyFiltersForceDisabled,
   setDeathHeavyFiltersForceDisabled
 } from '../../pixi/layers/DeathCinematicsLayer';
+import {
+  extractAnimatedStatuses,
+  type StatusEffectsMetrics
+} from '../../pixi/layers/StatusEffectsLayer';
 import { resolveTokenDisplayName } from '../../utils/tokenName';
 
 export const TEXTURE_WARNING_BYTES = 16 * 1024 * 1024; // 16 MB
@@ -74,6 +78,8 @@ export interface ScenePerformanceSummary {
   effects: {
     totalAnimated: number;
     weatherActive: boolean;
+    statusEffectsTokens: number;
+    statusEffectsParticles: number;
   };
   walls: {
     wallEntities: number;
@@ -178,7 +184,7 @@ export function analyzeScenePerformance(
     videos: { total: 0, playing: 0, hiddenPlaying: 0, paused: 0 },
     textures: { total: 0, totalGpuBytes: 0, over16MbCount: 0 },
     lights: { total: 0, withShadows: 0, withCone: 0, withFlicker: 0 },
-    effects: { totalAnimated: 0, weatherActive: false },
+    effects: { totalAnimated: 0, weatherActive: false, statusEffectsTokens: 0, statusEffectsParticles: 0 },
     walls: { wallEntities: 0, doorEntities: 0, totalSegments: 0 }
   };
 
@@ -380,6 +386,53 @@ export function analyzeScenePerformance(
       details: activeWeathers.join(' · '),
       estimatedCost: Math.round(weatherCost),
       warning: weatherCost >= 32 ? 'Partículas continuas' : undefined
+    });
+  }
+
+  // 4c. Efectos animados de estado sobre tokens ("Efectos de estado")
+  const liveStatusMetrics = performanceMonitor.getLiveStatusEffectsMetrics();
+  const statusAnimsEnabled = game.statusAnimationsEnabled !== false;
+  let tokensWithAnimatedStatus = 0;
+  let totalAnimatedStatusCount = 0;
+  for (const ent of entities) {
+    const activeKinds = extractAnimatedStatuses(ent, false);
+    if (activeKinds.length > 0) {
+      tokensWithAnimatedStatus++;
+      totalAnimatedStatusCount += activeKinds.length;
+    }
+  }
+  const activeTokens = liveStatusMetrics ? liveStatusMetrics.activeTokens : tokensWithAnimatedStatus;
+  const activeParticles = liveStatusMetrics
+    ? liveStatusMetrics.activeParticles
+    : statusAnimsEnabled
+    ? Math.min(300, totalAnimatedStatusCount * 8)
+    : 0;
+  summary.effects.statusEffectsTokens = activeTokens;
+  summary.effects.statusEffectsParticles = activeParticles;
+
+  if (tokensWithAnimatedStatus > 0 || activeParticles > 0) {
+    const qualityLabel = !statusAnimsEnabled
+      ? 'Desactivado'
+      : liveStatusMetrics?.qualityTier === 'tint_only'
+      ? 'Solo tinte (<20 fps)'
+      : liveStatusMetrics?.qualityTier === 'half'
+      ? 'Mitad (<30 fps)'
+      : `Intensidad ${
+          game.statusAnimationsIntensity === 'low'
+            ? 'baja'
+            : game.statusAnimationsIntensity === 'high'
+            ? 'alta'
+            : 'media'
+        }`;
+    const poolInfo = liveStatusMetrics ? ` · Pool: ${liveStatusMetrics.pooledSprites}` : '';
+    const statusCost = statusAnimsEnabled ? Math.round(4 + activeParticles * 0.16) : 0;
+    items.push({
+      id: 'status_effects_global',
+      category: 'effect',
+      name: 'Efectos de estado',
+      details: `${activeTokens} tokens · ${activeParticles} partículas · ${qualityLabel}${poolInfo}`,
+      estimatedCost: statusCost,
+      warning: activeParticles >= 220 ? 'Muchas partículas de estado activas' : undefined
     });
   }
 
@@ -613,6 +666,15 @@ class PerformanceMonitor {
     disabledFlickerLightIds: []
   };
   private lightModeListeners = new Set<(active: boolean) => void>();
+  private liveStatusEffectsMetrics: StatusEffectsMetrics | null = null;
+
+  public setLiveStatusEffectsMetrics(metrics: StatusEffectsMetrics | null): void {
+    this.liveStatusEffectsMetrics = metrics;
+  }
+
+  public getLiveStatusEffectsMetrics(): StatusEffectsMetrics | null {
+    return this.liveStatusEffectsMetrics;
+  }
 
   /**
    * Llamada mínima en el ticker de PixiJS: 1 suma entera por frame, sin asignaciones ni React.

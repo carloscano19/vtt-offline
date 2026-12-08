@@ -3,6 +3,7 @@ import { GameState } from '../../types/game';
 import { saveAsset, getAsset } from '../../db/dexie';
 import { invalidateCachedTexture } from '../../pixi/utils/textureCache';
 import { useGameStore } from '../../stores/useGameStore';
+import { buildPartyStatusSummary } from '../combat/partyStatus';
 
 export interface RemoteUser {
   id: string;
@@ -19,6 +20,17 @@ export interface AssetManifestEntry {
   expiresAt: number;
 }
 
+import type { AttackAnimationEvent } from '../combat/attackAnimations';
+
+export interface SfxPlayRoomPayload {
+  soundId: string;
+  volume: number;
+  signedUrl?: string;
+  mimeType?: string;
+  name?: string;
+  playedAt: number;
+}
+
 export type RoomMessage =
   | { type: 'ROOM_REQUEST_STATE'; playerName: string; playerId: string }
   | { type: 'ROOM_STATE_SYNC'; state: GameState | string; isCompressed: boolean; appVersion?: string; appBuildTime?: number }
@@ -31,7 +43,9 @@ export type RoomMessage =
   | { type: 'MOVE_STEP_APPLIED'; payload: any }
   | { type: 'MOVE_STEP_REJECTED'; payload: any }
   | { type: 'MOVE_UNDO_REQUEST'; payload: any }
-  | { type: 'END_TURN_REQUEST'; payload: { playerName: string } };
+  | { type: 'END_TURN_REQUEST'; payload: { playerName: string } }
+  | { type: 'SFX_PLAY'; payload: SfxPlayRoomPayload }
+  | { type: 'ATTACK_ANIMATION'; payload: AttackAnimationEvent };
 
 /**
  * Genera un código de sala criptográficamente seguro de 18 caracteres.
@@ -105,9 +119,11 @@ export async function decompressString(base64Str: string): Promise<string> {
  * - Enmascara puertas con llave como puertas normales cerradas.
  * - Filtra estados de tokens no visibles.
  * - Elimina `entity.dtp` de todas las entidades (ficha DTP es exclusiva del máster).
+ * - Genera un resumen `partyStatus` exclusivamente con PV/PP de los PJ visibles (si la opción está activa).
  * - Elimina masterCamera, historial (past, future).
  */
 export function filterStateForRemote(game: GameState): GameState {
+  const partyStatus = buildPartyStatusSummary(game);
   const filteredEntities = (game.entities || [])
     .filter((ent) => ent.visibleToPlayers !== false)
     .map((ent) => {
@@ -127,6 +143,7 @@ export function filterStateForRemote(game: GameState): GameState {
   return {
     ...game,
     entities: filteredEntities,
+    partyStatus,
     masterCamera: { ...game.playerCamera },
     spotlight: game.spotlight?.showOnPlayers ? { ...game.spotlight } : null,
     deathAnimations: Array.isArray(game.deathAnimations)
@@ -150,6 +167,8 @@ class OnlineRoomManager {
   // Notificaciones y eventos
   private stateListeners = new Set<(state: GameState) => void>();
   private entityPosListeners = new Set<(pos: { id: string; x: number; y: number }) => void>();
+  private sfxPlayListeners = new Set<(payload: SfxPlayRoomPayload) => void>();
+  private attackAnimationListeners = new Set<(event: AttackAnimationEvent) => void>();
   private messageListeners = new Set<(msg: RoomMessage) => void>();
   private warningListeners = new Set<(msg: string) => void>();
   private connectionStatusListeners = new Set<(status: 'connected' | 'connecting' | 'disconnected') => void>();
@@ -192,6 +211,16 @@ class OnlineRoomManager {
   public onEntityPos(cb: (pos: { id: string; x: number; y: number }) => void): () => void {
     this.entityPosListeners.add(cb);
     return () => this.entityPosListeners.delete(cb);
+  }
+
+  public onSfxPlay(cb: (payload: SfxPlayRoomPayload) => void): () => void {
+    this.sfxPlayListeners.add(cb);
+    return () => this.sfxPlayListeners.delete(cb);
+  }
+
+  public onAttackAnimation(cb: (event: AttackAnimationEvent) => void): () => void {
+    this.attackAnimationListeners.add(cb);
+    return () => this.attackAnimationListeners.delete(cb);
   }
 
   public onMessage(cb: (msg: RoomMessage) => void): () => void {
@@ -559,6 +588,104 @@ class OnlineRoomManager {
       });
   }
 
+  /**
+   * Firma bajo demanda un único asset de la nube (p. ej. un efecto de sonido propio),
+   * reutilizando la caché de URLs firmadas.
+   */
+  public async signSingleAsset(
+    assetId: string
+  ): Promise<{ url: string; mimeType?: string; type?: string; name?: string } | null> {
+    if (!assetId || assetId.startsWith('builtin:')) return null;
+    const now = Date.now();
+    const cached = this.signedUrlsCache.get(assetId);
+    if (cached && cached.expiresAt > now + 3600 * 1000) {
+      return {
+        url: cached.url,
+        mimeType: cached.mimeType,
+        type: cached.type,
+        name: cached.name
+      };
+    }
+
+    if (!isSupabaseConfigured() || !supabase) return null;
+
+    try {
+      const { data: records, error } = await supabase
+        .from('library_assets')
+        .select('id, storage_path, type, mime_type, name')
+        .in('id', [assetId]);
+      if (error || !records || records.length === 0) return null;
+
+      const item = records[0];
+      const { data: signedData, error: signError } = await supabase.storage
+        .from('vtt-assets')
+        .createSignedUrl(item.storage_path, 12 * 3600);
+      if (signError || !signedData?.signedUrl) return null;
+
+      const entry: AssetManifestEntry = {
+        url: signedData.signedUrl,
+        mimeType: item.mime_type,
+        type: item.type,
+        name: item.name,
+        expiresAt: now + 11.5 * 3600 * 1000
+      };
+      this.signedUrlsCache.set(assetId, entry);
+      return {
+        url: entry.url,
+        mimeType: entry.mimeType,
+        type: entry.type,
+        name: entry.name
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Envía un evento efímero `SFX_PLAY` a los jugadores remotos (nunca a la TV ni al estado guardado).
+   * Si el sonido es propio (no `builtin:*`), adjunta URL firmada para que los remotos puedan descargarlo si no lo tienen.
+   */
+  public async broadcastSfxPlay(soundId: string, volume: number): Promise<void> {
+    if (!this.channel || !this.isMaster || !soundId) return;
+    const safeVol = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 0.75;
+    let signedUrl: string | undefined;
+    let mimeType: string | undefined;
+    let name: string | undefined;
+
+    if (!soundId.startsWith('builtin:')) {
+      const signed = await this.signSingleAsset(soundId);
+      if (signed) {
+        signedUrl = signed.url;
+        mimeType = signed.mimeType;
+        name = signed.name;
+      }
+    }
+
+    await this.sendBroadcastMessage({
+      type: 'SFX_PLAY',
+      payload: {
+        soundId,
+        volume: safeVol,
+        signedUrl,
+        mimeType,
+        name,
+        playedAt: Date.now()
+      }
+    });
+  }
+
+  /**
+   * Envía un evento efímero `ATTACK_ANIMATION` a todos los jugadores remotos conectados
+   * (sin guardarlo jamás en la partida).
+   */
+  public async broadcastAttackAnimation(event: AttackAnimationEvent): Promise<void> {
+    if (!this.channel || !this.isMaster || !event) return;
+    await this.sendBroadcastMessage({
+      type: 'ATTACK_ANIMATION',
+      payload: event
+    });
+  }
+
   // -------------------------------------------------------------
   // MENSAJES Y COMUNICACIÓN BROADCAST
   // -------------------------------------------------------------
@@ -610,6 +737,18 @@ class OnlineRoomManager {
       case 'ROOM_ASSET_MANIFEST':
         if (!this.isMaster && msg.assets) {
           this.downloadAndCacheAssets(msg.assets);
+        }
+        break;
+
+      case 'SFX_PLAY':
+        if (!this.isMaster && msg.payload?.soundId) {
+          this.sfxPlayListeners.forEach((cb) => cb(msg.payload));
+        }
+        break;
+
+      case 'ATTACK_ANIMATION':
+        if (!this.isMaster && msg.payload?.id) {
+          this.attackAnimationListeners.forEach((cb) => cb(msg.payload));
         }
         break;
 

@@ -1,14 +1,41 @@
-import React, { useState, useEffect } from 'react';
-import { X, Plus, Minus, Trash2, Eye, EyeOff, Sparkles, Clock, Infinity as InfinityIcon } from 'lucide-react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import {
+  X,
+  Plus,
+  Minus,
+  Trash2,
+  Eye,
+  EyeOff,
+  Sparkles,
+  Clock,
+  Infinity as InfinityIcon,
+  Search,
+  Flame
+} from 'lucide-react';
 import { useGameStore } from '../../../stores/useGameStore';
 import { useUIStore } from '../../../stores/useUIStore';
-import { DEFAULT_STATUS_TYPES } from '../../../types/entity';
+import { DEFAULT_STATUS_DESCRIPTIONS } from '../../../types/entity';
+import {
+  buildAvailableStatusNames,
+  compareStatusesEs,
+  filterStatusNames,
+  getFrequentStatuses,
+  hasExactStatusMatch
+} from '../../../modules/combat/statusSorting';
+
+interface StatusOptionItem {
+  value: string;
+  label: string;
+  isCustomCreate: boolean;
+}
 
 export const TokenStatusesModal: React.FC = () => {
   const editingTokenId = useUIStore((s) => s.editingTokenStatusesId);
   const setEditingTokenId = useUIStore((s) => s.setEditingTokenStatusesId);
   const addToast = useUIStore((s) => s.addToast);
 
+  const entities = useGameStore((s) => s.game.entities);
+  const statusUsageCounts = useGameStore((s) => s.game.statusUsageCounts);
   const token = useGameStore((s) =>
     editingTokenId ? s.game.entities.find((e) => e.id === editingTokenId && e.type === 'token') : undefined
   );
@@ -16,14 +43,73 @@ export const TokenStatusesModal: React.FC = () => {
   const removeTokenStatus = useGameStore((s) => s.removeTokenStatus);
   const updateTokenStatus = useGameStore((s) => s.updateTokenStatus);
 
-  // Estado del formulario de nuevo estado
-  const [selectedType, setSelectedType] = useState<string>(DEFAULT_STATUS_TYPES[0]);
-  const [customType, setCustomType] = useState<string>('');
+  // Estado del formulario y buscador
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [activeIndex, setActiveIndex] = useState<number>(0);
   const [isInfinite, setIsInfinite] = useState<boolean>(false);
   const [turns, setTurns] = useState<number>(1);
   const [visibleToPlayers, setVisibleToPlayers] = useState<boolean>(true);
 
-  // Cerrar con Escape
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  // Lista completa ordenada alfabéticamente en español (incluyendo Dormido y personalizados)
+  const availableStatuses = useMemo(
+    () => buildAvailableStatusNames(entities, statusUsageCounts),
+    [entities, statusUsageCounts]
+  );
+
+  // Top 6 estados más usados en la partida para añadir con un clic
+  const frequentStatuses = useMemo(
+    () => getFrequentStatuses(statusUsageCounts, entities, 6),
+    [statusUsageCounts, entities]
+  );
+
+  // Opciones filtradas + opción de crear personalizado si no existe coincidencia exacta
+  const filteredOptions = useMemo<StatusOptionItem[]>(() => {
+    const matches = filterStatusNames(availableStatuses, searchQuery);
+    const items: StatusOptionItem[] = matches.map((name) => ({
+      value: name,
+      label: name,
+      isCustomCreate: false
+    }));
+    const trimmed = searchQuery.trim();
+    if (trimmed && !hasExactStatusMatch(availableStatuses, trimmed)) {
+      items.push({
+        value: trimmed,
+        label: `Crear personalizado: "${trimmed}"`,
+        isCustomCreate: true
+      });
+    }
+    return items;
+  }, [availableStatuses, searchQuery]);
+
+  // Reiniciar índice activo al cambiar el filtro o abrir para otro token
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [searchQuery, editingTokenId]);
+
+  useEffect(() => {
+    if (editingTokenId) {
+      setSearchQuery('');
+      setActiveIndex(0);
+      // Enfocar buscador al abrir para teclear de inmediato
+      const id = window.setTimeout(() => {
+        searchInputRef.current?.focus();
+      }, 20);
+      return () => window.clearTimeout(id);
+    }
+  }, [editingTokenId]);
+
+  // Mantener la opción resaltada visible al navegar con flechas
+  useEffect(() => {
+    const el = optionRefs.current[activeIndex];
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeIndex, filteredOptions.length]);
+
+  // Cerrar con Escape (si el buscador está vacío)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -36,13 +122,18 @@ export const TokenStatusesModal: React.FC = () => {
 
   if (!editingTokenId || !token) return null;
 
-  const currentStatuses = Array.isArray(token.statuses) ? token.statuses : [];
+  const currentStatuses = Array.isArray(token.statuses)
+    ? [...token.statuses].sort((a, b) => compareStatusesEs(a.type, b.type))
+    : [];
 
-  const handleAddStatus = (e: React.FormEvent) => {
-    e.preventDefault();
-    const finalType = selectedType === 'custom' ? customType.trim() : selectedType;
+  const safeActiveIndex =
+    filteredOptions.length > 0 ? Math.min(activeIndex, filteredOptions.length - 1) : -1;
+  const activeOption = safeActiveIndex >= 0 ? filteredOptions[safeActiveIndex] : null;
+
+  const commitAddStatus = (statusType: string) => {
+    const finalType = statusType.trim();
     if (!finalType) {
-      addToast('Introduce un nombre para el estado', 'warning', 2500);
+      addToast('Introduce o elige un estado', 'warning', 2500);
       return;
     }
 
@@ -53,8 +144,45 @@ export const TokenStatusesModal: React.FC = () => {
     });
 
     addToast(`Estado "${finalType}" añadido a ${token.name}`, 'info', 2000);
-    if (selectedType === 'custom') {
-      setCustomType('');
+    setSearchQuery('');
+    setActiveIndex(0);
+    searchInputRef.current?.focus();
+  };
+
+  const handleAddStatus = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (activeOption) {
+      commitAddStatus(activeOption.value);
+    } else if (searchQuery.trim()) {
+      commitAddStatus(searchQuery.trim());
+    } else {
+      addToast('Introduce o elige un estado', 'warning', 2500);
+    }
+  };
+
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (filteredOptions.length > 0) {
+        setActiveIndex((prev) => (prev + 1) % filteredOptions.length);
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (filteredOptions.length > 0) {
+        setActiveIndex((prev) => (prev - 1 + filteredOptions.length) % filteredOptions.length);
+      }
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (activeOption) {
+        commitAddStatus(activeOption.value);
+      } else if (searchQuery.trim()) {
+        commitAddStatus(searchQuery.trim());
+      }
+    } else if (e.key === 'Escape' && searchQuery) {
+      e.preventDefault();
+      e.stopPropagation();
+      setSearchQuery('');
+      setActiveIndex(0);
     }
   };
 
@@ -64,7 +192,7 @@ export const TokenStatusesModal: React.FC = () => {
       onClick={() => setEditingTokenId(null)}
     >
       <div
-        className="bg-slate-900 border border-slate-700 rounded-xl p-5 max-w-md w-full shadow-2xl text-slate-200 space-y-5"
+        className="bg-slate-900 border border-slate-700 rounded-xl p-5 max-w-md w-full shadow-2xl text-slate-200 space-y-4 max-h-[92vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Cabecera del modal */}
@@ -83,18 +211,39 @@ export const TokenStatusesModal: React.FC = () => {
           </button>
         </div>
 
+        {/* Fila superior de estados frecuentes (6 más usados en la partida) para añadir con un clic */}
+        <div className="space-y-1.5" data-testid="frequent-statuses-row">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-300/90 uppercase tracking-wider">
+            <Flame className="w-3.5 h-3.5 text-amber-400" />
+            <span>Frecuentes (clic para añadir)</span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {frequentStatuses.map((stName) => (
+              <button
+                key={`freq-${stName}`}
+                type="button"
+                onClick={() => commitAddStatus(stName)}
+                className="px-2.5 py-1 rounded-full text-xs font-medium bg-slate-800 hover:bg-amber-500/20 text-slate-100 hover:text-amber-200 border border-slate-700 hover:border-amber-400/70 transition-colors cursor-pointer"
+                title={DEFAULT_STATUS_DESCRIPTIONS[stName] || `Añadir "${stName}" con un clic`}
+              >
+                + {stName}
+              </button>
+            ))}
+          </div>
+        </div>
+
         {/* Lista de estados activos */}
-        <div className="space-y-2">
+        <div className="space-y-2 border-t border-slate-800 pt-3">
           <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
             Estados activos ({currentStatuses.length})
           </div>
 
           {currentStatuses.length === 0 ? (
-            <div className="p-4 rounded-lg bg-slate-800/40 border border-slate-800 text-center text-xs text-slate-400">
+            <div className="p-3 rounded-lg bg-slate-800/40 border border-slate-800 text-center text-xs text-slate-400">
               No hay estados o condiciones activas en este token.
             </div>
           ) : (
-            <div className="max-h-48 overflow-y-auto space-y-1.5 pr-1">
+            <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
               {currentStatuses.map((st) => (
                 <div
                   key={st.id}
@@ -130,7 +279,11 @@ export const TokenStatusesModal: React.FC = () => {
                           updateTokenStatus(token.id, st.id, { turnsRemaining: nextVal });
                         }}
                         className="text-[11px] font-mono px-1.5 py-0.5 rounded text-amber-300 hover:text-amber-200 hover:bg-slate-800 transition-colors cursor-pointer"
-                        title={st.turnsRemaining === null ? 'Pulsar para asignar turnos (inicia en 1)' : 'Pulsar para duración infinita (∞)'}
+                        title={
+                          st.turnsRemaining === null
+                            ? 'Pulsar para asignar turnos (inicia en 1)'
+                            : 'Pulsar para duración infinita (∞)'
+                        }
                       >
                         {st.turnsRemaining !== null ? `${st.turnsRemaining} t.` : '∞'}
                       </button>
@@ -193,44 +346,109 @@ export const TokenStatusesModal: React.FC = () => {
           )}
         </div>
 
-        {/* Formulario para añadir nuevo estado */}
-        <form onSubmit={handleAddStatus} className="border-t border-slate-800 pt-4 space-y-3">
+        {/* Formulario con buscador navegable con flechas y Enter */}
+        <form onSubmit={handleAddStatus} className="border-t border-slate-800 pt-3 space-y-3">
           <div className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
             Añadir condición o estado
           </div>
 
           <div className="space-y-2">
-            {/* Selector de condición D&D o personalizado */}
-            <div className="space-y-1">
-              <label className="text-xs text-slate-300">Tipo de estado</label>
-              <select
-                value={selectedType}
-                onChange={(e) => setSelectedType(e.target.value)}
-                className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-amber-500"
-              >
-                {DEFAULT_STATUS_TYPES.map((cond) => (
-                  <option key={cond} value={cond}>
-                    {cond}
-                  </option>
-                ))}
-                <option value="custom">Otro (Personalizado)...</option>
-              </select>
-            </div>
-
-            {/* Input texto libre si es personalizado */}
-            {selectedType === 'custom' && (
-              <div className="space-y-1 animate-in fade-in duration-100">
-                <label className="text-xs text-slate-300">Nombre del estado personalizado</label>
+            {/* Buscador de estado */}
+            <div className="space-y-1.5">
+              <label htmlFor="status-search-input" className="text-xs text-slate-300">
+                Buscar o escribir estado
+              </label>
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
+                  id="status-search-input"
+                  ref={searchInputRef}
                   type="text"
-                  placeholder="Ej: Bendición, Escudo, Concentración..."
-                  value={customType}
-                  onChange={(e) => setCustomType(e.target.value)}
-                  className="w-full bg-slate-800 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-amber-500"
-                  autoFocus
+                  role="combobox"
+                  aria-expanded="true"
+                  aria-controls="status-search-listbox"
+                  aria-activedescendant={
+                    safeActiveIndex >= 0 ? `status-option-${safeActiveIndex}` : undefined
+                  }
+                  placeholder='Buscar estado (ej. "que" → Quemado) o escribir uno nuevo...'
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={handleSearchKeyDown}
+                  autoComplete="off"
+                  className="w-full bg-slate-800 border border-slate-700 rounded-lg pl-8 pr-7 py-1.5 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
                 />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setActiveIndex(0);
+                      searchInputRef.current?.focus();
+                    }}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                    aria-label="Limpiar búsqueda"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
-            )}
+
+              {/* Lista filtrada ordenada alfabéticamente en español */}
+              <div
+                id="status-search-listbox"
+                role="listbox"
+                aria-label="Estados disponibles"
+                className="max-h-40 overflow-y-auto rounded-lg border border-slate-700/80 bg-slate-950/70 divide-y divide-slate-800/60"
+              >
+                {filteredOptions.length === 0 ? (
+                  <div className="px-3 py-2 text-xs text-slate-500 text-center">
+                    Sin resultados
+                  </div>
+                ) : (
+                  filteredOptions.map((opt, idx) => {
+                    const isActive = idx === safeActiveIndex;
+                    const desc = !opt.isCustomCreate ? DEFAULT_STATUS_DESCRIPTIONS[opt.value] : undefined;
+                    return (
+                      <button
+                        key={`${opt.isCustomCreate ? 'custom' : 'std'}-${opt.value}`}
+                        id={`status-option-${idx}`}
+                        ref={(el) => {
+                          optionRefs.current[idx] = el;
+                        }}
+                        type="button"
+                        role="option"
+                        aria-selected={isActive}
+                        onMouseEnter={() => setActiveIndex(idx)}
+                        onClick={() => setActiveIndex(idx)}
+                        onDoubleClick={() => commitAddStatus(opt.value)}
+                        className={`w-full text-left px-2.5 py-1.5 text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                          isActive
+                            ? 'bg-amber-500/20 text-amber-200 font-semibold'
+                            : 'text-slate-200 hover:bg-slate-800/80'
+                        }`}
+                        title={desc}
+                      >
+                        <span className="truncate">
+                          {opt.isCustomCreate ? (
+                            <span className="text-amber-300">+ {opt.label}</span>
+                          ) : (
+                            opt.label
+                          )}
+                        </span>
+                        {isActive && (
+                          <span className="text-[10px] text-amber-400/90 font-mono shrink-0">
+                            Enter ↵
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+              <p className="text-[10px] text-slate-500">
+                Usa ↑ / ↓ para elegir y Enter (o doble clic) para añadir.
+              </p>
+            </div>
 
             {/* Contador de turnos y opción sin límite */}
             <div className="grid grid-cols-2 gap-2 pt-1">
@@ -298,7 +516,7 @@ export const TokenStatusesModal: React.FC = () => {
               className="px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-950 bg-amber-400 hover:bg-amber-300 shadow transition-colors flex items-center gap-1"
             >
               <Plus className="w-4 h-4" />
-              <span>Añadir</span>
+              <span>{activeOption ? `Añadir "${activeOption.value}"` : 'Añadir'}</span>
             </button>
           </div>
         </form>

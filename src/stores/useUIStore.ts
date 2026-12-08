@@ -1,5 +1,10 @@
 import { create } from 'zustand';
 import { Point2D } from '../types/entity';
+import type {
+  AttackAnimationOutcome,
+  AttackAnimationType,
+  AttackSpellVariant
+} from '../modules/combat/attackAnimations';
 import { DiagonalRule, RulerMode, RulerState } from '../types/game';
 import type { DtpMonster } from '../modules/dtp/dtpTables';
 
@@ -88,6 +93,13 @@ interface UIStoreState {
   dtpPanelWidth: number;
   dtpCalculatorOpen: boolean;
   dtpCalculatorModalOpen: boolean;
+  dtpCalculatorModalTemporarilyHidden: boolean;
+  attackAnimTargeting: {
+    attackerId: string;
+    type: AttackAnimationType;
+    outcome: AttackAnimationOutcome;
+    spellVariant: AttackSpellVariant;
+  } | null;
   dtpToolTab: DtpToolTab;
   dtpAttackerId: string | null;
   dtpDefenderId: string | null;
@@ -146,6 +158,22 @@ interface UIStoreState {
   setDtpPanelWidth: (width: number) => void;
   setDtpCalculatorOpen: (open: boolean) => void;
   setDtpCalculatorModalOpen: (open: boolean) => void;
+  temporarilyHideDtpCalculatorModal: (durationMs: number) => void;
+  restoreDtpCalculatorModal: () => void;
+  startAttackAnimTargeting: (
+    attackerId: string,
+    type?: AttackAnimationType,
+    outcome?: AttackAnimationOutcome,
+    spellVariant?: AttackSpellVariant
+  ) => void;
+  updateAttackAnimTargeting: (
+    partial: Partial<{
+      type: AttackAnimationType;
+      outcome: AttackAnimationOutcome;
+      spellVariant: AttackSpellVariant;
+    }>
+  ) => void;
+  cancelAttackAnimTargeting: () => void;
   setDtpToolTab: (tab: DtpToolTab) => void;
   setDtpAttackerId: (id: string | null) => void;
   setDtpDefenderId: (id: string | null) => void;
@@ -166,6 +194,8 @@ interface UIStoreState {
   setMapEditorOpen: (open: boolean) => void;
 }
 
+let dtpModalTempHideTimer: ReturnType<typeof setTimeout> | null = null;
+
 export const useUIStore = create<UIStoreState>((set) => ({
   activeTool: 'select',
   wallDrawMode: 'line',
@@ -184,6 +214,8 @@ export const useUIStore = create<UIStoreState>((set) => ({
   dtpPanelWidth: readInitialDtpPanelWidth(),
   dtpCalculatorOpen: true,
   dtpCalculatorModalOpen: false,
+  dtpCalculatorModalTemporarilyHidden: false,
+  attackAnimTargeting: null,
   dtpToolTab: 'attack',
   dtpAttackerId: null,
   dtpDefenderId: null,
@@ -353,7 +385,43 @@ export const useUIStore = create<UIStoreState>((set) => ({
   },
 
   setDtpCalculatorOpen: (open) => set({ dtpCalculatorOpen: open }),
-  setDtpCalculatorModalOpen: (open) => set({ dtpCalculatorModalOpen: open }),
+  setDtpCalculatorModalOpen: (open) =>
+    set({
+      dtpCalculatorModalOpen: open,
+      dtpCalculatorModalTemporarilyHidden: open ? false : false
+    }),
+  temporarilyHideDtpCalculatorModal: (durationMs) => {
+    if (dtpModalTempHideTimer !== null) {
+      clearTimeout(dtpModalTempHideTimer);
+      dtpModalTempHideTimer = null;
+    }
+    set({ dtpCalculatorModalTemporarilyHidden: true });
+    const safeMs = Math.max(200, Math.min(4000, Math.round(durationMs)));
+    dtpModalTempHideTimer = setTimeout(() => {
+      dtpModalTempHideTimer = null;
+      set({ dtpCalculatorModalTemporarilyHidden: false });
+    }, safeMs);
+  },
+  restoreDtpCalculatorModal: () => {
+    if (dtpModalTempHideTimer !== null) {
+      clearTimeout(dtpModalTempHideTimer);
+      dtpModalTempHideTimer = null;
+    }
+    set({ dtpCalculatorModalTemporarilyHidden: false });
+  },
+  startAttackAnimTargeting: (attackerId, type = 'sword', outcome = 'hit', spellVariant = 'arcane') =>
+    set({
+      activeTool: 'select',
+      dtpTargetingAttackerId: null,
+      attackAnimTargeting: { attackerId, type, outcome, spellVariant }
+    }),
+  updateAttackAnimTargeting: (partial) =>
+    set((state) => ({
+      attackAnimTargeting: state.attackAnimTargeting
+        ? { ...state.attackAnimTargeting, ...partial }
+        : null
+    })),
+  cancelAttackAnimTargeting: () => set({ attackAnimTargeting: null }),
   setDtpToolTab: (tab) => set({ dtpToolTab: tab, dtpCalculatorOpen: true }),
   setDtpAttackerId: (id) =>
     set((state) => ({
