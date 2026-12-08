@@ -114,8 +114,17 @@ import {
   filterSfxEntries,
   getSuggestedSfxForAttackResult,
   isCustomSfxAsset,
+  isSupportedCustomSfxFile,
   validateCustomSfxFile
 } from '../src/modules/audio/sfxCatalog';
+import {
+  decodeWavArrayBuffer,
+  encodePcmToWavBlob,
+  normalizeVolumePcm,
+  processCustomSfxBlob,
+  trimSilencePcm
+} from '../src/modules/audio/sfxProcessor';
+import { CustomSfxUploadModal } from '../src/ui/master/components/CustomSfxUploadModal';
 import { MAX_RECENT_SFX, sfxManager } from '../src/modules/audio/sfxManager';
 import { setCustomSfxAssetCategory, uploadCustomSfxAsset } from '../src/modules/audio/sfxUpload';
 import { cloudSync } from '../src/modules/sync/cloudSync';
@@ -175,9 +184,9 @@ describe('Efectos de sonido en combate (SFX)', () => {
     vi.restoreAllMocks();
   });
 
-  it('1. Biblioteca base CC0 en public/sfx/: 30–40 archivos .ogg/.mp3, < 5 MB en total, todas las categorías y LICENSES.md completo', () => {
-    expect(BUILTIN_SFX_LIST.length).toBeGreaterThanOrEqual(30);
-    expect(BUILTIN_SFX_LIST.length).toBeLessThanOrEqual(40);
+  it('1. Biblioteca base CC0 en public/sfx/: originales + Momentos épicos, < 5 MB en total, todas las categorías y LICENSES.md completo', () => {
+    expect(BUILTIN_SFX_LIST.length).toBeGreaterThanOrEqual(40);
+    expect(BUILTIN_SFX_LIST.length).toBeLessThanOrEqual(55);
 
     const sfxRoot = path.join(process.cwd(), 'public');
     let totalBytes = 0;
@@ -211,19 +220,21 @@ describe('Efectos de sonido en combate (SFX)', () => {
     const audioCtorSpy = vi.fn();
     (globalThis as any).Audio = audioCtorSpy;
 
-    // 1. Crítico -> incluye "Crítico" y "Grito"
+    // 1. Crítico -> prioriza Momentos épicos e incluye "Crítico" y "Grito"
     const critRes = makeAttackResult({ pv: 18, crit: 'C', critMod: 0 });
     const critSugs = getSuggestedSfxForAttackResult(critRes);
     expect(critSugs.length).toBeGreaterThanOrEqual(3);
     expect(critSugs.length).toBeLessThanOrEqual(4);
+    expect(critSugs[0].sfx.category).toBe('momentos');
     expect(critSugs.map((s) => s.label)).toContain('Crítico');
     expect(critSugs.map((s) => s.label)).toContain('Grito');
 
-    // 2. Daño alto sin crítico -> incluye "Golpe" y "Gemido"
+    // 2. Daño alto sin crítico -> prioriza Momentos épicos e incluye "Golpe" y "Gemido"
     const highDmgRes = makeAttackResult({ pv: 22, crit: null });
     const highSugs = getSuggestedSfxForAttackResult(highDmgRes);
     expect(highSugs.length).toBeGreaterThanOrEqual(3);
     expect(highSugs.length).toBeLessThanOrEqual(4);
+    expect(highSugs[0].sfx.category).toBe('momentos');
     expect(highSugs.map((s) => s.label)).toContain('Golpe');
     expect(highSugs.map((s) => s.label)).toContain('Gemido');
 
@@ -449,5 +460,116 @@ describe('Efectos de sonido en combate (SFX)', () => {
     const updated = await getAsset(uploaded.asset!.id);
     expect(customAssetToSfxEntry(updated!).category).toBe('critico');
     expect(enqueueSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('6. Categoría "Momentos épicos": 8–10 mezclas CC0 derivadas presentes en el catálogo y priorizadas en críticos/daño alto', () => {
+    const momentosCat = SFX_CATEGORIES.find((c) => c.id === 'momentos');
+    expect(momentosCat).toBeDefined();
+    expect(momentosCat?.label).toBe('Momentos épicos');
+
+    const momentos = BUILTIN_SFX_LIST.filter((item) => item.category === 'momentos');
+    expect(momentos.length).toBeGreaterThanOrEqual(8);
+    expect(momentos.length).toBeLessThanOrEqual(10);
+
+    const names = momentos.map((m) => m.name);
+    expect(names).toContain('Crítico brutal');
+    expect(names).toContain('Golpe demoledor');
+    expect(names).toContain('Desenvainar y cargar');
+    expect(names).toContain('Monstruo herido');
+    expect(names).toContain('Hechizo devastador');
+    expect(names).toContain('Pifia ridícula');
+    expect(names).toContain('Ataque de bestia');
+    expect(names).toContain('Muerte del enemigo');
+
+    const licensesText = fs.readFileSync(path.join(process.cwd(), 'public/sfx/LICENSES.md'), 'utf8');
+    expect(licensesText).toContain('Momentos épicos');
+    expect(licensesText).toContain('Derivado CC0');
+
+    // Crítico mágico también prioriza "Hechizo devastador"
+    const magicCritSugs = getSuggestedSfxForAttackResult(
+      makeAttackResult({ pv: 24, crit: 'D', isMagic: true })
+    );
+    expect(magicCritSugs[0].sfx.id).toBe('builtin:momento-hechizo-devastador');
+  });
+
+  it('7. Subida mejorada: acepta WAV/FLAC, recorta silencio, normaliza, limita a 6 s y comprime WAV > 2 MB por debajo de 2 MB', async () => {
+    const enqueueSpy = vi.spyOn(cloudSync, 'enqueueUpload').mockImplementation(() => {});
+
+    // 1. Acepta .wav y .flac
+    expect(isSupportedCustomSfxFile({ name: 'rugido.wav', type: 'audio/wav' })).toBe(true);
+    expect(isSupportedCustomSfxFile({ name: 'explosion.flac', type: 'audio/flac' })).toBe(true);
+    expect(validateCustomSfxFile({ name: 'explosion.flac', size: 512 * 1024, type: 'audio/flac' }).ok).toBe(true);
+
+    // 2. Generar un WAV estéreo real > 2.5 MB (16 s @ 44.1 kHz, 16-bit stereo ≈ 2.82 MB)
+    //    con 2 s de silencio al inicio, 12 s de señal baja (~ -30 dB) y 2 s de silencio al final
+    const sampleRate = 44100;
+    const totalSec = 16;
+    const totalSamples = sampleRate * totalSec;
+    const left = new Float32Array(totalSamples);
+    const right = new Float32Array(totalSamples);
+    const quietAmp = 0.035; // ~ -29 dB
+    for (let i = sampleRate * 2; i < sampleRate * 14; i++) {
+      const t = i / sampleRate;
+      const tone = Math.sin(2 * Math.PI * 220 * t) * quietAmp;
+      left[i] = tone;
+      right[i] = tone * 0.9;
+    }
+    const largeWavBlob = encodePcmToWavBlob({
+      sampleRate,
+      channels: [left, right],
+      durationSec: totalSec
+    });
+    expect(largeWavBlob.size).toBeGreaterThan(SFX_CUSTOM_MAX_BYTES);
+
+    // 3. Comprobar recorte de silencio y normalización directamente en PCM
+    const decoded = decodeWavArrayBuffer(await largeWavBlob.arrayBuffer())!;
+    expect(decoded).not.toBeNull();
+    const trimmed = trimSilencePcm(decoded);
+    expect(trimmed.durationSec).toBeLessThan(12.2);
+    expect(trimmed.durationSec).toBeGreaterThan(11.8);
+
+    const normalized = normalizeVolumePcm(trimmed);
+    let peakAfter = 0;
+    for (let i = 0; i < normalized.channels[0].length; i++) {
+      const a = Math.abs(normalized.channels[0][i]);
+      if (a > peakAfter) peakAfter = a;
+    }
+    expect(peakAfter).toBeGreaterThan(quietAmp * 4);
+    expect(peakAfter).toBeLessThanOrEqual(0.9); // Techo ~ -1 dBTP
+
+    // 4. Pipeline completo: recorta silencio, limita a 6 s, normaliza y comprime a MP3 < 2 MB
+    const processed = await processCustomSfxBlob(
+      Object.assign(largeWavBlob, { name: 'dragon-enorme.wav' }),
+      { trimSilence: true, normalizeVolume: true, maxDurationSec: 6 }
+    );
+    expect(processed.wasCompressed).toBe(true);
+    expect(processed.mimeType).toBe('audio/mpeg');
+    expect(processed.fileName).toBe('dragon-enorme.mp3');
+    expect(processed.processedDurationSec).toBeLessThanOrEqual(6.05);
+    expect(processed.processedSizeBytes).toBeLessThan(SFX_CUSTOM_MAX_BYTES);
+    expect(processed.processedSizeBytes).toBeGreaterThan(10 * 1024);
+
+    // 5. uploadCustomSfxAsset comprime automáticamente el WAV > 2 MB y lo guarda en Biblioteca + nube
+    const uploaded = await uploadCustomSfxAsset(largeWavBlob, 'momentos', 'dragon-enorme.wav');
+    expect(uploaded.ok).toBe(true);
+    expect(uploaded.asset).toBeDefined();
+    expect(uploaded.asset?.mimeType).toBe('audio/mpeg');
+    expect(uploaded.asset!.blob.size).toBeLessThan(SFX_CUSTOM_MAX_BYTES);
+    expect(enqueueSpy).toHaveBeenCalledWith(uploaded.asset!.id);
+
+    // 6. Modal de preparación incluye escucha previa, recorte de silencio, normalización y límite de 6 s
+    const fakeFile = new File([largeWavBlob], 'dragon-enorme.wav', { type: 'audio/wav' });
+    const modalHtml = renderToStaticMarkup(
+      React.createElement(CustomSfxUploadModal, {
+        file: fakeFile,
+        initialCategory: 'momentos',
+        onClose: () => {},
+        onUploaded: () => {}
+      })
+    );
+    expect(modalHtml).toContain('Escuchar antes de subir');
+    expect(modalHtml).toContain('Recortar silencio inicial y final');
+    expect(modalHtml).toContain('Normalizar volumen');
+    expect(modalHtml).toContain('Máx. 6 s');
   });
 });

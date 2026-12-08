@@ -52,3 +52,19 @@ Todos los archivos incluidos en esta carpeta tienen licencia **CC0 1.0 Universal
 | `fallo/fallo-aire-2.mp3` | Fallo / pifia | artisticdude — Swishes Sound Pack | `swishes/swish-4.wav` (convertido a MP3) | CC0 1.0 |
 | `fallo/pifia-metal.ogg` | Fallo / pifia | Kenney RPG Audio | `Audio/metalPot1.ogg` | CC0 1.0 |
 | `fallo/pifia-torpe.ogg` | Fallo / pifia | Kenney RPG Audio | `Audio/dropLeather.ogg` | CC0 1.0 |
+
+## Momentos épicos (mezclas derivadas de las fuentes CC0 anteriores)
+
+Todos los archivos de `momentos/` son mezclas derivadas (2–3 s con desfases y eco/reverberación suave) creadas exclusivamente a partir de los archivos CC0 anteriores y normalizadas junto con el resto del catálogo a ~`-16 LUFS` (pico máximo `-1 dBTP`). Mantienen la licencia **CC0 1.0 Universal**.
+
+| Archivo | Categoría | Fuentes combinadas (todas CC0 1.0) | Licencia |
+| --- | --- | --- | --- |
+| `momentos/momento-critico-brutal.ogg` | Momentos épicos | Derivado CC0 de `critico/critico-tajo.ogg`, `impactos/golpe-seco-1.ogg`, `impactos/hueso-crujido.ogg` y `dolor/grito-1.mp3` | CC0 1.0 |
+| `momentos/momento-golpe-demoledor.ogg` | Momentos épicos | Derivado CC0 de `impactos/golpe-seco-1.ogg`, `impactos/escudo-1.ogg`, `impactos/hueso-crujido.ogg` y `dolor/gemido-1.mp3` | CC0 1.0 |
+| `momentos/momento-desenvainar-cargar.ogg` | Momentos épicos | Derivado CC0 de `armas/desenvainar-2.mp3`, `armas/espada-1.ogg` y `armas/choque-1.ogg` | CC0 1.0 |
+| `momentos/momento-monstruo-herido.ogg` | Momentos épicos | Derivado CC0 de `impactos/golpe-hacha.ogg`, `monstruos/rugido-bestia.ogg` y `dolor/criatura-herida.ogg` | CC0 1.0 |
+| `momentos/momento-hechizo-devastador.ogg` | Momentos épicos | Derivado CC0 de `magia/hechizo-arcano.mp3`, `magia/fuego-magico.ogg` y `critico/critico-estallido.ogg` | CC0 1.0 |
+| `momentos/momento-pifia-ridicula.ogg` | Momentos épicos | Derivado CC0 de `fallo/fallo-aire-1.mp3`, `fallo/pifia-metal.ogg`, `fallo/pifia-torpe.ogg` y `dolor/gemido-2.mp3` | CC0 1.0 |
+| `momentos/momento-ataque-bestia.ogg` | Momentos épicos | Derivado CC0 de `monstruos/grunido-bestia.mp3`, `monstruos/mordisco.mp3`, `armas/espada-corte.ogg`, `impactos/golpe-hacha.ogg` y `monstruos/grunido-ogro.mp3` | CC0 1.0 |
+| `momentos/momento-muerte-enemigo.ogg` | Momentos épicos | Derivado CC0 de `impactos/golpe-seco-1.ogg`, `armas/espada-2.ogg`, `dolor/grito-2.mp3`, `fallo/pifia-torpe.ogg` y `impactos/golpe-seco-2.ogg` | CC0 1.0 |
+| `momentos/momento-duelo-aceros.ogg` | Momentos épicos | Derivado CC0 de `armas/choque-1.ogg`, `armas/espada-1.ogg`, `armas/choque-2.ogg` y `critico/critico-choque.ogg` | CC0 1.0 |

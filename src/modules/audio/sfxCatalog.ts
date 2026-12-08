@@ -2,6 +2,7 @@ import type { AssetItem } from '../../types/game';
 import type { ResolveAttackOutput } from '../dtp/dtpCalculator';
 
 export type SfxCategoryId =
+  | 'momentos'
   | 'armas'
   | 'impactos'
   | 'dolor'
@@ -17,6 +18,7 @@ export interface SfxCategoryMeta {
 }
 
 export const SFX_CATEGORIES: readonly SfxCategoryMeta[] = [
+  { id: 'momentos', label: 'Momentos épicos', emoji: '🎬' },
   { id: 'armas', label: 'Armas', emoji: '⚔️' },
   { id: 'impactos', label: 'Impactos', emoji: '💥' },
   { id: 'dolor', label: 'Dolor', emoji: '🩸' },
@@ -66,20 +68,23 @@ export function isCustomSfxAsset(asset: Pick<AssetItem, 'type' | 'tags'>): boole
   return asset.type === 'audio' && Array.isArray(asset.tags) && asset.tags.includes(SFX_ASSET_TAG);
 }
 
-const VALID_AUDIO_EXT_RE = /\.(mp3|ogg|wav|m4a|webm)$/i;
+const VALID_AUDIO_EXT_RE = /\.(mp3|ogg|wav|flac|m4a|webm)$/i;
+
+export function isSupportedCustomSfxFile(file: { name: string; type?: string }): boolean {
+  const isAudioMime = typeof file.type === 'string' && file.type.toLowerCase().startsWith('audio/');
+  const isAudioExt = VALID_AUDIO_EXT_RE.test(file.name || '');
+  return isAudioMime || isAudioExt;
+}
 
 export function validateCustomSfxFile(file: {
   name: string;
   size: number;
   type?: string;
 }): { ok: true } | { ok: false; error: string } {
-  const isAudioMime = typeof file.type === 'string' && file.type.toLowerCase().startsWith('audio/');
-  const isAudioExt = VALID_AUDIO_EXT_RE.test(file.name || '');
-
-  if (!isAudioMime && !isAudioExt) {
+  if (!isSupportedCustomSfxFile(file)) {
     return {
       ok: false,
-      error: `Formato no compatible (${file.name}). Usa archivos .mp3, .ogg, .wav o .m4a.`
+      error: `Formato no compatible (${file.name}). Usa archivos .mp3, .ogg, .wav, .flac o .m4a.`
     };
   }
 
@@ -115,6 +120,80 @@ export interface SfxEntry {
 }
 
 export const BUILTIN_SFX_LIST: readonly SfxEntry[] = [
+  // ── Momentos épicos (9 mezclas de 2–3 s con eco suave) ──────────────────
+  {
+    id: 'builtin:momento-critico-brutal',
+    name: 'Crítico brutal',
+    category: 'momentos',
+    source: 'builtin',
+    url: '/sfx/momentos/momento-critico-brutal.ogg',
+    keywords: ['momento', 'epico', 'critico', 'brutal', 'tajo', 'hueso', 'grito']
+  },
+  {
+    id: 'builtin:momento-golpe-demoledor',
+    name: 'Golpe demoledor',
+    category: 'momentos',
+    source: 'builtin',
+    url: '/sfx/momentos/momento-golpe-demoledor.ogg',
+    keywords: ['momento', 'epico', 'golpe', 'demoledor', 'escudo', 'gemido', 'daño']
+  },
+  {
+    id: 'builtin:momento-desenvainar-cargar',
+    name: 'Desenvainar y cargar',
+    category: 'momentos',
+    source: 'builtin',
+    url: '/sfx/momentos/momento-desenvainar-cargar.ogg',
+    keywords: ['momento', 'epico', 'desenvainar', 'cargar', 'choque', 'combate']
+  },
+  {
+    id: 'builtin:momento-monstruo-herido',
+    name: 'Monstruo herido',
+    category: 'momentos',
+    source: 'builtin',
+    url: '/sfx/momentos/momento-monstruo-herido.ogg',
+    keywords: ['momento', 'epico', 'monstruo', 'herido', 'rugido', 'criatura']
+  },
+  {
+    id: 'builtin:momento-hechizo-devastador',
+    name: 'Hechizo devastador',
+    category: 'momentos',
+    source: 'builtin',
+    url: '/sfx/momentos/momento-hechizo-devastador.ogg',
+    keywords: ['momento', 'epico', 'hechizo', 'devastador', 'magia', 'fuego', 'estallido']
+  },
+  {
+    id: 'builtin:momento-pifia-ridicula',
+    name: 'Pifia ridícula',
+    category: 'momentos',
+    source: 'builtin',
+    url: '/sfx/momentos/momento-pifia-ridicula.ogg',
+    keywords: ['momento', 'epico', 'pifia', 'ridicula', 'fallo', 'tropiezo']
+  },
+  {
+    id: 'builtin:momento-ataque-bestia',
+    name: 'Ataque de bestia',
+    category: 'momentos',
+    source: 'builtin',
+    url: '/sfx/momentos/momento-ataque-bestia.ogg',
+    keywords: ['momento', 'epico', 'bestia', 'mordisco', 'gruñido', 'desgarro']
+  },
+  {
+    id: 'builtin:momento-muerte-enemigo',
+    name: 'Muerte del enemigo',
+    category: 'momentos',
+    source: 'builtin',
+    url: '/sfx/momentos/momento-muerte-enemigo.ogg',
+    keywords: ['momento', 'epico', 'muerte', 'enemigo', 'grito', 'caida', 'remate']
+  },
+  {
+    id: 'builtin:momento-duelo-aceros',
+    name: 'Duelo de aceros',
+    category: 'momentos',
+    source: 'builtin',
+    url: '/sfx/momentos/momento-duelo-aceros.ogg',
+    keywords: ['momento', 'epico', 'duelo', 'aceros', 'espadas', 'choque']
+  },
+
   // ── Armas (8) ────────────────────────────────────────────────────────────
   {
     id: 'builtin:desenvainar-1',
@@ -496,36 +575,36 @@ export function getSuggestedSfxForAttackResult(
 
   if (!result) {
     return makeList([
-      { label: 'Desenvainar', id: 'builtin:desenvainar-2', cat: 'armas' },
-      { label: 'Espada', id: 'builtin:espada-1', cat: 'armas' },
-      { label: 'Choque', id: 'builtin:choque-1', cat: 'armas' }
+      { label: 'Cargar', id: 'builtin:momento-desenvainar-cargar', cat: 'momentos' },
+      { label: 'Duelo', id: 'builtin:momento-duelo-aceros', cat: 'momentos' },
+      { label: 'Espada', id: 'builtin:espada-1', cat: 'armas' }
     ]);
   }
 
-  // 1. Pifia
+  // 1. Pifia (priorizando Momento épico)
   if (result.type === 'pifia') {
     return makeList([
-      { label: 'Fallo', id: 'builtin:pifia-metal', cat: 'fallo' },
-      { label: 'Tropiezo', id: 'builtin:pifia-torpe', cat: 'fallo' },
-      { label: 'Al aire', id: 'builtin:fallo-aire-1', cat: 'fallo' }
+      { label: 'Fallo', id: 'builtin:momento-pifia-ridicula', cat: 'momentos' },
+      { label: 'Arma al suelo', id: 'builtin:pifia-metal', cat: 'fallo' },
+      { label: 'Tropiezo', id: 'builtin:pifia-torpe', cat: 'fallo' }
     ]);
   }
 
-  // 2. Crítico (con prioridad sobre daño alto)
+  // 2. Crítico (priorizando Momentos épicos)
   if (result.crit) {
     return makeList([
       {
         label: 'Crítico',
-        id: result.isMagic ? 'builtin:critico-estallido' : 'builtin:critico-tajo',
-        cat: 'critico'
+        id: result.isMagic ? 'builtin:momento-hechizo-devastador' : 'builtin:momento-critico-brutal',
+        cat: 'momentos'
       },
+      { label: 'Muerte', id: 'builtin:momento-muerte-enemigo', cat: 'momentos' },
       { label: 'Grito', id: 'builtin:grito-1', cat: 'dolor' },
       {
         label: result.isMagic ? 'Magia' : 'Hueso',
         id: result.isMagic ? 'builtin:fuego-magico' : 'builtin:hueso-crujido',
         cat: result.isMagic ? 'magia' : 'impactos'
-      },
-      { label: 'Golpe', id: 'builtin:golpe-seco-1', cat: 'impactos' }
+      }
     ]);
   }
 
@@ -533,22 +612,22 @@ export function getSuggestedSfxForAttackResult(
   if (result.type === 'fail' || result.pv <= 0) {
     return makeList([
       { label: 'Choque/escudo', id: 'builtin:escudo-1', cat: 'impactos' },
-      { label: 'Choque', id: 'builtin:choque-1', cat: 'armas' },
+      { label: 'Duelo', id: 'builtin:momento-duelo-aceros', cat: 'momentos' },
       { label: 'Al aire', id: 'builtin:fallo-aire-1', cat: 'fallo' }
     ]);
   }
 
-  // 4. Daño alto (>= 15 PV)
+  // 4. Daño alto (>= 15 PV, priorizando Momentos épicos)
   if (result.pv >= SFX_HIGH_DAMAGE_THRESHOLD) {
     return makeList([
-      { label: 'Golpe', id: 'builtin:golpe-seco-1', cat: 'impactos' },
-      { label: 'Gemido', id: 'builtin:gemido-1', cat: 'dolor' },
       {
-        label: result.isMagic ? 'Magia' : 'Espada',
-        id: result.isMagic ? 'builtin:hechizo-energia' : 'builtin:espada-1',
-        cat: result.isMagic ? 'magia' : 'armas'
+        label: 'Golpe',
+        id: result.isMagic ? 'builtin:momento-hechizo-devastador' : 'builtin:momento-golpe-demoledor',
+        cat: 'momentos'
       },
-      { label: 'Hueso', id: 'builtin:hueso-crujido', cat: 'impactos' }
+      { label: 'Monstruo', id: 'builtin:momento-monstruo-herido', cat: 'momentos' },
+      { label: 'Gemido', id: 'builtin:gemido-1', cat: 'dolor' },
+      { label: 'Bestia', id: 'builtin:momento-ataque-bestia', cat: 'momentos' }
     ]);
   }
 

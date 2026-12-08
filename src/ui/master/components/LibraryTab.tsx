@@ -24,6 +24,7 @@ import {
 } from '../../../modules/audio/sfxCatalog';
 import { sfxManager } from '../../../modules/audio/sfxManager';
 import { setCustomSfxAssetCategory, uploadCustomSfxAsset } from '../../../modules/audio/sfxUpload';
+import { CustomSfxUploadModal } from './CustomSfxUploadModal';
 
 export const LibraryTab: React.FC = () => {
   const [assets, setAssets] = useState<AssetItem[]>([]);
@@ -38,7 +39,8 @@ export const LibraryTab: React.FC = () => {
   const [assetToDelete, setAssetToDelete] = useState<AssetItem | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [newSfxCategory, setNewSfxCategory] = useState<SfxCategoryId>('impactos');
+  const [newSfxCategory, setNewSfxCategory] = useState<SfxCategoryId>('momentos');
+  const [pendingSfxFile, setPendingSfxFile] = useState<File | null>(null);
   const sfxFileInputRef = useRef<HTMLInputElement>(null);
 
   const game = useGameStore((s) => s.game);
@@ -302,8 +304,14 @@ export const LibraryTab: React.FC = () => {
           lower.endsWith('.mp3') ||
           lower.endsWith('.ogg') ||
           lower.endsWith('.wav') ||
+          lower.endsWith('.flac') ||
           lower.endsWith('.m4a')
         ) {
+          // Si viene un único audio, abrir la vista previa con recorte, normalización y escucha previa
+          if (files.length === 1) {
+            setPendingSfxFile(file);
+            break;
+          }
           const res = await uploadCustomSfxAsset(file, newSfxCategory, name);
           if (!res.ok && res.error) {
             setUploadError(res.error);
@@ -395,7 +403,7 @@ export const LibraryTab: React.FC = () => {
         ref={fileInputRef}
         type="file"
         multiple
-        accept=".uvtt,.dd2vtt,.df2vtt,.png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mp3,.ogg,.wav,.m4a"
+        accept=".uvtt,.dd2vtt,.df2vtt,.png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mp3,.ogg,.wav,.flac,.m4a"
         className="hidden"
         onChange={handleFileUpload}
       />
@@ -403,7 +411,7 @@ export const LibraryTab: React.FC = () => {
         ref={sfxFileInputRef}
         type="file"
         multiple
-        accept="audio/*,.mp3,.ogg,.wav,.m4a"
+        accept="audio/*,.mp3,.ogg,.wav,.flac,.m4a"
         className="hidden"
         onChange={handleFileUpload}
       />
@@ -484,7 +492,7 @@ export const LibraryTab: React.FC = () => {
         <div className="flex items-center justify-between gap-1.5">
           <span className="text-[10px] font-semibold text-sky-300 flex items-center gap-1">
             <Volume2 className="w-3.5 h-3.5" />
-            <span>Sonido propio (máx. 2 MB)</span>
+            <span>Sonido propio (.mp3/.ogg/.wav/.flac · auto &lt; 2 MB)</span>
           </span>
         </div>
         <div className="flex items-center gap-1.5">
@@ -504,7 +512,7 @@ export const LibraryTab: React.FC = () => {
             type="button"
             onClick={() => sfxFileInputRef.current?.click()}
             className="px-2 py-1 rounded bg-indigo-700 hover:bg-indigo-600 border border-indigo-500/70 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
-            title="Subir efecto de sonido (.mp3, .ogg, .wav, máx. 2 MB)"
+            title="Subir efecto de sonido (.mp3, .ogg, .wav, .flac; comprime y normaliza automáticamente)"
           >
             <Upload className="w-3 h-3" />
             <span>Subir SFX</span>
@@ -713,6 +721,14 @@ export const LibraryTab: React.FC = () => {
           </div>
         </div>
       )}
+      <CustomSfxUploadModal
+        file={pendingSfxFile}
+        initialCategory={newSfxCategory}
+        onClose={() => setPendingSfxFile(null)}
+        onUploaded={() => {
+          loadAssets();
+        }}
+      />
     </div>
   );
 };
