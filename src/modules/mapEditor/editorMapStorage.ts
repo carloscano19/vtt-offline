@@ -4,7 +4,7 @@
  *
  * IMPORTANTE:
  * - Las referencias a assets se guardan exclusivamente por `{ folderId, relativePath }`, nunca copiando imágenes.
- * - 100 % local en IndexedDB (nunca toca Supabase ni `db.assets`).
+ * - 100 % local en IndexedDB (nunca toca Supabase ni la Biblioteca del juego).
  */
 
 import { db, EditorMapRecord } from '../../db/dexie';

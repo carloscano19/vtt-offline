@@ -2,7 +2,7 @@
  * localEditorTextureLoader.ts — Carga bajo demanda de texturas locales a resolución completa
  * para PixiJS (con modo `repeat` sin costuras) desde carpetas conectadas por File System Access API.
  *
- * Nunca toca Supabase ni `db.assets`. Incluye caché LRU en memoria con limpieza automática.
+ * Nunca toca Supabase ni la Biblioteca del juego. Incluye caché LRU en memoria con limpieza automática.
  */
 
 import { Texture } from 'pixi.js';
