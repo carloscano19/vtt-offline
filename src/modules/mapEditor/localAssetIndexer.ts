@@ -16,10 +16,16 @@ import {
   EditorFolderRecord
 } from '../../db/dexie';
 import {
+  createEmptyDungeondraftTagLookup,
   deduceCategoryAndTags,
+  DungeondraftTagLookup,
   getNormalizedImageExtension,
-  isSupportedEditorImageFile
+  isSupportedEditorImageFile,
+  parseDungeondraftTagsJson
 } from './editorAssetCategories';
+
+/** Versión actual del esquema de clasificación (2 = packs Dungeondraft + .dungeondraft_tags). */
+export const EDITOR_INDEX_SCHEMA_VERSION = 2;
 
 export type FolderPermissionState = 'granted' | 'prompt' | 'denied';
 
@@ -32,6 +38,7 @@ export interface EditorFileLike {
   size: number;
   lastModified: number;
   slice?: Blob['slice'];
+  text?: () => Promise<string>;
 }
 
 export interface EditorFileHandleLike {
@@ -181,7 +188,8 @@ export async function addLocalAssetFolder(
     lastIndexedAt: null,
     assetCount: 0,
     totalBytes: 0,
-    indexStatus: 'idle'
+    indexStatus: 'idle',
+    indexSchemaVersion: EDITOR_INDEX_SCHEMA_VERSION
   };
 
   await db.editorFolders.put(record);
@@ -267,6 +275,67 @@ async function* iterateDirectoryChildren(
  * Si se interrumpe (cancelación o cierre de pestaña), la carpeta queda marcada como `'incomplete'`
  * (o `'indexing'` que se reconcilia a `'incomplete'` al volver) para poder reanudar con reindexado incremental.
  */
+/**
+ * Pre-escanea archivos `data/*.dungeondraft_tags` en la raíz del pack y en subcarpetas
+ * de primer nivel (por si el usuario conectó una carpeta contenedora de varios packs desempaquetados).
+ */
+async function scanDungeondraftTagsInFolder(
+  rootDir: EditorDirectoryHandleLike,
+  signal?: AbortSignal
+): Promise<DungeondraftTagLookup> {
+  const lookup = createEmptyDungeondraftTagLookup();
+
+  const readDataDir = async (dataDir: EditorDirectoryHandleLike, packPrefix: string) => {
+    try {
+      for await (const entry of iterateDirectoryChildren(dataDir)) {
+        if (signal?.aborted) return;
+        if (
+          entry.kind === 'file' &&
+          entry.name.toLowerCase().endsWith('.dungeondraft_tags')
+        ) {
+          try {
+            const f = await entry.getFile();
+            if (f && typeof (f as File).text === 'function') {
+              const txt = await (f as File).text();
+              parseDungeondraftTagsJson(txt, packPrefix, lookup);
+            }
+          } catch {
+            // ignorar archivo de etiquetas ilegible
+          }
+        }
+      }
+    } catch {
+      // ignorar si no se puede leer data/
+    }
+  };
+
+  try {
+    for await (const entry of iterateDirectoryChildren(rootDir)) {
+      if (signal?.aborted) break;
+      if (entry.kind !== 'directory') continue;
+      if (entry.name.toLowerCase() === 'data') {
+        await readDataDir(entry, '');
+      } else {
+        // Revisar si esta subcarpeta es un pack desempaquetado con su propia carpeta data/
+        try {
+          for await (const sub of iterateDirectoryChildren(entry)) {
+            if (signal?.aborted) break;
+            if (sub.kind === 'directory' && sub.name.toLowerCase() === 'data') {
+              await readDataDir(sub, entry.name);
+            }
+          }
+        } catch {
+          // ignorar
+        }
+      }
+    }
+  } catch {
+    // ignorar
+  }
+
+  return lookup;
+}
+
 export async function indexLocalFolder(
   folder: Pick<EditorFolderRecord, 'id' | 'name'> & { handle: EditorDirectoryHandleLike },
   options?: {
@@ -276,6 +345,8 @@ export async function indexLocalFolder(
     yieldBetweenBatches?: boolean;
     firstBatchSize?: number;
     batchSize?: number;
+    /** Fuerza reclasificar assets sin cambios (p. ej. al actualizar esquema a packs Dungeondraft). */
+    forceReclassify?: boolean;
   }
 ): Promise<IndexResult> {
   const signal = options?.signal;
@@ -284,6 +355,16 @@ export async function indexLocalFolder(
   const shouldYield = options?.yieldBetweenBatches !== false;
   const firstBatchSize = Math.max(1, options?.firstBatchSize ?? FIRST_FLUSH_BATCH_SIZE);
   const batchSize = Math.max(1, options?.batchSize ?? INDEX_BATCH_SIZE);
+
+  // 0. Comprobar si la carpeta requiere reclasificación por cambio de esquema (Fase 0 -> Fase 1 Dungeondraft)
+  const storedFolder = await db.editorFolders.get(folder.id);
+  const needsSchemaReclassify =
+    Boolean(options?.forceReclassify) ||
+    (storedFolder != null && (storedFolder.indexSchemaVersion ?? 1) < EDITOR_INDEX_SCHEMA_VERSION);
+
+  // 0b. Leer data/*.dungeondraft_tags antes de recorrer textures/
+  const ddTagLookup = await scanDungeondraftTagsInFolder(folder.handle, signal);
+  let detectedDungeondraftPack = ddTagLookup.filesLoaded > 0;
 
   // 1. Cargar índice actual de la carpeta para hacer reindexado incremental
   const existingRecords = await db.editorAssets.where('folderId').equals(folder.id).toArray();
@@ -434,10 +515,17 @@ export async function indexLocalFolder(
       scannedTotalBytes += sizeBytes;
 
       const prev = existingByPath.get(relPath);
-      if (prev && prev.sizeBytes === sizeBytes && prev.lastModified === lastModified) {
+      const fileUnchanged =
+        Boolean(prev) && prev!.sizeBytes === sizeBytes && prev!.lastModified === lastModified;
+      const missingToolType = Boolean(prev) && !prev!.toolType;
+
+      if (fileUnchanged && !needsSchemaReclassify && !missingToolType) {
         skippedUnchanged += 1;
       } else {
-        const deduced = deduceCategoryAndTags(relPath);
+        const deduced = deduceCategoryAndTags(relPath, ddTagLookup);
+        if (deduced.isDungeondraft) {
+          detectedDungeondraftPack = true;
+        }
         const id = makeEditorAssetId(folder.id, relPath);
         const record: EditorAssetRecord = {
           id,
@@ -449,9 +537,11 @@ export async function indexLocalFolder(
           sizeBytes,
           lastModified,
           category: deduced.category,
+          toolType: deduced.toolType,
           subcategory: deduced.subcategory,
           folderPath: deduced.folderPath,
           tags: deduced.tags,
+          ddTags: deduced.ddTags.length > 0 ? deduced.ddTags : undefined,
           width: prev && prev.sizeBytes === sizeBytes ? prev.width : undefined,
           height: prev && prev.sizeBytes === sizeBytes ? prev.height : undefined,
           isFavorite: prev ? prev.isFavorite : false,
@@ -463,7 +553,10 @@ export async function indexLocalFolder(
         if (prev) {
           updated += 1;
           savedTotalBytes += sizeBytes - (prev.sizeBytes || 0);
-          staleThumbnailIds.push(id);
+          // Solo invalidar miniatura si el archivo cambió realmente en disco
+          if (!fileUnchanged) {
+            staleThumbnailIds.push(id);
+          }
         } else {
           indexedNew += 1;
           savedAssetCount += 1;
@@ -518,7 +611,9 @@ export async function indexLocalFolder(
       lastIndexedAt: Date.now(),
       assetCount: savedAssetCount,
       totalBytes: savedTotalBytes,
-      indexStatus: 'complete'
+      indexStatus: 'complete',
+      indexSchemaVersion: EDITOR_INDEX_SCHEMA_VERSION,
+      isDungeondraftPack: detectedDungeondraftPack
     });
 
     emitProgress(true, true, false, removed);

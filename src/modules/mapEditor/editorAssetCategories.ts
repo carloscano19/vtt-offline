@@ -5,7 +5,186 @@
  * 100% local y puro (sin red, sin Supabase).
  */
 
-import type { EditorAssetCategory } from '../../db/dexie';
+import type { EditorAssetCategory, EditorAssetToolType } from '../../db/dexie';
+
+export const EDITOR_ASSET_TOOL_TYPES: readonly EditorAssetToolType[] = [
+  'terrain',
+  'pattern',
+  'wall',
+  'portal',
+  'path',
+  'tileset',
+  'object'
+];
+
+export const TOOL_TYPE_LABELS_ES: Record<EditorAssetToolType, string> = {
+  terrain: 'Terreno',
+  pattern: 'Patrón de suelo',
+  wall: 'Paredes',
+  portal: 'Puertas y ventanas',
+  path: 'Caminos',
+  tileset: 'Losetas',
+  object: 'Objetos'
+};
+
+const DUNGEONDRAFT_FOLDER_TO_TOOL: Record<string, EditorAssetToolType> = {
+  terrain: 'terrain',
+  patterns: 'pattern',
+  walls: 'wall',
+  portals: 'portal',
+  paths: 'path',
+  tilesets: 'tileset',
+  objects: 'object'
+};
+
+const DUNGEONDRAFT_META_TAGS = new Set([
+  'colorable',
+  'all',
+  'default',
+  'custom',
+  'misc',
+  'miscellaneous'
+]);
+
+export interface DungeondraftTagLookup {
+  /** Mapa de ruta relativa normalizada (en minúsculas, sin '/' inicial) -> etiquetas originales de Dungeondraft. */
+  byPath: Map<string, string[]>;
+  /** Mapa de etiqueta normalizada -> nombres de sets a los que pertenece (p. ej. "Tavern"). */
+  setsByTag: Map<string, string[]>;
+  /** Número total de archivos .dungeondraft_tags leídos. */
+  filesLoaded: number;
+}
+
+export function createEmptyDungeondraftTagLookup(): DungeondraftTagLookup {
+  return {
+    byPath: new Map(),
+    setsByTag: new Map(),
+    filesLoaded: 0
+  };
+}
+
+export function normalizeDungeondraftRelPath(rawPath: string): string {
+  return rawPath
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .replace(/\/+/g, '/')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Parsea el contenido JSON de un archivo `data/*.dungeondraft_tags` (formato Dungeondraft / Forgotten Adventures)
+ * y lo fusiona en `target`. Soporta packs en la raíz o anidados dentro de una subcarpeta (`packPrefix`).
+ */
+export function parseDungeondraftTagsJson(
+  jsonText: string,
+  packPrefix = '',
+  target: DungeondraftTagLookup = createEmptyDungeondraftTagLookup()
+): DungeondraftTagLookup {
+  let parsed: any;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    return target;
+  }
+  if (!parsed || typeof parsed !== 'object') return target;
+
+  const normPrefix = normalizeDungeondraftRelPath(packPrefix);
+
+  if (parsed.sets && typeof parsed.sets === 'object') {
+    for (const [setName, rawTagList] of Object.entries(parsed.sets)) {
+      if (!Array.isArray(rawTagList)) continue;
+      const cleanSet = String(setName).trim();
+      if (!cleanSet) continue;
+      for (const rawTag of rawTagList) {
+        const tagKey = normalizeSearchString(String(rawTag || '').trim());
+        if (!tagKey) continue;
+        const existing = target.setsByTag.get(tagKey) || [];
+        if (!existing.includes(cleanSet)) {
+          existing.push(cleanSet);
+          target.setsByTag.set(tagKey, existing);
+        }
+      }
+    }
+  }
+
+  if (parsed.tags && typeof parsed.tags === 'object') {
+    for (const [tagName, rawPaths] of Object.entries(parsed.tags)) {
+      if (!Array.isArray(rawPaths)) continue;
+      const cleanTag = String(tagName).trim();
+      if (!cleanTag) continue;
+
+      for (const rawPath of rawPaths) {
+        if (typeof rawPath !== 'string') continue;
+        const normItem = normalizeDungeondraftRelPath(rawPath);
+        if (!normItem) continue;
+
+        const fullKey = normPrefix ? `${normPrefix}/${normItem}` : normItem;
+        const list = target.byPath.get(fullKey) || [];
+        if (!list.includes(cleanTag)) {
+          list.push(cleanTag);
+          target.byPath.set(fullKey, list);
+        }
+      }
+    }
+  }
+
+  target.filesLoaded += 1;
+  return target;
+}
+
+/**
+ * Detecta si una ruta pertenece a un pack desempaquetado de Dungeondraft (`textures/<tipo>/...`).
+ */
+export function detectDungeondraftToolType(
+  relativePath: string
+): { toolType: EditorAssetToolType; ddFolderName: string; subPathAfterType: string[] } | null {
+  const normalizedPath = relativePath.replace(/\\/g, '/').replace(/^\/+/, '');
+  const parts = normalizedPath.split('/').filter(Boolean);
+  const dirSegments = parts.slice(0, -1);
+
+  for (let i = 0; i < dirSegments.length - 1; i++) {
+    if (dirSegments[i].toLowerCase() === 'textures') {
+      const nextSeg = dirSegments[i + 1].toLowerCase();
+      const mapped = DUNGEONDRAFT_FOLDER_TO_TOOL[nextSeg];
+      if (mapped) {
+        return {
+          toolType: mapped,
+          ddFolderName: nextSeg,
+          subPathAfterType: dirSegments.slice(i + 2)
+        };
+      }
+    }
+  }
+  return null;
+}
+
+export function inferFallbackToolType(
+  category: EditorAssetCategory,
+  relativePath: string
+): EditorAssetToolType {
+  const lower = normalizeSearchString(relativePath);
+  if (category === 'Walls') return 'wall';
+  if (category === 'Terrain' || category === 'Water') {
+    if (/\b(pattern|patterns|parquet|planks|tiles|baldosas|tablones)\b/.test(lower)) {
+      return 'pattern';
+    }
+    if (/\b(path|paths|road|roads|camino|caminos)\b/.test(lower)) {
+      return 'path';
+    }
+    return 'terrain';
+  }
+  if (category === 'Structures') {
+    if (/\b(door|doors|portal|portals|window|windows|puerta|ventana)\b/.test(lower)) {
+      return 'portal';
+    }
+    if (/\b(tileset|tilesets|loseta|losetas)\b/.test(lower)) {
+      return 'tileset';
+    }
+    return 'object';
+  }
+  return 'object';
+}
 
 export const EDITOR_ASSET_CATEGORIES: readonly EditorAssetCategory[] = [
   'Terrain',
@@ -517,47 +696,151 @@ function matchCategoryInTokens(tokens: readonly string[]): EditorAssetCategory |
 
 export interface DeducedAssetMetadata {
   category: EditorAssetCategory;
+  toolType: EditorAssetToolType;
   subcategory: string;
   folderPath: string;
   cleanName: string;
   tags: string[];
+  ddTags: string[];
+  isDungeondraft: boolean;
 }
 
 /**
- * Deduce categoría, subcarpeta, nombre limpio y etiquetas a partir de una ruta relativa.
- * Ejemplo: "Forgotten_Adventures/Terrain/Water/River_Bend_01.webp"
+ * Deduce tipo de herramienta, categoría, subcarpeta, nombre limpio y etiquetas
+ * a partir de una ruta relativa y (opcionalmente) el índice de `.dungeondraft_tags`.
+ *
+ * - Si la ruta tiene estructura de pack de Dungeondraft (`textures/<tipo>/...`), clasifica
+ *   por tipo de herramienta (`terrain`, `pattern`, `wall`, `portal`, `path`, `tileset`, `object`)
+ *   y enriquece con etiquetas y subcategorías de `data/*.dungeondraft_tags`.
+ * - Para carpetas que no sean de Dungeondraft, mantiene intacta la deducción por palabras clave.
  */
-export function deduceCategoryAndTags(relativePath: string): DeducedAssetMetadata {
+export function deduceCategoryAndTags(
+  relativePath: string,
+  ddTagLookup?: DungeondraftTagLookup | null
+): DeducedAssetMetadata {
   const normalizedPath = relativePath.replace(/\\/g, '/').replace(/^\/+/, '');
   const parts = normalizedPath.split('/').filter(Boolean);
   const fileName = parts[parts.length - 1] || normalizedPath;
   const dirSegments = parts.slice(0, -1);
 
   const folderPath = dirSegments.join('/');
-  const subcategory =
+  let subcategory =
     dirSegments.length > 0 ? cleanEditorAssetName(dirSegments[dirSegments.length - 1]) : '';
   const cleanName = cleanEditorAssetName(fileName);
 
-  // Deducción de categoría: revisamos carpetas de más específica (más profunda) a raíz,
-  // y si ninguna carpeta coincide, probamos el propio nombre del archivo.
-  let category: EditorAssetCategory = 'Other';
-  for (let i = dirSegments.length - 1; i >= 0; i--) {
-    const matched = matchCategoryInTokens(tokenizeSegment(dirSegments[i]));
-    if (matched) {
-      category = matched;
-      break;
+  const ddMatch = detectDungeondraftToolType(normalizedPath);
+  const ddTags: string[] = [];
+  const ddSetNames: string[] = [];
+
+  if (ddTagLookup && ddTagLookup.byPath.size > 0) {
+    const normFull = normalizeDungeondraftRelPath(normalizedPath);
+    const direct = ddTagLookup.byPath.get(normFull);
+    if (direct) {
+      for (const t of direct) {
+        if (!ddTags.includes(t)) ddTags.push(t);
+      }
+    } else {
+      // Fallback: intentar a partir de "textures/..." por si el pack estaba envuelto en otra carpeta
+      const texIdx = normFull.indexOf('textures/');
+      if (texIdx > 0) {
+        const fromTextures = ddTagLookup.byPath.get(normFull.slice(texIdx));
+        if (fromTextures) {
+          for (const t of fromTextures) {
+            if (!ddTags.includes(t)) ddTags.push(t);
+          }
+        }
+      }
     }
-  }
-  if (category === 'Other') {
-    const fromFile = matchCategoryInTokens(tokenizeSegment(cleanName));
-    if (fromFile) {
-      category = fromFile;
+
+    for (const tag of ddTags) {
+      const sets = ddTagLookup.setsByTag.get(normalizeSearchString(tag));
+      if (sets) {
+        for (const s of sets) {
+          if (!ddSetNames.includes(s)) ddSetNames.push(s);
+        }
+      }
     }
   }
 
-  // Construir conjunto de etiquetas a partir de carpetas + nombre + categoría
+  let category: EditorAssetCategory = 'Other';
+  let toolType: EditorAssetToolType;
+
+  if (ddMatch) {
+    toolType = ddMatch.toolType;
+    switch (ddMatch.toolType) {
+      case 'terrain':
+      case 'pattern':
+      case 'path':
+        category = 'Terrain';
+        break;
+      case 'wall':
+        category = 'Walls';
+        break;
+      case 'portal':
+      case 'tileset':
+        category = 'Structures';
+        break;
+      case 'object': {
+        // Para objetos de Dungeondraft deducir categoría semántica usando subcarpetas, ddTags y nombre
+        for (let i = ddMatch.subPathAfterType.length - 1; i >= 0; i--) {
+          const matched = matchCategoryInTokens(tokenizeSegment(ddMatch.subPathAfterType[i]));
+          if (matched) {
+            category = matched;
+            break;
+          }
+        }
+        if (category === 'Other' && ddTags.length > 0) {
+          for (const tag of ddTags) {
+            const matched = matchCategoryInTokens(tokenizeSegment(tag));
+            if (matched) {
+              category = matched;
+              break;
+            }
+          }
+        }
+        if (category === 'Other') {
+          const fromFile = matchCategoryInTokens(tokenizeSegment(cleanName));
+          category = fromFile || 'Furniture';
+        }
+        break;
+      }
+    }
+
+    // Subcategoría enriquecida para packs Dungeondraft:
+    // si no hay subcarpeta específica debajo de textures/<tipo>, usar la primera etiqueta útil de .dungeondraft_tags
+    if (ddMatch.subPathAfterType.length > 0) {
+      subcategory = cleanEditorAssetName(
+        ddMatch.subPathAfterType[ddMatch.subPathAfterType.length - 1]
+      );
+    } else if (ddTags.length > 0) {
+      const meaningfulTag =
+        ddTags.find((t) => !DUNGEONDRAFT_META_TAGS.has(normalizeSearchString(t))) || ddTags[0];
+      subcategory = cleanEditorAssetName(meaningfulTag);
+    } else {
+      subcategory = TOOL_TYPE_LABELS_ES[ddMatch.toolType];
+    }
+  } else {
+    // Deducción original intacta para carpetas que NO son packs de Dungeondraft
+    for (let i = dirSegments.length - 1; i >= 0; i--) {
+      const matched = matchCategoryInTokens(tokenizeSegment(dirSegments[i]));
+      if (matched) {
+        category = matched;
+        break;
+      }
+    }
+    if (category === 'Other') {
+      const fromFile = matchCategoryInTokens(tokenizeSegment(cleanName));
+      if (fromFile) {
+        category = fromFile;
+      }
+    }
+    toolType = inferFallbackToolType(category, normalizedPath);
+  }
+
+  // Construir conjunto de etiquetas a partir de carpetas + nombre + categoría + tipo + .dungeondraft_tags
   const tagSet = new Set<string>();
   tagSet.add(category.toLowerCase());
+  tagSet.add(toolType);
   for (const seg of dirSegments) {
     for (const tok of tokenizeSegment(seg)) {
       tagSet.add(tok);
@@ -566,12 +849,26 @@ export function deduceCategoryAndTags(relativePath: string): DeducedAssetMetadat
   for (const tok of tokenizeSegment(cleanName)) {
     tagSet.add(tok);
   }
+  for (const ddTag of ddTags) {
+    const normTag = normalizeSearchString(ddTag).trim();
+    if (normTag) tagSet.add(normTag);
+    for (const tok of tokenizeSegment(ddTag)) {
+      tagSet.add(tok);
+    }
+  }
+  for (const setName of ddSetNames) {
+    const normSet = normalizeSearchString(setName).trim();
+    if (normSet) tagSet.add(normSet);
+  }
 
   return {
     category,
+    toolType,
     subcategory,
     folderPath,
     cleanName,
-    tags: Array.from(tagSet)
+    tags: Array.from(tagSet),
+    ddTags,
+    isDungeondraft: Boolean(ddMatch)
   };
 }

@@ -4,8 +4,17 @@
  * Funciones puras y rápidas pensadas para escalar a decenas de miles de registros en memoria.
  */
 
-import type { EditorAssetCategory, EditorAssetRecord } from '../../db/dexie';
-import { EDITOR_ASSET_CATEGORIES, normalizeSearchString } from './editorAssetCategories';
+import type {
+  EditorAssetCategory,
+  EditorAssetRecord,
+  EditorAssetToolType
+} from '../../db/dexie';
+import {
+  EDITOR_ASSET_CATEGORIES,
+  EDITOR_ASSET_TOOL_TYPES,
+  inferFallbackToolType,
+  normalizeSearchString
+} from './editorAssetCategories';
 
 export interface CategorySubfolderNode {
   folderPath: string;
@@ -19,13 +28,39 @@ export interface CategoryTreeNode {
   subfolders: CategorySubfolderNode[];
 }
 
+export interface ToolTypeCountNode {
+  toolType: EditorAssetToolType;
+  count: number;
+}
+
 export interface EditorAssetFilterOptions {
   query?: string;
   category?: EditorAssetCategory | 'All';
+  toolType?: EditorAssetToolType | 'All';
   folderPath?: string | null;
   folderId?: string | null;
   mode?: 'all' | 'favorites' | 'recent';
   recentLimit?: number;
+}
+
+export function getEffectiveAssetToolType(asset: EditorAssetRecord): EditorAssetToolType {
+  return asset.toolType || inferFallbackToolType(asset.category, asset.relativePath);
+}
+
+/**
+ * Construye conteos por tipo de herramienta (Terreno, Patrón de suelo, Paredes, Puertas, Caminos, Losetas, Objetos).
+ */
+export function buildToolTypeCounts(assets: readonly EditorAssetRecord[]): ToolTypeCountNode[] {
+  const counts = new Map<EditorAssetToolType, number>();
+  for (const t of EDITOR_ASSET_TOOL_TYPES) counts.set(t, 0);
+  for (const asset of assets) {
+    const t = getEffectiveAssetToolType(asset);
+    counts.set(t, (counts.get(t) || 0) + 1);
+  }
+  return EDITOR_ASSET_TOOL_TYPES.map((toolType) => ({
+    toolType,
+    count: counts.get(toolType) || 0
+  }));
 }
 
 /**
@@ -90,6 +125,7 @@ export function filterEditorAssets(
   const {
     query = '',
     category = 'All',
+    toolType = 'All',
     folderPath = null,
     folderId = null,
     mode = 'all',
@@ -106,11 +142,13 @@ export function filterEditorAssets(
     if (mode === 'favorites' && !asset.isFavorite) continue;
     if (mode === 'recent' && !asset.lastUsedAt) continue;
     if (category && category !== 'All' && asset.category !== category) continue;
+    if (toolType && toolType !== 'All' && getEffectiveAssetToolType(asset) !== toolType) continue;
     if (folderPath && asset.folderPath !== folderPath) continue;
 
     if (queryTokens.length > 0) {
+      const ddTagsStr = Array.isArray(asset.ddTags) ? asset.ddTags.join(' ') : '';
       const haystack = normalizeSearchString(
-        `${asset.cleanName} ${asset.relativePath} ${asset.category} ${asset.tags.join(' ')}`
+        `${asset.cleanName} ${asset.relativePath} ${asset.category} ${asset.subcategory} ${ddTagsStr} ${asset.tags.join(' ')}`
       );
       let allMatch = true;
       for (const tok of queryTokens) {

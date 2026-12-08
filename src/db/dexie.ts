@@ -1,5 +1,8 @@
 import Dexie, { type Table } from 'dexie';
 import { AssetItem, GameState } from '../types/game';
+import type { EditorAssetToolType, EditorMapRecord } from '../types/mapEditor';
+
+export type { EditorAssetToolType, EditorMapRecord };
 
 export interface StoredGame {
   id: string;
@@ -36,6 +39,9 @@ export interface EditorFolderRecord {
   assetCount: number;
   totalBytes: number;
   indexStatus?: EditorFolderIndexStatus;
+  /** Versión del esquema de clasificación (2 = soporte de packs Dungeondraft + .dungeondraft_tags). */
+  indexSchemaVersion?: number;
+  isDungeondraftPack?: boolean;
 }
 
 export interface EditorAssetRecord {
@@ -48,9 +54,11 @@ export interface EditorAssetRecord {
   sizeBytes: number;
   lastModified: number;
   category: EditorAssetCategory;
+  toolType?: EditorAssetToolType;
   subcategory: string;
   folderPath: string;
   tags: string[];
+  ddTags?: string[];
   width?: number;
   height?: number;
   isFavorite: boolean;
@@ -76,6 +84,7 @@ export class VTTOfflineDatabase extends Dexie {
   editorFolders!: Table<EditorFolderRecord, string>;
   editorAssets!: Table<EditorAssetRecord, string>;
   editorThumbnails!: Table<EditorThumbnailRecord, string>;
+  editorMaps!: Table<EditorMapRecord, string>;
 
   constructor() {
     super('VTTOfflineDB');
@@ -94,6 +103,18 @@ export class VTTOfflineDatabase extends Dexie {
       editorFolders: 'id, name, addedAt',
       editorAssets: 'id, folderId, relativePath, category, cleanName, isFavorite, lastUsedAt, [folderId+relativePath], *tags',
       editorThumbnails: 'assetId, updatedAt'
+    });
+
+    // Versión 3: Fase 1 del Editor de Mapas (toolType en editorAssets + tabla local editorMaps)
+    this.version(3).stores({
+      assets: 'id, name, type, createdAt',
+      savedGames: 'id, name, updatedAt, createdAt',
+      autoSave: 'id, updatedAt',
+      editorFolders: 'id, name, addedAt',
+      editorAssets:
+        'id, folderId, relativePath, category, toolType, cleanName, isFavorite, lastUsedAt, [folderId+relativePath], *tags',
+      editorThumbnails: 'assetId, updatedAt',
+      editorMaps: 'id, name, updatedAt, createdAt'
     });
   }
 }
