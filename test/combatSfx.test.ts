@@ -260,6 +260,18 @@ describe('Efectos de sonido en combate (SFX)', () => {
     expect(largeCalcHtml).toContain('data-combat-sfx-bar="true"');
     expect(audioCtorSpy).not.toHaveBeenCalled();
 
+    // Verificar que la fila de sonido aparece justo debajo de las etiquetas del resultado y ENCIMA de la tabla de críticos
+    const calcSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src/ui/master/components/dtp/DtpCalculatorPanel.tsx'),
+      'utf8'
+    );
+    const critBadgeIdx = calcSrc.indexOf('⚡ Crítico {attackResult.crit}');
+    const sfxBarIdx = calcSrc.indexOf('<CombatSfxBar attackResult={attackResult}');
+    const inlineCritTableIdx = calcSrc.indexOf('/* CRÍTICO INLINE');
+    expect(critBadgeIdx).toBeGreaterThan(-1);
+    expect(sfxBarIdx).toBeGreaterThan(critBadgeIdx);
+    expect(inlineCritTableIdx).toBeGreaterThan(sfxBarIdx);
+
     // Buscador por texto y categoría
     const magicMatches = filterSfxEntries(BUILTIN_SFX_LIST, 'fuego', 'magia');
     expect(magicMatches.length).toBeGreaterThan(0);

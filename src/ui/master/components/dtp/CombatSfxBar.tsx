@@ -213,7 +213,7 @@ export const CombatSfxBar: React.FC<CombatSfxBarProps> = ({ attackResult, largeM
         </button>
 
         {dropdownOpen && (
-          <div className="absolute left-0 right-0 bottom-full mb-1 z-40 bg-slate-900 border border-slate-600 rounded-lg shadow-2xl p-2 space-y-2">
+          <div className="absolute left-0 right-0 top-full mt-1 z-40 bg-slate-900 border border-slate-600 rounded-lg shadow-2xl p-2 space-y-2">
             {/* Buscador */}
             <div className="relative">
               <Search className="w-3.5 h-3.5 absolute left-2 top-2 text-slate-400" />
