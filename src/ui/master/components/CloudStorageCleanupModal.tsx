@@ -3,24 +3,33 @@ import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   CheckCircle2,
+  Flag,
   HardDrive,
   Loader2,
   RefreshCw,
+  ShieldCheck,
   Trash2,
   X
 } from 'lucide-react';
 import {
   CloudAssetUsageEntry,
   CloudCleanupFilter,
+  CloudCleanupGameSourceSummary,
+  CloudCleanupTypeFilter,
   LARGE_ASSET_THRESHOLD_BYTES,
+  computeEndAdventureCandidates,
   computeSelectedFreedBytes,
+  deleteEndAdventureAssets,
   deleteUnusedCloudAssets,
   fetchCloudAssetUsageReport,
   filterCloudAssetUsage,
   formatAssetMb,
   formatCloudAssetDate,
-  getAssetTypeLabel
+  getAssetTypeLabel,
+  getSelectableUnusedIds,
+  toggleAssetKeepProtection
 } from '../../../modules/sync/cloudStorageCleanup';
+import { resolveAssetProtection } from '../../../modules/sync/assetProtection';
 import { useUIStore } from '../../../stores/useUIStore';
 
 interface CloudStorageCleanupModalProps {
@@ -37,32 +46,60 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
   const addToast = useUIStore((s) => s.addToast);
 
   const [items, setItems] = useState<CloudAssetUsageEntry[]>([]);
+  const [gameSources, setGameSources] = useState<CloudCleanupGameSourceSummary[]>([]);
   const [totalBytes, setTotalBytes] = useState(0);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [incompleteUsageScan, setIncompleteUsageScan] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [filter, setFilter] = useState<CloudCleanupFilter>('all');
+  const [typeFilter, setTypeFilter] = useState<CloudCleanupTypeFilter>('all');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [togglingPinId, setTogglingPinId] = useState<string | null>(null);
+
+  // Estado del flujo guiado "Terminar aventura"
+  const [endAdventureOpen, setEndAdventureOpen] = useState(false);
+  const [keepGameSourceIds, setKeepGameSourceIds] = useState<Set<string>>(() => new Set(['current']));
+  const [includeUnusedMedia, setIncludeUnusedMedia] = useState(false);
+  const [confirmingEndAdventure, setConfirmingEndAdventure] = useState(false);
 
   const loadReport = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
     setConfirmingDelete(false);
+    setConfirmingEndAdventure(false);
     try {
       const report = await fetchCloudAssetUsageReport();
       setItems(report.items);
+      setGameSources(report.gameSources);
       setTotalBytes(report.totalBytes);
       setWarnings(report.warnings);
       setIncompleteUsageScan(report.incompleteUsageScan);
-      // Limpiar selección de IDs que ya no existen o ahora están en uso
+
+      // Por defecto en "Terminar aventura", conservar la partida abierta ahora
+      setKeepGameSourceIds((prev) => {
+        const validIds = new Set(report.gameSources.map((s) => s.id));
+        const kept = new Set<string>();
+        for (const id of prev) {
+          if (validIds.has(id)) kept.add(id);
+        }
+        if (kept.size === 0) {
+          const current = report.gameSources.find((s) => s.isCurrentGame);
+          if (current) kept.add(current.id);
+        }
+        return kept;
+      });
+
+      // Limpiar selección de IDs que ya no existen, están en uso o están protegidos
       setSelectedIds((prev) => {
         const next = new Set<string>();
-        const unusedIds = new Set(report.items.filter((i) => !i.inUse).map((i) => i.id));
+        const selectableIds = new Set(
+          report.items.filter((i) => !i.inUse && !i.isProtected).map((i) => i.id)
+        );
         for (const id of prev) {
-          if (unusedIds.has(id)) next.add(id);
+          if (selectableIds.has(id)) next.add(id);
         }
         return next;
       });
@@ -77,7 +114,12 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
     if (!isOpen) return;
     setSelectedIds(new Set());
     setFilter('all');
+    setTypeFilter('all');
     setConfirmingDelete(false);
+    setEndAdventureOpen(false);
+    setIncludeUnusedMedia(false);
+    setConfirmingEndAdventure(false);
+    setKeepGameSourceIds(new Set(['current']));
     loadReport();
   }, [isOpen, loadReport]);
 
@@ -94,8 +136,8 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
   }, [isOpen, isDeleting, onClose]);
 
   const filteredItems = useMemo(
-    () => filterCloudAssetUsage(items, filter),
-    [items, filter]
+    () => filterCloudAssetUsage(items, filter, typeFilter),
+    [items, filter, typeFilter]
   );
 
   const unusedCount = useMemo(() => items.filter((i) => !i.inUse).length, [items]);
@@ -103,19 +145,36 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
     () => items.filter((i) => i.sizeBytes > LARGE_ASSET_THRESHOLD_BYTES).length,
     [items]
   );
+  const typeCounts = useMemo(() => {
+    const counts = { map: 0, image: 0, video: 0, audio: 0 };
+    for (const item of items) {
+      counts[item.cleanupCategory] += 1;
+    }
+    return counts;
+  }, [items]);
 
   const freedBytes = useMemo(
     () => computeSelectedFreedBytes(items, selectedIds),
     [items, selectedIds]
   );
 
-  const visibleUnusedIds = useMemo(
-    () => filteredItems.filter((i) => !i.inUse).map((i) => i.id),
-    [filteredItems]
+  const visibleSelectableUnusedIds = useMemo(
+    () => getSelectableUnusedIds(items, filter, typeFilter),
+    [items, filter, typeFilter]
+  );
+
+  const endAdventureCandidates = useMemo(
+    () => computeEndAdventureCandidates(items, keepGameSourceIds, includeUnusedMedia),
+    [items, keepGameSourceIds, includeUnusedMedia]
+  );
+
+  const endAdventureFreedBytes = useMemo(
+    () => endAdventureCandidates.reduce((sum, item) => sum + item.sizeBytes, 0),
+    [endAdventureCandidates]
   );
 
   const toggleSelect = (item: CloudAssetUsageEntry) => {
-    if (item.inUse || incompleteUsageScan || isDeleting) return;
+    if (item.inUse || item.isProtected || incompleteUsageScan || isDeleting) return;
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(item.id)) {
@@ -128,13 +187,61 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
     setConfirmingDelete(false);
   };
 
+  const handleTogglePin = async (item: CloudAssetUsageEntry) => {
+    if (togglingPinId || isDeleting) return;
+    setTogglingPinId(item.id);
+    try {
+      const hasAuto = item.autoProtectionReasons.length > 0;
+      const nextTags = await toggleAssetKeepProtection(
+        item.id,
+        item.tags,
+        item.protectionMode,
+        hasAuto
+      );
+      const nextProt = resolveAssetProtection(
+        nextTags,
+        hasAuto
+          ? {
+              playerToken: item.autoProtectionReasons.includes('Token de jugador'),
+              bestiaryToken: item.autoProtectionReasons.includes('Vinculado al bestiario'),
+              reasons: item.autoProtectionReasons
+            }
+          : null
+      );
+
+      setItems((prev) =>
+        prev.map((row) =>
+          row.id === item.id
+            ? {
+                ...row,
+                tags: nextTags,
+                isProtected: nextProt.isProtected,
+                protectionMode: nextProt.mode,
+                protectionReason: nextProt.reason
+              }
+            : row
+        )
+      );
+
+      if (nextProt.isProtected) {
+        setSelectedIds((prev) => {
+          if (!prev.has(item.id)) return prev;
+          const next = new Set(prev);
+          next.delete(item.id);
+          return next;
+        });
+      }
+      setConfirmingDelete(false);
+      setConfirmingEndAdventure(false);
+    } finally {
+      setTogglingPinId(null);
+    }
+  };
+
   const handleSelectAllVisibleUnused = () => {
     if (incompleteUsageScan || isDeleting) return;
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      for (const id of visibleUnusedIds) next.add(id);
-      return next;
-    });
+    // Selecciona ÚNICAMENTE lo visible con los filtros actuales y nunca lo protegido
+    setSelectedIds(new Set(visibleSelectableUnusedIds));
     setConfirmingDelete(false);
   };
 
@@ -162,6 +269,52 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
       if (res.failedIds.length > 0) {
         addToast(
           `No se pudieron borrar ${res.failedIds.length} archivo(s). Reintenta más tarde.`,
+          'warning',
+          3500
+        );
+      }
+
+      await loadReport();
+      onDeleted?.();
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleToggleKeepGameSource = (sourceId: string) => {
+    setKeepGameSourceIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(sourceId)) {
+        next.delete(sourceId);
+      } else {
+        next.add(sourceId);
+      }
+      return next;
+    });
+    setConfirmingEndAdventure(false);
+  };
+
+  const handleConfirmEndAdventure = async () => {
+    if (endAdventureCandidates.length === 0 || incompleteUsageScan || isDeleting) return;
+    setIsDeleting(true);
+    try {
+      const res = await deleteEndAdventureAssets(
+        items,
+        keepGameSourceIds,
+        includeUnusedMedia
+      );
+      setConfirmingEndAdventure(false);
+
+      if (res.deletedIds.length > 0) {
+        addToast(
+          `Aventura limpiada: borrados ${res.deletedIds.length} archivo(s) (${formatAssetMb(res.freedBytes)} liberados)`,
+          'success',
+          4000
+        );
+      }
+      if (res.failedIds.length > 0) {
+        addToast(
+          `No se pudieron borrar ${res.failedIds.length} archivo(s).`,
           'warning',
           3500
         );
@@ -207,6 +360,24 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
+              onClick={() => {
+                setEndAdventureOpen((v) => !v);
+                setConfirmingDelete(false);
+                setConfirmingEndAdventure(false);
+              }}
+              disabled={loading || isDeleting}
+              className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                endAdventureOpen
+                  ? 'bg-amber-600 hover:bg-amber-500 text-white'
+                  : 'bg-amber-950/70 hover:bg-amber-900/80 border border-amber-600/60 text-amber-200'
+              }`}
+              title="Limpiar mapas antiguos de aventuras terminadas conservando las partidas elegidas"
+            >
+              <Flag className="w-3.5 h-3.5" />
+              <span>Terminar aventura</span>
+            </button>
+            <button
+              type="button"
               onClick={loadReport}
               disabled={loading || isDeleting}
               className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-xs text-slate-200 flex items-center gap-1.5 cursor-pointer"
@@ -227,8 +398,163 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
           </div>
         </div>
 
+        {/* Panel guiado "Terminar aventura" */}
+        {endAdventureOpen && (
+          <div className="px-4 py-3 bg-amber-950/25 border-b border-amber-700/50 space-y-3 text-xs">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="font-bold text-amber-200 flex items-center gap-1.5">
+                  <Flag className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Terminar aventura · Limpieza rápida de mapas</span>
+                </div>
+                <p className="text-[11px] text-slate-300 mt-0.5">
+                  Selecciona qué partidas quieres conservar. Por defecto solo se borrarán <strong>Mapas</strong> que no usen esas partidas y nunca archivos con 📌 Protegido.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setEndAdventureOpen(false);
+                  setConfirmingEndAdventure(false);
+                }}
+                className="text-slate-400 hover:text-white text-[11px] px-2 py-0.5 rounded bg-slate-800/80 cursor-pointer shrink-0"
+              >
+                Cerrar asistente
+              </button>
+            </div>
+
+            {/* Partidas a conservar */}
+            <div className="space-y-1">
+              <div className="text-[11px] font-semibold text-slate-300">
+                Partidas a conservar:
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {gameSources.map((src) => {
+                  const checked = keepGameSourceIds.has(src.id);
+                  return (
+                    <label
+                      key={src.id}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] cursor-pointer transition-colors ${
+                        checked
+                          ? 'bg-emerald-950/60 border-emerald-500/60 text-emerald-200'
+                          : 'bg-slate-900/80 border-slate-700 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={isDeleting}
+                        onChange={() => handleToggleKeepGameSource(src.id)}
+                        className="accent-emerald-500 w-3.5 h-3.5"
+                      />
+                      <span>{src.label}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Casilla opcional para incluir imágenes y vídeos sin usar ni 📌 */}
+            <label className="inline-flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={includeUnusedMedia}
+                disabled={isDeleting}
+                onChange={(e) => {
+                  setIncludeUnusedMedia(e.target.checked);
+                  setConfirmingEndAdventure(false);
+                }}
+                className="accent-amber-500 w-3.5 h-3.5"
+              />
+              <span>Incluir también imágenes y vídeos sin usar y sin 📌</span>
+            </label>
+
+            {/* Vista previa de la lista y MB a liberar */}
+            <div className="rounded-lg bg-slate-950/80 border border-slate-800 p-2.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-300">
+                  Se borrarían <strong className="text-white">{endAdventureCandidates.length}</strong> archivo(s) · Se liberan:{' '}
+                  <strong className="text-emerald-300 font-mono">{formatAssetMb(endAdventureFreedBytes)}</strong>
+                </span>
+                <button
+                  type="button"
+                  disabled={
+                    endAdventureCandidates.length === 0 || incompleteUsageScan || isDeleting
+                  }
+                  onClick={() => setConfirmingEndAdventure(true)}
+                  className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>
+                    Borrar {endAdventureCandidates.length} ({formatAssetMb(endAdventureFreedBytes)})
+                  </span>
+                </button>
+              </div>
+
+              {endAdventureCandidates.length === 0 ? (
+                <p className="text-[11px] text-slate-400">
+                  No hay archivos elegibles para borrar con las partidas seleccionadas.
+                </p>
+              ) : (
+                <div className="max-h-28 overflow-y-auto space-y-1 pr-1">
+                  {endAdventureCandidates.map((cand) => (
+                    <div
+                      key={cand.id}
+                      className="flex items-center justify-between gap-2 text-[11px] px-2 py-1 rounded bg-slate-900/90 border border-slate-800/80"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="px-1.5 py-0.5 rounded bg-slate-800 text-[10px] text-slate-300 shrink-0">
+                          {getAssetTypeLabel(cand.type, cand.mimeType)}
+                        </span>
+                        <span className="truncate text-slate-200" title={cand.name}>
+                          {cand.name}
+                        </span>
+                      </div>
+                      <span className="font-mono text-amber-300 shrink-0">
+                        {formatAssetMb(cand.sizeBytes)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Confirmación antes de borrar en Terminar aventura */}
+              {confirmingEndAdventure && endAdventureCandidates.length > 0 && (
+                <div className="rounded-lg bg-rose-950/85 border border-rose-500/70 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-100">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    <span>
+                      ¿Confirmas borrar definitivamente <strong>{endAdventureCandidates.length}</strong> archivo(s) y liberar{' '}
+                      <strong>{formatAssetMb(endAdventureFreedBytes)}</strong>? Esta acción no se puede deshacer.
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isDeleting}
+                      onClick={() => setConfirmingEndAdventure(false)}
+                      className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isDeleting}
+                      onClick={handleConfirmEndAdventure}
+                      className="px-3 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white font-semibold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {isDeleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                      <span>{isDeleting ? 'Borrando...' : 'Sí, confirmar borrado'}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Resumen de espacio a liberar + filtros + acción de borrado */}
-        <div className="px-4 py-2.5 bg-slate-900/95 border-b border-slate-800 space-y-2.5">
+        <div className="px-4 py-2.5 bg-slate-900/95 border-b border-slate-800 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             {/* Total a liberar */}
             <div className="flex items-center gap-2 text-xs">
@@ -249,14 +575,14 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
 
             {/* Botón Borrar seleccionados */}
             <div className="flex items-center gap-1.5">
-              {visibleUnusedIds.length > 0 && !incompleteUsageScan && (
+              {visibleSelectableUnusedIds.length > 0 && !incompleteUsageScan && (
                 <button
                   type="button"
                   onClick={handleSelectAllVisibleUnused}
                   disabled={isDeleting}
                   className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs cursor-pointer"
                 >
-                  Seleccionar sin usar ({visibleUnusedIds.length})
+                  Seleccionar sin usar ({visibleSelectableUnusedIds.length})
                 </button>
               )}
               {selectedIds.size > 0 && (
@@ -264,7 +590,7 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
                   type="button"
                   onClick={handleClearSelection}
                   disabled={isDeleting}
-                  className="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white text-xs cursor-pointer"
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white text-xs cursor-pointer"
                 >
                   Limpiar
                 </button>
@@ -281,7 +607,7 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
             </div>
           </div>
 
-          {/* Filtros */}
+          {/* Filtros de estado/tamaño */}
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             {(
               [
@@ -301,6 +627,32 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
                 }`}
               >
                 {f.label}
+              </button>
+            ))}
+
+            <span className="h-4 w-px bg-slate-700 mx-1 hidden sm:inline-block" aria-hidden="true" />
+
+            {/* Filtros por tipo */}
+            {(
+              [
+                { id: 'all', label: 'Todos los tipos' },
+                { id: 'map', label: `Mapas (${typeCounts.map})` },
+                { id: 'image', label: `Imágenes/tokens (${typeCounts.image})` },
+                { id: 'video', label: `Vídeos (${typeCounts.video})` },
+                { id: 'audio', label: `Audio (${typeCounts.audio})` }
+              ] as const
+            ).map((tf) => (
+              <button
+                key={tf.id}
+                type="button"
+                onClick={() => setTypeFilter(tf.id)}
+                className={`px-2.5 py-1 rounded-full font-semibold transition-colors cursor-pointer ${
+                  typeFilter === tf.id
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-slate-800/90 hover:bg-slate-700 text-slate-300'
+                }`}
+              >
+                {tf.label}
               </button>
             ))}
           </div>
@@ -369,40 +721,57 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
           ) : (
             <div className="space-y-1.5">
               {filteredItems.map((item) => {
-                const isSelected = selectedIds.has(item.id);
-                const checkboxDisabled = item.inUse || incompleteUsageScan || isDeleting;
+                const isSelected = selectedIds.has(item.id) && !item.isProtected && !item.inUse;
+                const checkboxDisabled =
+                  item.inUse || item.isProtected || incompleteUsageScan || isDeleting;
                 const usedInSummary = item.usedIn.join(', ');
+                const isPinBusy = togglingPinId === item.id;
 
                 return (
-                  <label
+                  <div
                     key={item.id}
                     className={`flex items-start gap-3 p-2.5 rounded-lg border transition-colors ${
-                      item.inUse
-                        ? 'bg-slate-950/50 border-slate-800/80 opacity-85 cursor-not-allowed'
+                      item.isProtected
+                        ? 'bg-indigo-950/30 border-indigo-700/50'
+                        : item.inUse
+                        ? 'bg-slate-950/50 border-slate-800/80 opacity-85'
                         : isSelected
-                        ? 'bg-rose-950/35 border-rose-500/60 cursor-pointer'
-                        : 'bg-slate-950/80 border-slate-800 hover:border-slate-600 cursor-pointer'
+                        ? 'bg-rose-950/35 border-rose-500/60'
+                        : 'bg-slate-950/80 border-slate-800 hover:border-slate-600'
                     }`}
                   >
-                    <input
-                      type="checkbox"
-                      checked={isSelected}
-                      disabled={checkboxDisabled}
-                      onChange={() => toggleSelect(item)}
-                      aria-label={`Seleccionar ${item.name}`}
+                    <label
+                      className={`mt-0.5 flex items-center gap-1.5 shrink-0 ${
+                        checkboxDisabled ? 'cursor-not-allowed' : 'cursor-pointer'
+                      }`}
                       title={
-                        item.inUse
+                        item.isProtected
+                          ? `Protegido (${item.protectionReason || 'Conservar'})`
+                          : item.inUse
                           ? `No se puede borrar: en uso en ${usedInSummary}`
                           : 'Seleccionar para borrar'
                       }
-                      className="mt-1 w-4 h-4 accent-rose-500 disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
-                    />
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        disabled={checkboxDisabled}
+                        onChange={() => toggleSelect(item)}
+                        aria-label={`Seleccionar ${item.name}`}
+                        className="w-4 h-4 accent-rose-500 disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                      />
+                      {item.isProtected && (
+                        <span className="text-[10px] font-semibold text-indigo-300">
+                          Protegido
+                        </span>
+                      )}
+                    </label>
 
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                           <span
-                            className="text-xs font-bold text-white truncate max-w-[340px]"
+                            className="text-xs font-bold text-white truncate max-w-[300px]"
                             title={item.name}
                           >
                             {item.name}
@@ -410,6 +779,28 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
                           <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] text-slate-300 shrink-0">
                             {getAssetTypeLabel(item.type, item.mimeType)}
                           </span>
+                          {item.protectionMode === 'manual' && (
+                            <span
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-950/90 border border-indigo-500/60 text-[10px] font-semibold text-indigo-200 shrink-0"
+                              title="Marcado para conservar"
+                            >
+                              <ShieldCheck className="w-3 h-3" />
+                              <span>📌 Protegido</span>
+                            </span>
+                          )}
+                          {item.protectionMode === 'auto' && (
+                            <span
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-950/90 border border-sky-500/60 text-[10px] font-semibold text-sky-200 shrink-0"
+                              title={`Protección automática: ${item.protectionReason}`}
+                            >
+                              <span>📌 auto</span>
+                              {item.protectionReason && (
+                                <span className="text-sky-300/90 font-normal">
+                                  · {item.protectionReason}
+                                </span>
+                              )}
+                            </span>
+                          )}
                           {item.inUse ? (
                             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-950/80 border border-emerald-600/60 text-[10px] font-semibold text-emerald-300 shrink-0">
                               <CheckCircle2 className="w-3 h-3" />
@@ -422,7 +813,31 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
                           )}
                         </div>
 
-                        <div className="flex items-center gap-3 text-[11px] font-mono shrink-0">
+                        <div className="flex items-center gap-2.5 text-[11px] font-mono shrink-0">
+                          <button
+                            type="button"
+                            disabled={isPinBusy || isDeleting}
+                            onClick={() => handleTogglePin(item)}
+                            aria-label={
+                              item.isProtected
+                                ? `Quitar protección a ${item.name}`
+                                : `Proteger ${item.name} para conservar`
+                            }
+                            title={
+                              item.protectionMode === 'auto'
+                                ? `Quitar protección automática (${item.protectionReason})`
+                                : item.protectionMode === 'manual'
+                                ? 'Quitar marca 📌 Conservar'
+                                : 'Marcar con 📌 para conservar (nunca se borra en limpiezas)'
+                            }
+                            className={`px-1.5 py-0.5 rounded border text-[11px] font-sans transition-colors cursor-pointer disabled:opacity-50 ${
+                              item.isProtected
+                                ? 'bg-indigo-600/35 border-indigo-400/70 text-indigo-100 hover:bg-indigo-600/55'
+                                : 'bg-slate-800/80 border-slate-700 text-slate-400 hover:text-white hover:border-slate-500'
+                            }`}
+                          >
+                            {isPinBusy ? '…' : '📌'}
+                          </button>
                           <span
                             className={`font-bold ${
                               item.sizeBytes > LARGE_ASSET_THRESHOLD_BYTES
@@ -444,7 +859,7 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
                         </div>
                       )}
                     </div>
-                  </label>
+                  </div>
                 );
               })}
             </div>

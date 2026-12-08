@@ -1,7 +1,9 @@
-import { saveAsset, updateAssetTags } from '../../db/dexie';
+import { getAsset, saveAsset, updateAssetTags } from '../../db/dexie';
 import type { AssetItem } from '../../types/game';
 import { cloudSync } from '../sync/cloudSync';
 import {
+  SFX_ASSET_TAG,
+  SFX_CATEGORY_TAG_PREFIX,
   SFX_CUSTOM_MAX_BYTES,
   SfxCategoryId,
   buildCustomSfxTags,
@@ -146,7 +148,11 @@ export async function setCustomSfxAssetCategory(
   assetId: string,
   category: SfxCategoryId
 ): Promise<void> {
-  const tags = buildCustomSfxTags(category);
+  const existing = await getAsset(assetId);
+  const preserved = (existing?.tags || []).filter(
+    (t) => t !== SFX_ASSET_TAG && !t.startsWith(SFX_CATEGORY_TAG_PREFIX)
+  );
+  const tags = [...preserved, ...buildCustomSfxTags(category)];
   await updateAssetTags(assetId, tags);
   if (cloudSync.isCloudEligible('audio')) {
     cloudSync.enqueueUpload(assetId);

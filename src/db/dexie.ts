@@ -1,5 +1,6 @@
 import Dexie, { type Table } from 'dexie';
 import { AssetItem, GameState } from '../types/game';
+import { isInternalMetadataTag } from '../modules/sync/assetProtection';
 
 export interface StoredGame {
   id: string;
@@ -52,7 +53,13 @@ export async function searchAssets(query: string): Promise<AssetItem[]> {
   if (!q) return getAllAssets();
 
   return await db.assets
-    .filter((asset) => Boolean(asset.name.toLowerCase().includes(q) || (asset.tags && asset.tags.some((t) => t.toLowerCase().includes(q)))))
+    .filter((asset) =>
+      Boolean(
+        asset.name.toLowerCase().includes(q) ||
+          (asset.tags &&
+            asset.tags.some((t) => !isInternalMetadataTag(t) && t.toLowerCase().includes(q)))
+      )
+    )
     .toArray();
 }
 

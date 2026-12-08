@@ -1,13 +1,24 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useMemo, useState, useRef } from 'react';
 import { getAllAssets, searchAssets, updateAssetName, saveAsset } from '../../../db/dexie';
-import { AssetItem } from '../../../types/game';
+import { AssetItem, GameState } from '../../../types/game';
 import { useGameStore } from '../../../stores/useGameStore';
 import { Search, Upload, Trash2, Edit2, Check, Plus, Film, Cloud, CloudOff, RefreshCw, AlertTriangle, KeyRound, Volume2, Play } from 'lucide-react';
 import { parseUVTT } from '../../../modules/import/uvttParser';
 import { Entity } from '../../../types/entity';
 import { parseColor, colorToHex } from '../../../utils/color';
-import { cloudSync, SyncStatus } from '../../../modules/sync/cloudSync';
-import { onCloudStorageChanged } from '../../../modules/sync/cloudStorageCleanup';
+import { cloudSync, formatStorageBytes, SyncStatus } from '../../../modules/sync/cloudSync';
+import {
+  fetchOtherSavedGamesForLibrary,
+  formatCloudAssetDate,
+  onCloudStorageChanged,
+  toggleAssetKeepProtection
+} from '../../../modules/sync/cloudStorageCleanup';
+import {
+  buildLibraryAssetUsageIndex,
+  countAssetsByNormalizedName,
+  getEntityWorldCenter,
+  resolveAssetProtection
+} from '../../../modules/sync/assetProtection';
 import { authManager } from '../../../modules/auth/authManager';
 import { AuthModal } from './AuthModal';
 import { StorageIndicator } from './StorageIndicator';
@@ -26,8 +37,23 @@ import { sfxManager } from '../../../modules/audio/sfxManager';
 import { setCustomSfxAssetCategory, uploadCustomSfxAsset } from '../../../modules/audio/sfxUpload';
 import { CustomSfxUploadModal } from './CustomSfxUploadModal';
 
-export const LibraryTab: React.FC = () => {
-  const [assets, setAssets] = useState<AssetItem[]>([]);
+export interface LibraryTabProps {
+  /** Opcional (útil para tests SSR): lista inicial de assets sin esperar a IndexedDB. */
+  initialAssets?: AssetItem[];
+  /** Opcional (útil para tests SSR): otras partidas guardadas precargadas. */
+  initialOtherSavedGames?: Array<{ name: string; game: Partial<GameState> }>;
+}
+
+export const LibraryTab: React.FC<LibraryTabProps> = ({
+  initialAssets,
+  initialOtherSavedGames
+}) => {
+  const [assets, setAssets] = useState<AssetItem[]>(() => initialAssets ?? []);
+  const [otherSavedGames, setOtherSavedGames] = useState<
+    Array<{ name: string; game: Partial<GameState> }>
+  >(() => initialOtherSavedGames ?? []);
+  const [togglingPinId, setTogglingPinId] = useState<string | null>(null);
+  const focusCycleRef = useRef<Record<string, number>>({});
   const [searchQuery, setSearchQuery] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
@@ -45,6 +71,8 @@ export const LibraryTab: React.FC = () => {
 
   const game = useGameStore((s) => s.game);
   const addEntity = useGameStore((s) => s.addEntity);
+  const setMasterCamera = useGameStore((s) => s.setMasterCamera);
+  const selectEntity = useUIStore((s) => s.selectEntity);
 
   const loadAssets = async (query = searchQuery) => {
     const rawList = query.trim() ? await searchAssets(query) : await getAllAssets();
@@ -55,9 +83,24 @@ export const LibraryTab: React.FC = () => {
     setAssets(list);
   };
 
+  const loadOtherSavedGames = async () => {
+    try {
+      const others = await fetchOtherSavedGamesForLibrary(game.id, game.cloudSavedId);
+      setOtherSavedGames(others);
+    } catch {
+      // ignore read errors
+    }
+  };
+
   useEffect(() => {
+    if (initialAssets) return;
     loadAssets(searchQuery);
   }, [searchQuery]);
+
+  useEffect(() => {
+    if (initialOtherSavedGames) return;
+    loadOtherSavedGames();
+  }, [game.id, game.cloudSavedId, currentUser]);
 
   useEffect(() => {
     const unbindSync = cloudSync.onStatusChange((status) => {
@@ -65,10 +108,12 @@ export const LibraryTab: React.FC = () => {
     });
     const unbindAuth = authManager.onAuthStateChange((user) => {
       setCurrentUser(user);
-      loadAssets();
+      if (!initialAssets) loadAssets();
+      if (!initialOtherSavedGames) loadOtherSavedGames();
     });
     const unbindStorage = onCloudStorageChanged(() => {
-      loadAssets();
+      if (!initialAssets) loadAssets();
+      if (!initialOtherSavedGames) loadOtherSavedGames();
     });
     return () => {
       unbindSync();
@@ -76,6 +121,53 @@ export const LibraryTab: React.FC = () => {
       unbindStorage();
     };
   }, []);
+
+  const usageIndex = useMemo(
+    () => buildLibraryAssetUsageIndex(game, otherSavedGames),
+    [game, otherSavedGames]
+  );
+
+  const duplicateNameCounts = useMemo(
+    () => countAssetsByNormalizedName(assets),
+    [assets]
+  );
+
+  const handleFocusOnBoard = (asset: AssetItem, boardEntityIds: string[]) => {
+    if (boardEntityIds.length === 0) return;
+    const prevIdx = focusCycleRef.current[asset.id] ?? -1;
+    const nextIdx = (prevIdx + 1) % boardEntityIds.length;
+    focusCycleRef.current[asset.id] = nextIdx;
+
+    const targetId = boardEntityIds[nextIdx];
+    const ent = game.entities.find((e) => e.id === targetId);
+    if (!ent) return;
+
+    selectEntity(ent.id);
+    const center = getEntityWorldCenter(ent, asset);
+    setMasterCamera({ x: center.x, y: center.y });
+  };
+
+  const handleTogglePin = async (
+    asset: AssetItem,
+    protectionMode: 'manual' | 'auto' | 'none',
+    hasAutoReason: boolean
+  ) => {
+    if (togglingPinId) return;
+    setTogglingPinId(asset.id);
+    try {
+      const nextTags = await toggleAssetKeepProtection(
+        asset.id,
+        asset.tags,
+        protectionMode,
+        hasAutoReason
+      );
+      setAssets((prev) =>
+        prev.map((a) => (a.id === asset.id ? { ...a, tags: nextTags } : a))
+      );
+    } finally {
+      setTogglingPinId(null);
+    }
+  };
 
   const handleStartEdit = (asset: AssetItem) => {
     setEditingId(asset.id);
@@ -546,6 +638,11 @@ export const LibraryTab: React.FC = () => {
             const isSfx = isCustomSfxAsset(asset);
             const objectUrl = !isAudio && asset.type !== 'video' ? URL.createObjectURL(asset.blob) : '';
             const isEditing = editingId === asset.id;
+            const usage = usageIndex.get(asset.id);
+            const protection = resolveAssetProtection(asset.tags, usage?.autoProtection || null);
+            const hasDuplicateName =
+              (duplicateNameCounts.get((asset.name || '').trim().toLowerCase()) || 0) > 1;
+            const isPinBusy = togglingPinId === asset.id;
 
             return (
               <div
@@ -565,9 +662,11 @@ export const LibraryTab: React.FC = () => {
                     })
                   );
                 }}
-                className={`group relative bg-slate-800/90 hover:bg-slate-750 border border-slate-700 rounded overflow-hidden flex flex-col transition-all hover:border-sky-500/80 shadow ${
-                  isAudio ? '' : 'cursor-grab active:cursor-grabbing'
-                }`}
+                className={`group relative bg-slate-800/90 hover:bg-slate-750 border rounded overflow-hidden flex flex-col transition-all shadow ${
+                  protection.isProtected
+                    ? 'border-indigo-500/70 hover:border-indigo-400'
+                    : 'border-slate-700 hover:border-sky-500/80'
+                } ${isAudio ? '' : 'cursor-grab active:cursor-grabbing'}`}
               >
                 {/* Miniatura */}
                 <div className="w-full h-24 bg-slate-900/80 flex items-center justify-center overflow-hidden relative">
@@ -618,6 +717,68 @@ export const LibraryTab: React.FC = () => {
                     {isSfx ? 'SFX' : asset.type}
                   </span>
 
+                  {/* Botón chincheta 📌 Conservar / Protegido */}
+                  <button
+                    type="button"
+                    disabled={isPinBusy}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleTogglePin(
+                        asset,
+                        protection.mode,
+                        protection.autoReasons.length > 0
+                      );
+                    }}
+                    aria-label={
+                      protection.isProtected
+                        ? `Quitar protección a ${asset.name}`
+                        : `Marcar ${asset.name} para conservar`
+                    }
+                    title={
+                      protection.mode === 'auto'
+                        ? `📌 auto (${protection.reason}) · Clic para quitar protección automática`
+                        : protection.mode === 'manual'
+                        ? '📌 Protegido (Conservar) · Clic para desmarcar'
+                        : 'Marcar con 📌 para conservar (nunca se borra en limpiezas)'
+                    }
+                    className={`absolute top-1 right-1 px-1 py-0.5 rounded text-[9px] font-semibold border transition-all cursor-pointer flex items-center gap-0.5 ${
+                      protection.mode === 'manual'
+                        ? 'bg-indigo-600/90 border-indigo-400 text-white shadow'
+                        : protection.mode === 'auto'
+                        ? 'bg-sky-700/90 border-sky-400 text-white shadow'
+                        : 'bg-slate-900/75 border-slate-700 text-slate-400 opacity-70 group-hover:opacity-100 hover:text-white hover:border-slate-500'
+                    }`}
+                  >
+                    <span>{isPinBusy ? '…' : '📌'}</span>
+                    {protection.mode === 'auto' && <span>auto</span>}
+                  </button>
+
+                  {/* Etiqueta "En el tablero" (verde, clicable) o "En otra partida" (gris) */}
+                  {usage?.onBoard ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleFocusOnBoard(asset, usage.boardEntityIds);
+                      }}
+                      title={
+                        usage.boardEntityIds.length > 0
+                          ? 'Clic para seleccionar y centrar en el tablero'
+                          : 'Usado en la partida actual'
+                      }
+                      className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded text-[9px] font-semibold bg-emerald-700/95 hover:bg-emerald-600 text-emerald-50 border border-emerald-400/70 shadow cursor-pointer"
+                    >
+                      En el tablero
+                    </button>
+                  ) : usage?.inOtherGame ? (
+                    <span
+                      title={`Usado en: ${usage.otherGameNames.join(', ')}`}
+                      className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded text-[9px] font-semibold bg-slate-700/90 text-slate-200 border border-slate-500/70 shadow"
+                    >
+                      En otra partida
+                    </span>
+                  ) : null}
+
                   {/* Botón rápido Añadir (solo imágenes/mapas/vídeos) */}
                   {!isAudio && (
                     <button
@@ -633,46 +794,76 @@ export const LibraryTab: React.FC = () => {
                   )}
                 </div>
 
-                {/* Pie con nombre y acciones */}
-                <div className="p-1.5 flex items-center justify-between gap-1 bg-slate-800">
-                  {isEditing ? (
-                    <div className="flex items-center gap-1 w-full" onClick={(e) => e.stopPropagation()}>
-                      <input
-                        type="text"
-                        value={editName}
-                        onChange={(e) => setEditName(e.target.value)}
-                        className="w-full bg-slate-900 border border-sky-500 rounded px-1 py-0.5 text-[11px] text-white"
-                        autoFocus
-                      />
-                      <button
-                        onClick={() => handleSaveEdit(asset.id)}
-                        className="text-emerald-400 hover:text-emerald-300 p-0.5"
-                      >
-                        <Check className="w-3 h-3" />
-                      </button>
-                    </div>
-                  ) : (
-                    <>
-                      <span className="truncate font-medium text-[11px] text-slate-200" title={asset.name}>
-                        {asset.name}
-                      </span>
-                      <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity" onClick={(e) => e.stopPropagation()}>
+                {/* Pie con nombre, metadatos de duplicados / motivo auto y acciones */}
+                <div className="p-1.5 bg-slate-800 space-y-0.5">
+                  <div className="flex items-center justify-between gap-1">
+                    {isEditing ? (
+                      <div className="flex items-center gap-1 w-full" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="text"
+                          value={editName}
+                          onChange={(e) => setEditName(e.target.value)}
+                          className="w-full bg-slate-900 border border-sky-500 rounded px-1 py-0.5 text-[11px] text-white"
+                          autoFocus
+                        />
                         <button
-                          onClick={() => handleStartEdit(asset)}
-                          className="p-1 text-slate-400 hover:text-sky-300"
-                          title="Renombrar"
+                          onClick={() => handleSaveEdit(asset.id)}
+                          className="text-emerald-400 hover:text-emerald-300 p-0.5"
                         >
-                          <Edit2 className="w-2.5 h-2.5" />
-                        </button>
-                        <button
-                          onClick={() => setAssetToDelete(asset)}
-                          className="p-1 text-slate-400 hover:text-red-400"
-                          title="Eliminar de biblioteca"
-                        >
-                          <Trash2 className="w-2.5 h-2.5" />
+                          <Check className="w-3 h-3" />
                         </button>
                       </div>
-                    </>
+                    ) : (
+                      <>
+                        <span className="truncate font-medium text-[11px] text-slate-200" title={asset.name}>
+                          {asset.name}
+                        </span>
+                        <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            onClick={() => handleStartEdit(asset)}
+                            className="p-1 text-slate-400 hover:text-sky-300 cursor-pointer"
+                            title="Renombrar"
+                          >
+                            <Edit2 className="w-2.5 h-2.5" />
+                          </button>
+                          <button
+                            disabled={protection.isProtected}
+                            onClick={() => {
+                              if (!protection.isProtected) setAssetToDelete(asset);
+                            }}
+                            className="p-1 text-slate-400 hover:text-red-400 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                            title={
+                              protection.isProtected
+                                ? 'Protegido: quita 📌 para eliminar'
+                                : 'Eliminar de biblioteca'
+                            }
+                          >
+                            <Trash2 className="w-2.5 h-2.5" />
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
+
+                  {protection.mode === 'auto' && protection.reason && (
+                    <div
+                      className="text-[9px] text-sky-300/90 truncate"
+                      title={`📌 auto: ${protection.reason}`}
+                    >
+                      📌 auto · {protection.reason}
+                    </div>
+                  )}
+
+                  {hasDuplicateName && (
+                    <div
+                      className="text-[9px] text-slate-400 font-mono truncate"
+                      data-testid="duplicate-asset-meta"
+                    >
+                      {formatStorageBytes(asset.blob?.size || 0)} ·{' '}
+                      {formatCloudAssetDate(
+                        asset.createdAt ? new Date(asset.createdAt).toISOString() : null
+                      )}
+                    </div>
                   )}
                 </div>
               </div>

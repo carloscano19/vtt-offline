@@ -7,6 +7,11 @@
  * - Partida activa en la nube (`vtt.games`)
  * - Partidas guardadas en este navegador (Dexie `savedGames` y `autoSave`)
  * - Lista de música (`game.music.playlist`) de todas las anteriores
+ *
+ * Incluye:
+ * - Protección manual ("📌 Conservar") y automática ("📌 auto" para tokens de jugador y bestiario).
+ * - Filtros combinables por estado/tamaño y por tipo (Mapas, Imágenes/tokens, Vídeos, Audio).
+ * - Flujo guiado "Terminar aventura" para liberar mapas (y opcionalmente imágenes/vídeos sin usar ni 📌).
  */
 
 import { supabase } from '../supabase/supabaseClient';
@@ -14,11 +19,19 @@ import { authManager } from '../auth/authManager';
 import { db } from '../../db/dexie';
 import { useGameStore } from '../../stores/useGameStore';
 import { cloudSync } from './cloudSync';
+import {
+  AssetProtectionMode,
+  collectAutoProtectedAssets,
+  computeToggledProtectionTags,
+  resolveAssetProtection
+} from './assetProtection';
 import type { GameState } from '../../types/game';
 
 export const LARGE_ASSET_THRESHOLD_BYTES = 5 * 1024 * 1024; // 5 MB
 
 export type CloudCleanupFilter = 'all' | 'unused' | 'over_5mb';
+export type CloudCleanupAssetCategory = 'map' | 'image' | 'video' | 'audio';
+export type CloudCleanupTypeFilter = 'all' | CloudCleanupAssetCategory;
 
 export interface CloudLibraryAssetRow {
   id: string;
@@ -26,15 +39,27 @@ export interface CloudLibraryAssetRow {
   type?: string | null;
   mime_type?: string | null;
   size?: number | null;
+  tags?: string[] | null;
+  protected?: boolean | null;
   created_at?: string | null;
   updated_at?: string | null;
   storage_path?: string | null;
 }
 
 export interface CloudAssetUsageSource {
+  sourceId?: string;
+  isCurrentGame?: boolean;
+  kind?: 'current' | 'cloud_saved' | 'cloud_active' | 'local_saved' | 'local_autosave';
   label: string;
   musicLabel?: string;
   game: Partial<GameState> | null | undefined;
+}
+
+export interface CloudCleanupGameSourceSummary {
+  id: string;
+  label: string;
+  isCurrentGame: boolean;
+  kind: 'current' | 'cloud_saved' | 'cloud_active' | 'local_saved';
 }
 
 export interface CloudAssetUsageEntry {
@@ -42,14 +67,22 @@ export interface CloudAssetUsageEntry {
   name: string;
   type: string;
   mimeType: string;
+  cleanupCategory: CloudCleanupAssetCategory;
   sizeBytes: number;
   dateIso: string | null;
+  tags: string[];
   inUse: boolean;
   usedIn: string[];
+  usedInSourceIds: string[];
+  isProtected: boolean;
+  protectionMode: AssetProtectionMode;
+  protectionReason: string | null;
+  autoProtectionReasons: string[];
 }
 
 export interface CloudAssetUsageReport {
   items: CloudAssetUsageEntry[];
+  gameSources: CloudCleanupGameSourceSummary[];
   totalBytes: number;
   warnings: string[];
   incompleteUsageScan: boolean;
@@ -72,6 +105,22 @@ export function notifyCloudStorageChanged(): void {
       // ignore listener errors
     }
   }
+}
+
+/**
+ * Clasifica un asset en una de las 4 categorías del filtro por tipo de limpieza:
+ * Mapas ('map'), Imágenes/tokens ('image'), Vídeos ('video') o Audio ('audio').
+ */
+export function getAssetCleanupCategory(
+  type: string,
+  mimeType = ''
+): CloudCleanupAssetCategory {
+  const t = (type || '').toLowerCase();
+  const m = (mimeType || '').toLowerCase();
+  if (t === 'map') return 'map';
+  if (t === 'video' || m.startsWith('video/')) return 'video';
+  if (t === 'audio' || m.startsWith('audio/')) return 'audio';
+  return 'image';
 }
 
 /**
@@ -109,46 +158,73 @@ export function collectAssetIdsFromGameState(game: Partial<GameState> | null | u
 }
 
 /**
- * Combina las filas de `vtt.library_assets` con las fuentes de uso y ordena por tamaño descendente.
+ * Combina las filas de `vtt.library_assets` con las fuentes de uso, calcula protección
+ * manual y automática, y ordena por tamaño descendente.
  */
 export function buildCloudAssetUsageList(
   cloudAssets: readonly CloudLibraryAssetRow[],
   usageSources: readonly CloudAssetUsageSource[]
 ): CloudAssetUsageEntry[] {
   const usedInMap = new Map<string, Set<string>>();
+  const usedSourceIdsMap = new Map<string, Set<string>>();
 
-  const markUsed = (assetId: string, label: string) => {
+  const markUsed = (assetId: string, label: string, sourceId: string) => {
     let set = usedInMap.get(assetId);
     if (!set) {
       set = new Set<string>();
       usedInMap.set(assetId, set);
     }
     set.add(label);
+
+    let sidSet = usedSourceIdsMap.get(assetId);
+    if (!sidSet) {
+      sidSet = new Set<string>();
+      usedSourceIdsMap.set(assetId, sidSet);
+    }
+    sidSet.add(sourceId);
   };
 
-  for (const source of usageSources) {
+  usageSources.forEach((source, idx) => {
+    const sid = source.sourceId || `source_${idx}`;
     const { entityAssetIds, musicAssetIds } = collectAssetIdsFromGameState(source.game);
     for (const id of entityAssetIds) {
-      markUsed(id, source.label);
+      markUsed(id, source.label, sid);
     }
     const musicLabel = source.musicLabel || `Lista de música (${source.label})`;
     for (const id of musicAssetIds) {
-      markUsed(id, musicLabel);
+      markUsed(id, musicLabel, sid);
     }
-  }
+  });
+
+  // Protección automática en todas las partidas (tokens de jugador 'jugador'/'pj' y tokens vinculados al bestiario)
+  const autoProtectedMap = collectAutoProtectedAssets(usageSources.map((s) => s.game));
 
   const entries: CloudAssetUsageEntry[] = cloudAssets.map((row) => {
     const sizeBytes = Math.max(0, Number(row.size) || 0);
     const usedIn = Array.from(usedInMap.get(row.id) || []);
+    const usedInSourceIds = Array.from(usedSourceIdsMap.get(row.id) || []);
+    const type = (row.type || 'image').trim();
+    const mimeType = (row.mime_type || '').trim();
+    const tags = Array.isArray(row.tags) ? row.tags.filter((t) => typeof t === 'string') : [];
+    const autoSignal = autoProtectedMap.get(row.id) || null;
+    const protection = resolveAssetProtection(tags, autoSignal, row.protected === true);
+
     return {
       id: row.id,
       name: (row.name || '').trim() || `Asset ${row.id}`,
-      type: (row.type || 'image').trim(),
-      mimeType: (row.mime_type || '').trim(),
+      type,
+      mimeType,
+      cleanupCategory: getAssetCleanupCategory(type, mimeType),
       sizeBytes,
       dateIso: row.created_at || row.updated_at || null,
+      tags,
       inUse: usedIn.length > 0,
-      usedIn
+      usedIn,
+      usedInSourceIds,
+      isProtected: protection.isProtected,
+      protectionMode: protection.mode,
+      protectionReason: protection.reason,
+      autoProtectionReasons: protection.autoReasons
     };
   });
 
@@ -163,20 +239,42 @@ export function buildCloudAssetUsageList(
 
 export function filterCloudAssetUsage(
   items: readonly CloudAssetUsageEntry[],
-  filter: CloudCleanupFilter
+  filter: CloudCleanupFilter,
+  typeFilter: CloudCleanupTypeFilter = 'all'
 ): CloudAssetUsageEntry[] {
+  let result: CloudAssetUsageEntry[];
   if (filter === 'unused') {
-    return items.filter((item) => !item.inUse);
+    result = items.filter((item) => !item.inUse);
+  } else if (filter === 'over_5mb') {
+    result = items.filter((item) => item.sizeBytes > LARGE_ASSET_THRESHOLD_BYTES);
+  } else {
+    result = [...items];
   }
-  if (filter === 'over_5mb') {
-    return items.filter((item) => item.sizeBytes > LARGE_ASSET_THRESHOLD_BYTES);
+
+  if (typeFilter !== 'all') {
+    result = result.filter((item) => item.cleanupCategory === typeFilter);
   }
-  return [...items];
+
+  return result;
+}
+
+/**
+ * Devuelve los IDs que seleccionará el botón "Seleccionar sin usar":
+ * SOLO lo visible con los filtros actuales y NUNCA elementos en uso ni protegidos (📌).
+ */
+export function getSelectableUnusedIds(
+  items: readonly CloudAssetUsageEntry[],
+  filter: CloudCleanupFilter,
+  typeFilter: CloudCleanupTypeFilter = 'all'
+): string[] {
+  return filterCloudAssetUsage(items, filter, typeFilter)
+    .filter((item) => !item.inUse && !item.isProtected)
+    .map((item) => item.id);
 }
 
 /**
  * Calcula los bytes totales que se liberarían con la selección actual
- * (ignorando por seguridad cualquier asset marcado como "En uso").
+ * (ignorando por seguridad cualquier asset marcado como "En uso" o "Protegido").
  */
 export function computeSelectedFreedBytes(
   items: readonly CloudAssetUsageEntry[],
@@ -184,11 +282,44 @@ export function computeSelectedFreedBytes(
 ): number {
   let total = 0;
   for (const item of items) {
-    if (!item.inUse && selectedIds.has(item.id)) {
+    if (!item.inUse && !item.isProtected && selectedIds.has(item.id)) {
       total += item.sizeBytes;
     }
   }
   return total;
+}
+
+/**
+ * Calcula los candidatos para el flujo "Terminar aventura":
+ * - NUNCA incluye assets protegidos (manual o automático).
+ * - NUNCA incluye assets usados en ninguna partida marcada para conservar (`keepSourceIds`).
+ * - Por defecto (`includeImagesAndVideos = false`): SOLO assets de tipo Mapa (`cleanupCategory === 'map'`).
+ * - Si `includeImagesAndVideos = true`: añade también imágenes/tokens y vídeos sin usar (`!inUse`) y sin 📌.
+ * - NUNCA toca assets de tipo Audio.
+ */
+export function computeEndAdventureCandidates(
+  items: readonly CloudAssetUsageEntry[],
+  keepSourceIds: ReadonlySet<string>,
+  includeImagesAndVideos = false
+): CloudAssetUsageEntry[] {
+  return items.filter((item) => {
+    if (item.isProtected) return false;
+    if (item.usedInSourceIds.some((sid) => keepSourceIds.has(sid))) return false;
+
+    if (item.cleanupCategory === 'map') {
+      return true;
+    }
+
+    if (
+      includeImagesAndVideos &&
+      (item.cleanupCategory === 'image' || item.cleanupCategory === 'video') &&
+      !item.inUse
+    ) {
+      return true;
+    }
+
+    return false;
+  });
 }
 
 export function formatAssetMb(bytes: number): string {
@@ -223,12 +354,110 @@ export function getAssetTypeLabel(type: string, mimeType = ''): string {
 }
 
 /**
- * Consulta `vtt.library_assets` y todas las partidas/listas de música para saber qué ocupa espacio y qué está en uso.
+ * Alterna la marca 📌 "Conservar" de un asset y sincroniza sus tags en Dexie y Supabase.
+ */
+export async function toggleAssetKeepProtection(
+  assetId: string,
+  currentTags: readonly string[] | null | undefined,
+  currentMode: AssetProtectionMode,
+  hasAutoReason: boolean
+): Promise<string[]> {
+  const nextTags = computeToggledProtectionTags(currentTags, currentMode, hasAutoReason);
+  await cloudSync.syncAssetTags(assetId, nextTags);
+  notifyCloudStorageChanged();
+  return nextTags;
+}
+
+/**
+ * Carga las otras partidas guardadas (Dexie + nube si hay sesión) para etiquetar
+ * "En otra partida" y detectar protección automática en la Biblioteca.
+ */
+export async function fetchOtherSavedGamesForLibrary(
+  currentGameId?: string | null,
+  currentCloudSavedId?: string | null
+): Promise<Array<{ name: string; game: Partial<GameState> }>> {
+  const results: Array<{ name: string; game: Partial<GameState> }> = [];
+  const seenIds = new Set<string>();
+
+  try {
+    const localSaved = await db.savedGames.toArray();
+    for (const g of localSaved) {
+      if (!g.data) continue;
+      if (currentGameId && (g.id === currentGameId || g.data.id === currentGameId)) continue;
+      const key = `local:${g.id}`;
+      if (seenIds.has(key)) continue;
+      seenIds.add(key);
+      results.push({
+        name: (g.name || '').trim() || `Partida local (${g.id})`,
+        game: g.data
+      });
+    }
+  } catch {
+    // ignore local read failure
+  }
+
+  if (supabase && authManager.isAuthenticated()) {
+    const [savedCloudRes, activeCloudRes] = await Promise.all([
+      Promise.resolve(supabase.from('saved_games').select('id, name, data')).catch(() => ({
+        data: null,
+        error: true
+      })),
+      Promise.resolve(supabase.from('games').select('id, name, state')).catch(() => ({
+        data: null,
+        error: true
+      }))
+    ]);
+
+    if (!savedCloudRes.error && Array.isArray(savedCloudRes.data)) {
+      for (const row of savedCloudRes.data as Array<{
+        id: string;
+        name?: string;
+        data?: Partial<GameState>;
+      }>) {
+        if (!row.data) continue;
+        if (currentCloudSavedId && row.id === currentCloudSavedId) continue;
+        if (currentGameId && row.data.id === currentGameId) continue;
+        const key = `cloud_saved:${row.id}`;
+        if (seenIds.has(key)) continue;
+        seenIds.add(key);
+        results.push({
+          name: (row.name || '').trim() || `Partida nube (${row.id})`,
+          game: row.data
+        });
+      }
+    }
+
+    if (!activeCloudRes.error && Array.isArray(activeCloudRes.data)) {
+      for (const row of activeCloudRes.data as Array<{
+        id: string;
+        name?: string;
+        state?: Partial<GameState>;
+      }>) {
+        if (!row.state) continue;
+        if (currentGameId && (row.id === currentGameId || row.state.id === currentGameId)) continue;
+        const key = `cloud_active:${row.id}`;
+        if (seenIds.has(key)) continue;
+        seenIds.add(key);
+        results.push({
+          name: (row.name || '').trim() || `Partida activa (${row.id})`,
+          game: row.state
+        });
+      }
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Consulta `vtt.library_assets` y todas las partidas/listas de música para saber qué ocupa espacio,
+ * qué está en uso y qué está protegido.
  */
 export async function fetchCloudAssetUsageReport(): Promise<CloudAssetUsageReport> {
   if (!supabase || !authManager.isAuthenticated()) {
     return {
       items: [],
+      gameSources: [],
       totalBytes: 0,
       warnings: ['No hay sesión activa en la nube.'],
       incompleteUsageScan: true
@@ -240,7 +469,7 @@ export async function fetchCloudAssetUsageReport(): Promise<CloudAssetUsageRepor
 
   const { data: assetsData, error: assetsErr } = await supabase
     .from('library_assets')
-    .select('id, name, type, mime_type, size, created_at, updated_at, storage_path');
+    .select('id, name, type, mime_type, size, tags, created_at, updated_at, storage_path');
 
   if (assetsErr) {
     throw new Error(assetsErr.message || 'No se pudo leer vtt.library_assets');
@@ -248,14 +477,26 @@ export async function fetchCloudAssetUsageReport(): Promise<CloudAssetUsageRepor
 
   const cloudAssets = (assetsData || []) as CloudLibraryAssetRow[];
   const usageSources: CloudAssetUsageSource[] = [];
+  const gameSources: CloudCleanupGameSourceSummary[] = [];
 
   // 1. Partida actual en memoria (incluye lista de música actual)
   const currentGame = useGameStore.getState().game;
   const currentGameName = (currentGame?.name || '').trim();
+  const currentLabel = currentGameName ? `Partida actual (${currentGameName})` : 'Partida actual';
+  const currentSourceId = 'current';
   usageSources.push({
-    label: currentGameName ? `Partida actual (${currentGameName})` : 'Partida actual',
+    sourceId: currentSourceId,
+    isCurrentGame: true,
+    kind: 'current',
+    label: currentLabel,
     musicLabel: 'Lista de música',
     game: currentGame
+  });
+  gameSources.push({
+    id: currentSourceId,
+    label: currentLabel,
+    isCurrentGame: true,
+    kind: 'current'
   });
 
   // 2. Consultas paralelas: vtt.saved_games, vtt.games y partidas guardadas locales en Dexie
@@ -287,10 +528,20 @@ export async function fetchCloudAssetUsageReport(): Promise<CloudAssetUsageRepor
   } else if (Array.isArray(savedCloudRes.data)) {
     for (const row of savedCloudRes.data as Array<{ id: string; name?: string; data?: Partial<GameState> }>) {
       const name = (row.name || '').trim() || `Partida nube (${row.id})`;
+      const sid = `cloud_saved:${row.id}`;
       usageSources.push({
+        sourceId: sid,
+        isCurrentGame: false,
+        kind: 'cloud_saved',
         label: name,
         musicLabel: `Lista de música (${name})`,
         game: row.data
+      });
+      gameSources.push({
+        id: sid,
+        label: name,
+        isCurrentGame: false,
+        kind: 'cloud_saved'
       });
     }
   }
@@ -303,25 +554,52 @@ export async function fetchCloudAssetUsageReport(): Promise<CloudAssetUsageRepor
   } else if (Array.isArray(activeCloudRes.data)) {
     for (const row of activeCloudRes.data as Array<{ id: string; name?: string; state?: Partial<GameState> }>) {
       const name = (row.name || '').trim() || `Partida activa (${row.id})`;
+      const sid = `cloud_active:${row.id}`;
+      const label = `${name} (nube)`;
       usageSources.push({
-        label: `${name} (nube)`,
+        sourceId: sid,
+        isCurrentGame: false,
+        kind: 'cloud_active',
+        label,
         musicLabel: `Lista de música (${name})`,
         game: row.state
       });
+      if (row.id !== currentGame?.id && row.state?.id !== currentGame?.id) {
+        gameSources.push({
+          id: sid,
+          label,
+          isCurrentGame: false,
+          kind: 'cloud_active'
+        });
+      }
     }
   }
 
   for (const localGame of localSavedGames) {
     const name = (localGame.name || '').trim() || `Partida local (${localGame.id})`;
+    const sid = `local_saved:${localGame.id}`;
+    const label = `${name} (este navegador)`;
     usageSources.push({
-      label: `${name} (este navegador)`,
+      sourceId: sid,
+      isCurrentGame: false,
+      kind: 'local_saved',
+      label,
       musicLabel: `Lista de música (${name})`,
       game: localGame.data
+    });
+    gameSources.push({
+      id: sid,
+      label,
+      isCurrentGame: false,
+      kind: 'local_saved'
     });
   }
 
   for (const autoSave of localAutoSaves) {
     usageSources.push({
+      sourceId: `local_autosave:${autoSave.id}`,
+      isCurrentGame: false,
+      kind: 'local_autosave',
       label: 'Autoguardado local',
       musicLabel: 'Lista de música',
       game: autoSave.data
@@ -333,6 +611,7 @@ export async function fetchCloudAssetUsageReport(): Promise<CloudAssetUsageRepor
 
   return {
     items,
+    gameSources,
     totalBytes,
     warnings,
     incompleteUsageScan
@@ -340,7 +619,8 @@ export async function fetchCloudAssetUsageReport(): Promise<CloudAssetUsageRepor
 }
 
 /**
- * Borra de la nube y de este navegador (`deleteAssetComplete`) los assets seleccionados que NO estén en uso.
+ * Borra de la nube y de este navegador (`deleteAssetComplete`) los assets seleccionados que
+ * NO estén en uso ni protegidos (📌 manual o automático).
  */
 export async function deleteUnusedCloudAssets(
   assetIds: readonly string[],
@@ -349,16 +629,26 @@ export async function deleteUnusedCloudAssets(
 ): Promise<{
   deletedIds: string[];
   skippedInUseIds: string[];
+  skippedProtectedIds: string[];
   failedIds: string[];
 }> {
   const byId = new Map(items.map((item) => [item.id, item]));
   const deletedIds: string[] = [];
   const skippedInUseIds: string[] = [];
+  const skippedProtectedIds: string[] = [];
   const failedIds: string[] = [];
 
   for (const id of assetIds) {
     const entry = byId.get(id);
-    if (!entry || entry.inUse) {
+    if (!entry) {
+      skippedInUseIds.push(id);
+      continue;
+    }
+    if (entry.isProtected) {
+      skippedProtectedIds.push(id);
+      continue;
+    }
+    if (entry.inUse) {
       skippedInUseIds.push(id);
       continue;
     }
@@ -375,5 +665,50 @@ export async function deleteUnusedCloudAssets(
     notifyCloudStorageChanged();
   }
 
-  return { deletedIds, skippedInUseIds, failedIds };
+  return { deletedIds, skippedInUseIds, skippedProtectedIds, failedIds };
+}
+
+/**
+ * Ejecuta el borrado del flujo "Terminar aventura", revalidando siempre que:
+ * - Ningún asset protegido (manual o auto) pueda borrarse jamás.
+ * - Ningún asset usado en las partidas marcadas para conservar pueda borrarse.
+ * - Sin la casilla opcional, SOLO se borren assets de tipo Mapa.
+ */
+export async function deleteEndAdventureAssets(
+  items: readonly CloudAssetUsageEntry[],
+  keepSourceIds: ReadonlySet<string>,
+  includeImagesAndVideos = false,
+  deleteFn: (assetId: string) => Promise<void> = (id) => cloudSync.deleteAssetComplete(id)
+): Promise<{
+  deletedIds: string[];
+  freedBytes: number;
+  failedIds: string[];
+}> {
+  const candidates = computeEndAdventureCandidates(
+    items,
+    keepSourceIds,
+    includeImagesAndVideos
+  );
+
+  const deletedIds: string[] = [];
+  const failedIds: string[] = [];
+  let freedBytes = 0;
+
+  for (const entry of candidates) {
+    if (entry.isProtected) continue; // doble barrera de seguridad
+    try {
+      await deleteFn(entry.id);
+      deletedIds.push(entry.id);
+      freedBytes += entry.sizeBytes;
+    } catch (err) {
+      console.warn(`[cloudStorageCleanup] Error borrando asset en Terminar aventura (${entry.id}):`, err);
+      failedIds.push(entry.id);
+    }
+  }
+
+  if (deletedIds.length > 0) {
+    notifyCloudStorageChanged();
+  }
+
+  return { deletedIds, freedBytes, failedIds };
 }
