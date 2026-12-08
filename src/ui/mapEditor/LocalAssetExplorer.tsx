@@ -14,10 +14,20 @@ import {
   Trash2,
   X
 } from 'lucide-react';
-import { db, EditorAssetCategory, EditorAssetRecord, EditorFolderRecord } from '../../db/dexie';
-import { CATEGORY_LABELS_ES } from '../../modules/mapEditor/editorAssetCategories';
+import {
+  db,
+  EditorAssetCategory,
+  EditorAssetRecord,
+  EditorAssetToolType,
+  EditorFolderRecord
+} from '../../db/dexie';
+import {
+  CATEGORY_LABELS_ES,
+  TOOL_TYPE_LABELS_ES
+} from '../../modules/mapEditor/editorAssetCategories';
 import {
   addLocalAssetFolder,
+  EDITOR_INDEX_SCHEMA_VERSION,
   EditorDirectoryHandleLike,
   FolderPermissionState,
   IndexProgress,
@@ -31,7 +41,12 @@ import {
   requestFolderPermission,
   toggleEditorAssetFavorite
 } from '../../modules/mapEditor/localAssetIndexer';
-import { buildCategoryTree, filterEditorAssets } from '../../modules/mapEditor/editorAssetSearch';
+import {
+  buildCategoryTree,
+  buildToolTypeCounts,
+  filterEditorAssets,
+  getEffectiveAssetToolType
+} from '../../modules/mapEditor/editorAssetSearch';
 import {
   FullAssetPreview,
   localThumbnailService
@@ -46,7 +61,20 @@ function formatBytesHuman(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-export const LocalAssetExplorer: React.FC = () => {
+export interface LocalAssetExplorerProps {
+  /** Notifica los handles de carpetas con permiso 'granted' al lienzo del editor. */
+  onFolderHandlesChange?: (handles: Record<string, EditorDirectoryHandleLike | undefined>) => void;
+  /** Callback cuando el usuario selecciona o pulsa "Usar" en un asset para la herramienta activa. */
+  onActivateAssetForTool?: (asset: EditorAssetRecord) => void;
+  /** Etiqueta contextual del botón rápido de uso (ej. "Asignar a Ranura 1" o "Usar como Patrón"). */
+  activateButtonLabel?: string | null;
+}
+
+export const LocalAssetExplorer: React.FC<LocalAssetExplorerProps> = ({
+  onFolderHandlesChange,
+  onActivateAssetForTool,
+  activateButtonLabel
+}) => {
   const fsSupported = isFileSystemAccessSupported();
 
   const [folders, setFolders] = useState<EditorFolderRecord[]>([]);
@@ -64,6 +92,7 @@ export const LocalAssetExplorer: React.FC = () => {
   const [query, setQuery] = useState('');
   const [mode, setMode] = useState<'all' | 'favorites' | 'recent'>('all');
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
+  const [selectedToolType, setSelectedToolType] = useState<EditorAssetToolType | 'All'>('All');
   const [selectedCategory, setSelectedCategory] = useState<EditorAssetCategory | 'All'>('All');
   const [selectedFolderPath, setSelectedFolderPath] = useState<string | null>(null);
   const [categoriesOpen, setCategoriesOpen] = useState(true);
@@ -82,6 +111,17 @@ export const LocalAssetExplorer: React.FC = () => {
     return map;
   }, [folders]);
 
+  useEffect(() => {
+    if (!onFolderHandlesChange) return;
+    const grantedOnly: Record<string, EditorDirectoryHandleLike | undefined> = {};
+    for (const f of folders) {
+      if (permissions[f.id] === 'granted') {
+        grantedOnly[f.id] = f.handle as unknown as EditorDirectoryHandleLike;
+      }
+    }
+    onFolderHandlesChange(grantedOnly);
+  }, [folders, permissions, onFolderHandlesChange]);
+
   const reloadFromIndexedDb = useCallback(async () => {
     const [folderList, assetList] = await Promise.all([
       reconcileInterruptedFolders(localIndexingManager.getActiveFolderIds()),
@@ -98,6 +138,25 @@ export const LocalAssetExplorer: React.FC = () => {
     );
     setPermissions(perms);
     setLoadingDb(false);
+
+    // Reindexar automáticamente carpetas existentes de esquema anterior (Fase 0 -> packs Dungeondraft) si tienen permiso
+    if (!localIndexingManager.isIndexing()) {
+      const stale = folderList.find(
+        (f) =>
+          (f.indexSchemaVersion ?? 1) < EDITOR_INDEX_SCHEMA_VERSION &&
+          perms[f.id] === 'granted' &&
+          f.handle
+      );
+      if (stale) {
+        localIndexingManager
+          .startFolderIndex({
+            id: stale.id,
+            name: stale.name,
+            handle: stale.handle as unknown as EditorDirectoryHandleLike
+          })
+          .catch(() => {});
+      }
+    }
   }, []);
 
   // Al montar: cargar datos locales y suscribirse al gestor en segundo plano.
@@ -289,12 +348,16 @@ export const LocalAssetExplorer: React.FC = () => {
     setStatusMessage(`Carpeta «${folder.name}» desconectada del editor (tus archivos en disco no se han tocado).`);
   };
 
-  const handleSelectAsset = useCallback((asset: EditorAssetRecord) => {
-    const now = Date.now();
-    setSelectedAsset({ ...asset, lastUsedAt: now });
-    markEditorAssetRecentlyUsed(asset.id, now).catch(() => {});
-    setAssets((prev) => prev.map((a) => (a.id === asset.id ? { ...a, lastUsedAt: now } : a)));
-  }, []);
+  const handleSelectAsset = useCallback(
+    (asset: EditorAssetRecord) => {
+      const now = Date.now();
+      setSelectedAsset({ ...asset, lastUsedAt: now });
+      markEditorAssetRecentlyUsed(asset.id, now).catch(() => {});
+      setAssets((prev) => prev.map((a) => (a.id === asset.id ? { ...a, lastUsedAt: now } : a)));
+      onActivateAssetForTool?.(asset);
+    },
+    [onActivateAssetForTool]
+  );
 
   const handleToggleFavorite = useCallback((asset: EditorAssetRecord, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -313,6 +376,11 @@ export const LocalAssetExplorer: React.FC = () => {
     [assets, selectedFolderId]
   );
 
+  const toolTypeCounts = useMemo(
+    () => buildToolTypeCounts(folderScopedAssets),
+    [folderScopedAssets]
+  );
+
   const categoryTree = useMemo(() => buildCategoryTree(folderScopedAssets), [folderScopedAssets]);
 
   const filteredAssets = useMemo(
@@ -320,11 +388,12 @@ export const LocalAssetExplorer: React.FC = () => {
       filterEditorAssets(assets, {
         query,
         category: selectedCategory,
+        toolType: selectedToolType,
         folderPath: selectedFolderPath,
         folderId: selectedFolderId,
         mode
       }),
-    [assets, query, selectedCategory, selectedFolderPath, selectedFolderId, mode]
+    [assets, query, selectedCategory, selectedToolType, selectedFolderPath, selectedFolderId, mode]
   );
 
   const favoriteCount = useMemo(() => assets.filter((a) => a.isFavorite).length, [assets]);
@@ -625,6 +694,41 @@ export const LocalAssetExplorer: React.FC = () => {
         </div>
       </div>
 
+      {/* Filtro por tipo de herramienta (packs Dungeondraft y locales) */}
+      {folderScopedAssets.length > 0 && (
+        <div className="px-3 py-1.5 bg-slate-950/60 border-b border-slate-800 flex flex-wrap gap-1 text-[10px] shrink-0">
+          <button
+            type="button"
+            onClick={() => setSelectedToolType('All')}
+            className={`px-2 py-0.5 rounded-full font-semibold cursor-pointer transition-colors ${
+              selectedToolType === 'All'
+                ? 'bg-sky-600 text-white'
+                : 'bg-slate-800/90 hover:bg-slate-700 text-slate-300'
+            }`}
+          >
+            Todos
+          </button>
+          {toolTypeCounts
+            .filter((n) => n.count > 0)
+            .map((node) => (
+              <button
+                key={node.toolType}
+                type="button"
+                onClick={() =>
+                  setSelectedToolType((curr) => (curr === node.toolType ? 'All' : node.toolType))
+                }
+                className={`px-2 py-0.5 rounded-full font-semibold cursor-pointer transition-colors ${
+                  selectedToolType === node.toolType
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-slate-800/90 hover:bg-slate-700 text-slate-300'
+                }`}
+              >
+                {TOOL_TYPE_LABELS_ES[node.toolType]} ({node.count})
+              </button>
+            ))}
+        </div>
+      )}
+
       {/* Árbol de categorías plegable */}
       {categoryTree.length > 0 && (
         <div className="border-b border-slate-800 bg-slate-950/50 shrink-0">
@@ -740,14 +844,20 @@ export const LocalAssetExplorer: React.FC = () => {
       <div className="px-3 py-1 bg-slate-950/70 border-b border-slate-800/80 flex items-center justify-between text-[10px] text-slate-400 shrink-0">
         <span>
           Mostrando <strong className="text-slate-200 font-mono">{filteredAssets.length.toLocaleString('es-ES')}</strong>
+          {selectedToolType !== 'All' ? ` · ${TOOL_TYPE_LABELS_ES[selectedToolType]}` : ''}
           {selectedCategory !== 'All' ? ` en ${selectedCategory}` : ''}
           {selectedFolderPath ? ` / ${selectedFolderPath.split('/').pop()}` : ''}
         </span>
-        {(selectedCategory !== 'All' || selectedFolderPath || selectedFolderId || query) && (
+        {(selectedToolType !== 'All' ||
+          selectedCategory !== 'All' ||
+          selectedFolderPath ||
+          selectedFolderId ||
+          query) && (
           <button
             type="button"
             onClick={() => {
               setQuery('');
+              setSelectedToolType('All');
               setSelectedCategory('All');
               setSelectedFolderPath(null);
               setSelectedFolderId(null);
@@ -886,10 +996,25 @@ export const LocalAssetExplorer: React.FC = () => {
             <span>
               Tamaño: <strong className="text-white">{formatBytesHuman(selectedAsset.sizeBytes)}</strong>
             </span>
-            <span className="px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 font-sans font-semibold">
-              {selectedAsset.category}
-            </span>
+            <div className="flex items-center gap-1">
+              <span className="px-1.5 py-0.5 rounded bg-indigo-950 border border-indigo-600/60 text-indigo-200 font-sans font-semibold">
+                {TOOL_TYPE_LABELS_ES[getEffectiveAssetToolType(selectedAsset)]}
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 font-sans font-semibold">
+                {selectedAsset.category}
+              </span>
+            </div>
           </div>
+
+          {onActivateAssetForTool && activateButtonLabel && (
+            <button
+              type="button"
+              onClick={() => onActivateAssetForTool(selectedAsset)}
+              className="w-full py-1 px-2 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold cursor-pointer"
+            >
+              {activateButtonLabel}
+            </button>
+          )}
 
           {selectedAsset.tags.length > 0 && (
             <div className="flex flex-wrap gap-1 max-h-12 overflow-y-auto">
