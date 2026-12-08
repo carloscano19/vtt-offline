@@ -55,10 +55,13 @@ interface ActiveAttackInstance {
   trailTimer: number;
   heroSprite: Sprite | null;
   secondaryHeroSprite: Sprite | null;
+  tertiaryHeroSprite: Sprite | null;
   crackSprite: Sprite | null;
   stuckArrowSprite: Sprite | null;
+  missSide: number;
   missOffsetX: number;
   missOffsetY: number;
+  fistSpeedLinesSpawned: boolean;
   recoilPeak: number;
   recoilActive: boolean;
   shakePeak: number;
@@ -297,19 +300,25 @@ export class AttackAnimationsLayer extends Container {
 
     let heroSprite: Sprite | null = null;
     let secondaryHeroSprite: Sprite | null = null;
+    let tertiaryHeroSprite: Sprite | null = null;
 
     if (event.type === 'sword') {
-      heroSprite = this.acquireSprite('slashArc', true);
-      heroSprite.visible = false;
+      // Estela fina en media luna detrás de la hoja (doble en crítico)
+      secondaryHeroSprite = this.acquireSprite('slashTrail', false);
+      secondaryHeroSprite.visible = false;
       if (event.outcome === 'crit') {
-        secondaryHeroSprite = this.acquireSprite('slashArc', true);
-        secondaryHeroSprite.visible = false;
+        tertiaryHeroSprite = this.acquireSprite('slashTrail', false);
+        tertiaryHeroSprite.visible = false;
       }
+      // Hoja metálica dibujada encima de su estela, pivotando desde la empuñadura
+      heroSprite = this.acquireSprite('swordBlade', false);
+      heroSprite.anchor.set(0.5, 0.82);
+      heroSprite.visible = false;
     } else if (event.type === 'mace') {
       heroSprite = this.acquireSprite('maceHead', false);
       heroSprite.visible = false;
     } else if (event.type === 'fist') {
-      heroSprite = this.acquireSprite('impactLines', true);
+      heroSprite = this.acquireSprite('fistPunch', false);
       heroSprite.visible = false;
     } else if (event.type === 'arrow') {
       heroSprite = this.acquireSprite('arrowShaft', false);
@@ -341,15 +350,20 @@ export class AttackAnimationsLayer extends Container {
       trailTimer: 0,
       heroSprite,
       secondaryHeroSprite,
+      tertiaryHeroSprite,
       crackSprite: null,
       stuckArrowSprite: null,
+      missSide,
       missOffsetX,
       missOffsetY,
+      fistSpeedLinesSpawned: false,
       recoilPeak: event.outcome === 'miss' ? 0 : event.outcome === 'crit' ? targetRadius * 0.42 : targetRadius * 0.24,
       recoilActive: false,
       shakePeak:
         event.outcome === 'crit'
-          ? 9
+          ? event.type === 'fist'
+            ? 5.5
+            : 9
           : event.type === 'mace'
           ? event.outcome === 'miss'
             ? 3
@@ -358,7 +372,7 @@ export class AttackAnimationsLayer extends Container {
           ? 4
           : 0,
       shakeAge: 0,
-      shakeDuration: event.outcome === 'crit' ? 0.34 : 0.2,
+      shakeDuration: event.outcome === 'crit' ? (event.type === 'fist' ? 0.24 : 0.34) : 0.2,
       particles: [],
       spellVariant
     };
@@ -388,48 +402,80 @@ export class AttackAnimationsLayer extends Container {
     const critScale = isCrit ? 1.45 : 1.0;
 
     if (event.type === 'sword') {
-      // Destello suave de tajo en el objetivo
-      if (!isMiss) {
+      // FALLO: la hoja barre el aire delante del objetivo, sin chispas ni líneas de corte
+      if (isMiss) {
+        return;
+      }
+
+      // CRÍTICO: destello blanco breve (nada de glow amarillo)
+      if (isCrit) {
         this.spawnParticle(anim, 'softGlow', true, {
-          x: ix,
-          y: iy,
+          x: tx,
+          y: ty,
           vx: 0,
           vy: 0,
           age: 0,
-          life: isCrit ? 0.24 : 0.16,
-          startSize: r * (isCrit ? 2.6 : 1.6),
-          endSize: r * (isCrit ? 3.2 : 1.9),
+          life: 0.13,
+          startSize: r * 1.15,
+          endSize: r * 1.65,
           aspect: 1,
-          baseAlpha: isCrit ? 0.92 : 0.68,
-          color: isCrit ? 0xfde047 : 0xe0f2fe,
+          baseAlpha: 0.78,
+          color: 0xffffff,
           rotation: 0,
           spin: 0,
           gravity: 0,
           drag: 1
         });
       }
-      // Chispas tangenciales al corte
-      const sparkCount = this.scaledCount(isMiss ? 5 : isCrit ? 22 : 12);
+
+      // 1–2 líneas de corte rojo oscuro sobre el objetivo que se desvanecen en ~0,4 s
+      const slashTangent = angle + Math.PI * 0.5;
+      const cutCount = isCrit ? 2 : this.isDegraded() ? 1 : 2;
+      for (let i = 0; i < cutCount; i++) {
+        const offsetAlongAttack = cutCount === 1 ? 0 : (i === 0 ? -0.16 : 0.16) * r;
+        const cutAngle =
+          slashTangent + (isCrit ? (i === 0 ? -0.26 : 0.28) : (i === 0 ? -0.09 : 0.11));
+        this.spawnParticle(anim, 'cutLine', false, {
+          x: tx + Math.cos(angle) * offsetAlongAttack,
+          y: ty + Math.sin(angle) * offsetAlongAttack,
+          vx: 0,
+          vy: 0,
+          age: 0,
+          life: isCrit ? 0.44 : 0.4,
+          startSize: Math.max(5, r * (isCrit ? 0.2 : 0.16)),
+          endSize: Math.max(4, r * (isCrit ? 0.17 : 0.14)),
+          aspect: isCrit ? 7.4 : 6.6,
+          baseAlpha: isCrit ? 0.96 : 0.9,
+          color: i === 0 ? 0x8b0f17 : 0x6e0a12,
+          rotation: cutAngle,
+          spin: 0,
+          gravity: 0,
+          drag: 1
+        });
+      }
+
+      // Pocas chispas metálicas pequeñas (plateado/blanco, sin amarillo)
+      const sparkCount = this.scaledCount(isCrit ? 10 : 6);
       for (let i = 0; i < sparkCount; i++) {
-        const spread = (this.rand() - 0.5) * 1.4;
-        const dir = angle + Math.PI * 0.35 * (this.rand() > 0.5 ? 1 : -1) + spread;
-        const spd = r * (3.0 + this.rand() * 5.2) * critScale;
+        const spread = (this.rand() - 0.5) * 1.15;
+        const dir = slashTangent + (this.rand() > 0.5 ? 0 : Math.PI) + spread;
+        const spd = r * (2.6 + this.rand() * 3.8) * (isCrit ? 1.25 : 1);
         this.spawnParticle(anim, 'sparkStreak', true, {
-          x: ix + (this.rand() - 0.5) * r * 0.5,
-          y: iy + (this.rand() - 0.5) * r * 0.5,
+          x: tx + (this.rand() - 0.5) * r * 0.35,
+          y: ty + (this.rand() - 0.5) * r * 0.35,
           vx: Math.cos(dir) * spd,
           vy: Math.sin(dir) * spd,
           age: 0,
-          life: 0.22 + this.rand() * 0.24,
-          startSize: Math.max(5, r * (0.14 + this.rand() * 0.12) * critScale),
-          endSize: Math.max(2, r * 0.05),
-          aspect: 2.3,
-          baseAlpha: 0.95,
-          color: isCrit ? (this.rand() > 0.35 ? 0xfde047 : 0xf97316) : 0xe0f2fe,
+          life: 0.16 + this.rand() * 0.14,
+          startSize: Math.max(4, r * (0.075 + this.rand() * 0.05) * (isCrit ? 1.2 : 1)),
+          endSize: Math.max(2, r * 0.03),
+          aspect: 2.2,
+          baseAlpha: 0.94,
+          color: this.rand() > 0.35 ? 0xf8fafc : 0xcbd5e1,
           rotation: dir,
           spin: 0,
-          gravity: r * 3.5,
-          drag: 0.92,
+          gravity: r * 3.2,
+          drag: 0.91,
           alignToVelocity: true
         });
       }
@@ -520,45 +566,54 @@ export class AttackAnimationsLayer extends Container {
     }
 
     if (event.type === 'fist') {
-      // Destello rápido y líneas cinéticas de impacto
-      this.spawnParticle(anim, 'softGlow', true, {
-        x: ix,
-        y: iy,
+      // FALLO: el puño pasa rozando al lado del objetivo, sin destello ni retroceso
+      if (isMiss) {
+        return;
+      }
+
+      const contactX = tx - Math.cos(angle) * r * 0.14;
+      const contactY = ty - Math.sin(angle) * r * 0.14;
+
+      // Destello blanco pequeño en forma de estrella irregular (~50% del diámetro del token en hit, más fuerte en crit)
+      this.spawnParticle(anim, 'impactStar', false, {
+        x: contactX,
+        y: contactY,
         vx: 0,
         vy: 0,
         age: 0,
-        life: isCrit ? 0.22 : 0.14,
-        startSize: r * (isMiss ? 0.9 : isCrit ? 2.4 : 1.5),
-        endSize: r * (isMiss ? 1.4 : isCrit ? 3.0 : 1.9),
+        life: isCrit ? 0.22 : 0.18,
+        startSize: r * (isCrit ? 0.9 : 0.68),
+        endSize: r * (isCrit ? 1.42 : 1.04),
         aspect: 1,
-        baseAlpha: isMiss ? 0.35 : isCrit ? 0.92 : 0.72,
-        color: isCrit ? 0xfde047 : 0xfef3c7,
-        rotation: 0,
-        spin: 0,
+        baseAlpha: isCrit ? 1 : 0.96,
+        color: 0xffffff,
+        rotation: angle + (this.rand() - 0.5) * 0.4,
+        spin: 0.6,
         gravity: 0,
         drag: 1
       });
-      const streakCount = this.scaledCount(isMiss ? 5 : isCrit ? 16 : 9);
-      for (let i = 0; i < streakCount; i++) {
-        const a = angle + (this.rand() - 0.5) * (isMiss ? 0.55 : 2.1);
-        const spd = r * (3.2 + this.rand() * 4.4) * critScale;
-        this.spawnParticle(anim, 'sparkStreak', true, {
-          x: ix,
-          y: iy,
+
+      // Pequeño soplo de polvo al golpear
+      const dustCount = this.scaledCount(isCrit ? 6 : 4);
+      for (let i = 0; i < dustCount; i++) {
+        const a = angle + Math.PI + (this.rand() - 0.5) * 2.4;
+        const spd = r * (1.2 + this.rand() * 1.8) * (isCrit ? 1.2 : 1);
+        this.spawnParticle(anim, 'smokePuff', false, {
+          x: contactX + (this.rand() - 0.5) * r * 0.2,
+          y: contactY + (this.rand() - 0.5) * r * 0.2,
           vx: Math.cos(a) * spd,
           vy: Math.sin(a) * spd,
           age: 0,
-          life: 0.18 + this.rand() * 0.18,
-          startSize: Math.max(6, r * 0.18 * critScale),
-          endSize: Math.max(3, r * 0.06),
-          aspect: 2.2,
-          baseAlpha: isMiss ? 0.55 : 0.92,
-          color: isCrit ? 0xfbbf24 : 0xffffff,
-          rotation: a,
-          spin: 0,
+          life: 0.28 + this.rand() * 0.12,
+          startSize: r * (0.22 + this.rand() * 0.1),
+          endSize: r * (isCrit ? 0.72 : 0.56),
+          aspect: 1.05,
+          baseAlpha: isCrit ? 0.62 : 0.52,
+          color: this.rand() > 0.5 ? 0xc7c2bc : 0xa8a29e,
+          rotation: this.rand() * Math.PI * 2,
+          spin: (this.rand() - 0.5) * 2.0,
           gravity: 0,
-          drag: 0.89,
-          alignToVelocity: true
+          drag: 0.87
         });
       }
       return;
@@ -729,6 +784,7 @@ export class AttackAnimationsLayer extends Container {
         }
         this.releaseSprite(anim.heroSprite);
         this.releaseSprite(anim.secondaryHeroSprite);
+        this.releaseSprite(anim.tertiaryHeroSprite);
         this.releaseSprite(anim.crackSprite);
         this.releaseSprite(anim.stuckArrowSprite);
         this.activeAnimations.splice(i, 1);
@@ -749,35 +805,85 @@ export class AttackAnimationsLayer extends Container {
     const iy = isMiss ? ty + anim.missOffsetY : ty;
 
     if (event.type === 'sword' && anim.heroSprite) {
-      // Arco de tajo barriendo el objetivo entre 0.14 y 0.68
-      const sweepStart = 0.14;
-      const sweepEnd = isCrit ? 0.72 : 0.62;
-      if (p >= sweepStart && p <= sweepEnd) {
-        const sp = (p - sweepStart) / (sweepEnd - sweepStart);
-        const env = Math.sin(sp * Math.PI);
-        const size = r * (isCrit ? 3.1 : isMiss ? 1.9 : 2.4) * (0.75 + sp * 0.45);
-        anim.heroSprite.visible = true;
-        anim.heroSprite.x = ix + Math.cos(angle) * r * (sp - 0.5) * 0.45;
-        anim.heroSprite.y = iy + Math.sin(angle) * r * (sp - 0.5) * 0.45;
-        anim.heroSprite.width = size;
-        anim.heroSprite.height = size;
-        anim.heroSprite.rotation = angle - 0.9 + sp * 1.9;
-        anim.heroSprite.tint = isCrit ? 0xfde047 : isMiss ? 0x94a3b8 : 0xe0f2fe;
-        anim.heroSprite.alpha = env * (isMiss ? 0.6 : 0.96);
+      // Hoja metálica barriendo un arco de ~120° delante del objetivo (~0,25 s)
+      // con estela fina en media luna plateada/blanca que se desvanece en ~0,2 s
+      const impactTime = impactP * anim.durationSec;
+      const sweepDur = isCrit ? 0.27 : 0.25;
+      const sweepStartSec = Math.max(0.02, impactTime - sweepDur * 0.48);
+      const sweepEndSec = sweepStartSec + sweepDur;
+      const bladeFadeOutEnd = sweepEndSec + 0.08;
+      const trailFadeDur = 0.2;
+      const trailEndSec = sweepEndSec + trailFadeDur;
 
-        if (anim.secondaryHeroSprite) {
-          anim.secondaryHeroSprite.visible = true;
-          anim.secondaryHeroSprite.x = ix;
-          anim.secondaryHeroSprite.y = iy;
-          anim.secondaryHeroSprite.width = size * 0.88;
-          anim.secondaryHeroSprite.height = size * 0.88;
-          anim.secondaryHeroSprite.rotation = angle + 1.1 - sp * 1.8;
-          anim.secondaryHeroSprite.tint = 0xf97316;
-          anim.secondaryHeroSprite.alpha = env * 0.88;
-        }
+      const pivotDist = isMiss ? r * 2.85 : r * 1.15;
+      const pivotX = tx - Math.cos(angle) * pivotDist;
+      const pivotY = ty - Math.sin(angle) * pivotDist;
+      const arcHalf = Math.PI / 3; // ±60° -> arco total de 120°
+      const bladeHeight = r * (isCrit ? 2.55 : 2.15);
+      const bladeWidth = bladeHeight * (48 / 128);
+
+      let currentSweepAngle = angle + arcHalf;
+      if (anim.elapsed >= sweepStartSec && anim.elapsed <= bladeFadeOutEnd) {
+        const sp = Math.max(0, Math.min(1, (anim.elapsed - sweepStartSec) / sweepDur));
+        const eased = sp < 0.5 ? 2 * sp * sp : 1 - Math.pow(-2 * sp + 2, 2) / 2;
+        currentSweepAngle = angle - arcHalf + eased * (arcHalf * 2);
+
+        const fadeIn = sp < 0.14 ? sp / 0.14 : 1;
+        const fadeOut =
+          anim.elapsed > sweepEndSec ? Math.max(0, 1 - (anim.elapsed - sweepEndSec) / 0.08) : 1;
+
+        anim.heroSprite.visible = true;
+        anim.heroSprite.x = pivotX;
+        anim.heroSprite.y = pivotY;
+        anim.heroSprite.width = bladeWidth;
+        anim.heroSprite.height = bladeHeight;
+        anim.heroSprite.rotation = currentSweepAngle + Math.PI / 2;
+        anim.heroSprite.tint = 0xffffff;
+        anim.heroSprite.alpha = fadeIn * fadeOut * (isMiss ? 0.88 : 1);
       } else {
         anim.heroSprite.visible = false;
-        if (anim.secondaryHeroSprite) anim.secondaryHeroSprite.visible = false;
+      }
+
+      // Estela fina en forma de media luna (blanca/plateada semitransparente)
+      const trailStartSec = sweepStartSec + 0.025;
+      if (anim.secondaryHeroSprite) {
+        if (anim.elapsed >= trailStartSec && anim.elapsed <= trailEndSec) {
+          const trailSp = Math.max(0, Math.min(1, (anim.elapsed - sweepStartSec) / sweepDur));
+          const trailEased =
+            trailSp < 0.5 ? 2 * trailSp * trailSp : 1 - Math.pow(-2 * trailSp + 2, 2) / 2;
+          const trailSweepAngle = angle - arcHalf + trailEased * (arcHalf * 2);
+          const trailFadeIn = Math.min(1, (anim.elapsed - trailStartSec) / 0.06);
+          const trailFadeOut =
+            anim.elapsed > sweepEndSec
+              ? Math.max(0, 1 - (anim.elapsed - sweepEndSec) / trailFadeDur)
+              : 1;
+          const trailDiameter = bladeHeight * 0.72 * (128 / 50);
+          const primaryAlpha = trailFadeIn * trailFadeOut * (isMiss ? 0.44 : isCrit ? 0.74 : 0.66);
+
+          anim.secondaryHeroSprite.visible = true;
+          anim.secondaryHeroSprite.x = pivotX;
+          anim.secondaryHeroSprite.y = pivotY;
+          anim.secondaryHeroSprite.width = trailDiameter;
+          anim.secondaryHeroSprite.height = trailDiameter;
+          anim.secondaryHeroSprite.rotation = trailSweepAngle - Math.PI * 0.31;
+          anim.secondaryHeroSprite.tint = 0xf1f5f9;
+          anim.secondaryHeroSprite.alpha = primaryAlpha;
+
+          // Doble estela en crítico
+          if (anim.tertiaryHeroSprite) {
+            anim.tertiaryHeroSprite.visible = true;
+            anim.tertiaryHeroSprite.x = pivotX;
+            anim.tertiaryHeroSprite.y = pivotY;
+            anim.tertiaryHeroSprite.width = trailDiameter * 1.12;
+            anim.tertiaryHeroSprite.height = trailDiameter * 1.12;
+            anim.tertiaryHeroSprite.rotation = trailSweepAngle - Math.PI * 0.31 - 0.14;
+            anim.tertiaryHeroSprite.tint = 0xffffff;
+            anim.tertiaryHeroSprite.alpha = primaryAlpha * 0.85;
+          }
+        } else {
+          anim.secondaryHeroSprite.visible = false;
+          if (anim.tertiaryHeroSprite) anim.tertiaryHeroSprite.visible = false;
+        }
       }
       return;
     }
@@ -815,18 +921,81 @@ export class AttackAnimationsLayer extends Container {
     }
 
     if (event.type === 'fist' && anim.heroSprite) {
-      if (p >= impactP - 0.08 && p <= impactP + 0.42) {
-        const fp = (p - (impactP - 0.08)) / 0.5;
-        const env = Math.sin(fp * Math.PI);
-        const sz = r * (isMiss ? 1.4 : isCrit ? 3.0 : 2.15) * (0.65 + fp * 0.65);
+      // Puño visible (~45% del diámetro del token en hit/miss, algo mayor en crit)
+      // Sale del borde del objetivo más cercano al atacante y avanza rápido (~0,2 s) con 2–3 líneas de velocidad detrás
+      const impactTime = impactP * anim.durationSec;
+      const lungeDur = 0.2;
+      const lungeStartSec = Math.max(0, impactTime - lungeDur);
+      const pullbackDur = 0.26;
+      const pullbackEndSec = impactTime + pullbackDur;
+
+      const fistSize = r * (isCrit ? 1.12 : 0.92); // 0.92*r = 46% del diámetro (2r)
+      const perpX = -Math.sin(angle);
+      const perpY = Math.cos(angle);
+      const sideOffX = isMiss ? perpX * r * 1.38 * anim.missSide : 0;
+      const sideOffY = isMiss ? perpY * r * 1.38 * anim.missSide : 0;
+
+      const startX = tx - Math.cos(angle) * r * 1.42 + sideOffX;
+      const startY = ty - Math.sin(angle) * r * 1.42 + sideOffY;
+      const endX = isMiss
+        ? tx + Math.cos(angle) * r * 0.28 + sideOffX
+        : tx - Math.cos(angle) * r * 0.16;
+      const endY = isMiss
+        ? ty + Math.sin(angle) * r * 0.28 + sideOffY
+        : ty - Math.sin(angle) * r * 0.16;
+
+      if (anim.elapsed >= lungeStartSec && anim.elapsed <= impactTime) {
+        const lp = Math.max(0, Math.min(1, (anim.elapsed - lungeStartSec) / Math.max(0.01, lungeDur)));
+        const eased = Math.pow(lp, 1.35);
+        const fx = startX + (endX - startX) * eased;
+        const fy = startY + (endY - startY) * eased;
+
         anim.heroSprite.visible = true;
-        anim.heroSprite.x = ix;
-        anim.heroSprite.y = iy;
-        anim.heroSprite.width = sz;
-        anim.heroSprite.height = sz;
-        anim.heroSprite.rotation = angle + fp * 0.5;
-        anim.heroSprite.tint = isCrit ? 0xfde047 : isMiss ? 0x94a3b8 : 0xfef3c7;
-        anim.heroSprite.alpha = env * (isMiss ? 0.55 : 0.95);
+        anim.heroSprite.x = fx;
+        anim.heroSprite.y = fy;
+        anim.heroSprite.width = fistSize;
+        anim.heroSprite.height = fistSize;
+        anim.heroSprite.rotation = angle;
+        anim.heroSprite.tint = 0xffffff;
+        anim.heroSprite.alpha = Math.min(1, lp * 4.5);
+
+        // 2–3 líneas de velocidad detrás del puño durante el avance
+        if (lp >= 0.25 && !anim.fistSpeedLinesSpawned) {
+          anim.fistSpeedLinesSpawned = true;
+          const lineOffsets = this.isDegraded() ? [-0.22, 0.22] : [-0.28, 0, 0.28];
+          for (let i = 0; i < lineOffsets.length; i++) {
+            const off = lineOffsets[i] * r;
+            const backDist = r * (0.42 + (i === 1 ? 0.1 : 0));
+            this.spawnParticle(anim, 'sparkStreak', false, {
+              x: fx - Math.cos(angle) * backDist + perpX * off,
+              y: fy - Math.sin(angle) * backDist + perpY * off,
+              vx: Math.cos(angle) * r * 1.4,
+              vy: Math.sin(angle) * r * 1.4,
+              age: 0,
+              life: 0.15,
+              startSize: Math.max(4, r * 0.095),
+              endSize: Math.max(2, r * 0.04),
+              aspect: 4.2,
+              baseAlpha: isMiss ? 0.62 : 0.85,
+              color: 0xf8fafc,
+              rotation: angle,
+              spin: 0,
+              gravity: 0,
+              drag: 0.92
+            });
+          }
+        }
+      } else if (anim.elapsed > impactTime && anim.elapsed <= pullbackEndSec) {
+        const rp = Math.max(0, Math.min(1, (anim.elapsed - impactTime) / pullbackDur));
+        const back = 1 - Math.pow(1 - rp, 2);
+        anim.heroSprite.visible = true;
+        anim.heroSprite.x = endX + (startX - endX) * back * 0.62;
+        anim.heroSprite.y = endY + (startY - endY) * back * 0.62;
+        anim.heroSprite.width = fistSize;
+        anim.heroSprite.height = fistSize;
+        anim.heroSprite.rotation = angle;
+        anim.heroSprite.tint = 0xffffff;
+        anim.heroSprite.alpha = Math.max(0, 1 - rp);
       } else {
         anim.heroSprite.visible = false;
       }
@@ -1051,6 +1220,7 @@ export class AttackAnimationsLayer extends Container {
       anim.particles.length = 0;
       this.releaseSprite(anim.heroSprite);
       this.releaseSprite(anim.secondaryHeroSprite);
+      this.releaseSprite(anim.tertiaryHeroSprite);
       this.releaseSprite(anim.crackSprite);
       this.releaseSprite(anim.stuckArrowSprite);
     }

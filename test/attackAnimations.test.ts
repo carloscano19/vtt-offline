@@ -478,4 +478,216 @@ describe('Animaciones de ataque con sonido sincronizado', () => {
       triggerAttackAnimation({ attackerId: 'a_perf', targetId: 't_perf', type: 'sword', outcome: 'hit' })
     ).toBeNull();
   });
+
+  it('8. Espada rediseñada: hoja metálica en arco de 120° + estela media luna + cortes rojo oscuro (sin glow amarillo); fallo limpio y crítico con doble estela y destello blanco', () => {
+    const attacker = makeToken({ id: 'a_sw', x: 100, y: 150 });
+    const target = makeToken({ id: 't_sw', x: 240, y: 150, side: 'enemigo' });
+    const tokensLayer = new TokensLayer(true);
+    const recoilSpy = vi.spyOn(tokensLayer, 'applyAttackRecoil');
+
+    // a) IMPACTO normal: hoja + 1 estela media luna + líneas de corte rojo oscuro + pocas chispas metálicas, SIN glow amarillo
+    const hitSounds: string[] = [];
+    const hitLayer = new AttackAnimationsLayer(true, (s) => hitSounds.push(s));
+    const hitEv = createAttackAnimationEvent({ attackerId: 'a_sw', targetId: 't_sw', type: 'sword', outcome: 'hit' });
+    hitLayer.trigger(hitEv, [attacker, target], [], false, false, 70, undefined, tokensLayer);
+
+    const animHit = (hitLayer as any).activeAnimations[0];
+    expect(animHit.heroSprite).not.toBeNull();
+    expect(animHit.secondaryHeroSprite).not.toBeNull();
+    expect(animHit.tertiaryHeroSprite).toBeNull();
+
+    const seenColors = new Set<number>();
+    let sawBladeVisible = false;
+    let sawTrailVisible = false;
+    let maxParticlesHit = 0;
+    let bladeRotationMin = Infinity;
+    let bladeRotationMax = -Infinity;
+
+    for (let i = 0; i < 65; i++) {
+      hitLayer.tick(1 / 60, tokensLayer);
+      if (animHit.heroSprite.visible) {
+        sawBladeVisible = true;
+        bladeRotationMin = Math.min(bladeRotationMin, animHit.heroSprite.rotation);
+        bladeRotationMax = Math.max(bladeRotationMax, animHit.heroSprite.rotation);
+      }
+      if (animHit.secondaryHeroSprite.visible) {
+        sawTrailVisible = true;
+      }
+      maxParticlesHit = Math.max(maxParticlesHit, animHit.particles.length);
+      for (const pt of animHit.particles) {
+        seenColors.add(pt.color);
+      }
+    }
+
+    expect(sawBladeVisible).toBe(true);
+    expect(sawTrailVisible).toBe(true);
+    // Arco de ~120° (~2.09 rad)
+    expect(bladeRotationMax - bladeRotationMin).toBeGreaterThan(1.7);
+    expect(bladeRotationMax - bladeRotationMin).toBeLessThan(2.35);
+    // Cortes rojo oscuro y chispas metálicas, nada de glow amarillo (0xfde047 / 0xfef3c7 / 0xf97316)
+    expect(seenColors.has(0x8b0f17)).toBe(true);
+    expect(seenColors.has(0xfde047)).toBe(false);
+    expect(seenColors.has(0xfef3c7)).toBe(false);
+    expect(seenColors.has(0xf97316)).toBe(false);
+    expect(maxParticlesHit).toBeGreaterThanOrEqual(4);
+    expect(maxParticlesHit).toBeLessThanOrEqual(12);
+    expect(hitSounds).toEqual(['builtin:espada-1']);
+    expect(recoilSpy).toHaveBeenCalled();
+    expect(hitLayer.getActiveAnimationCount()).toBe(0);
+
+    // b) FALLO: la hoja barre delante del objetivo sin chispas, sin líneas de corte y sin retroceso
+    recoilSpy.mockClear();
+    const missLayer = new AttackAnimationsLayer(true);
+    const missEv = createAttackAnimationEvent({ attackerId: 'a_sw', targetId: 't_sw', type: 'sword', outcome: 'miss' });
+    missLayer.trigger(missEv, [attacker, target], [], false, false, 70, undefined, tokensLayer);
+    const animMiss = (missLayer as any).activeAnimations[0];
+    let missMaxParticles = 0;
+    let missBladeSeen = false;
+    for (let i = 0; i < 60; i++) {
+      missLayer.tick(1 / 60, tokensLayer);
+      if (animMiss.heroSprite.visible) missBladeSeen = true;
+      missMaxParticles = Math.max(missMaxParticles, missLayer.getActiveParticleCount());
+    }
+    expect(missBladeSeen).toBe(true);
+    expect(missMaxParticles).toBe(0);
+    expect(recoilSpy).not.toHaveBeenCalled();
+
+    // c) CRÍTICO: hoja más grande, doble estela (tertiaryHeroSprite), destello blanco (0xffffff) y temblor
+    const critLayer = new AttackAnimationsLayer(true);
+    const critEv = createAttackAnimationEvent({ attackerId: 'a_sw', targetId: 't_sw', type: 'sword', outcome: 'crit' });
+    critLayer.trigger(critEv, [attacker, target], [], false, false, 70, undefined, tokensLayer);
+    const animCrit = (critLayer as any).activeAnimations[0];
+    expect(animCrit.tertiaryHeroSprite).not.toBeNull();
+    let critSawDoubleTrail = false;
+    let critSawWhiteFlash = false;
+    let critSawYellow = false;
+    let critSawShake = false;
+    let critBladeHeight = 0;
+    for (let i = 0; i < 90; i++) {
+      critLayer.tick(1 / 60, tokensLayer);
+      if (animCrit.heroSprite.visible) critBladeHeight = Math.max(critBladeHeight, animCrit.heroSprite.height);
+      if (animCrit.secondaryHeroSprite.visible && animCrit.tertiaryHeroSprite.visible) {
+        critSawDoubleTrail = true;
+      }
+      for (const pt of animCrit.particles) {
+        if (pt.color === 0xffffff) critSawWhiteFlash = true;
+        if (pt.color === 0xfde047 || pt.color === 0xf97316) critSawYellow = true;
+      }
+      const sh = critLayer.getCameraShakeOffset();
+      if (Math.abs(sh.x) > 0.01 || Math.abs(sh.y) > 0.01) critSawShake = true;
+    }
+    expect(critSawDoubleTrail).toBe(true);
+    expect(critSawWhiteFlash).toBe(true);
+    expect(critSawYellow).toBe(false);
+    expect(critSawShake).toBe(true);
+    expect(critBladeHeight).toBeGreaterThan(35 * 2.3);
+    expect(critLayer.getActiveAnimationCount()).toBe(0);
+  });
+
+  it('9. Mano/puño rediseñado: puño visible (~45% del token) con líneas de velocidad, estrella blanca pequeña (~50%) y polvo; fallo sin destello y crítico con temblor suave', () => {
+    const attacker = makeToken({ id: 'a_fi', x: 100, y: 150 });
+    const target = makeToken({ id: 't_fi', x: 240, y: 150, side: 'enemigo' });
+    const tokensLayer = new TokensLayer(true);
+    const recoilSpy = vi.spyOn(tokensLayer, 'applyAttackRecoil');
+
+    // a) IMPACTO normal: puño ~45% del diámetro del token (70px -> ~32px), líneas de velocidad, estrella blanca (~50%) y polvo, SIN glow amarillo
+    const hitSounds: string[] = [];
+    const hitLayer = new AttackAnimationsLayer(true, (s) => hitSounds.push(s));
+    const hitEv = createAttackAnimationEvent({ attackerId: 'a_fi', targetId: 't_fi', type: 'fist', outcome: 'hit' });
+    hitLayer.trigger(hitEv, [attacker, target], [], false, false, 70, undefined, tokensLayer);
+    const animHit = (hitLayer as any).activeAnimations[0];
+
+    let fistWidthSeen = 0;
+    let sawSpeedLines = false;
+    let sawWhiteStar = false;
+    let sawDust = false;
+    let sawYellow = false;
+    let maxStarSize = 0;
+    let sawPullbackFade = false;
+
+    for (let i = 0; i < 60; i++) {
+      hitLayer.tick(1 / 60, tokensLayer);
+      if (animHit.heroSprite.visible) {
+        fistWidthSeen = Math.max(fistWidthSeen, animHit.heroSprite.width);
+        if (animHit.impactTriggered && animHit.heroSprite.alpha < 0.9) {
+          sawPullbackFade = true;
+        }
+      }
+      if (!animHit.impactTriggered && animHit.particles.length >= 2) {
+        sawSpeedLines = true;
+      }
+      for (const pt of animHit.particles) {
+        if (pt.color === 0xffffff) {
+          sawWhiteStar = true;
+          maxStarSize = Math.max(maxStarSize, pt.endSize);
+        }
+        if (pt.color === 0xc7c2bc || pt.color === 0xa8a29e) {
+          sawDust = true;
+        }
+        if (pt.color === 0xfde047 || pt.color === 0xfef3c7 || pt.color === 0xfbbf24) {
+          sawYellow = true;
+        }
+      }
+    }
+
+    // Diámetro del token = 70 px -> puño entre 40% (28px) y 50% (35px)
+    expect(fistWidthSeen).toBeGreaterThanOrEqual(28);
+    expect(fistWidthSeen).toBeLessThanOrEqual(36);
+    expect(sawSpeedLines).toBe(true);
+    expect(sawWhiteStar).toBe(true);
+    // Estrella blanca pequeña (~50% del diámetro del token = ~35px)
+    expect(maxStarSize).toBeLessThanOrEqual(42);
+    expect(sawDust).toBe(true);
+    expect(sawYellow).toBe(false);
+    expect(sawPullbackFade).toBe(true);
+    expect(hitSounds).toEqual(['builtin:golpe-seco-2']);
+    expect(recoilSpy).toHaveBeenCalled();
+    expect(hitLayer.getActiveAnimationCount()).toBe(0);
+
+    // b) FALLO: pasa rozando por un lado, sin estrella de impacto ni polvo ni retroceso
+    recoilSpy.mockClear();
+    const missLayer = new AttackAnimationsLayer(true);
+    const missEv = createAttackAnimationEvent({ attackerId: 'a_fi', targetId: 't_fi', type: 'fist', outcome: 'miss' });
+    missLayer.trigger(missEv, [attacker, target], [], false, false, 70, undefined, tokensLayer);
+    const animMiss = (missLayer as any).activeAnimations[0];
+    let missSawImpactStar = false;
+    let missMaxSideOffset = 0;
+    for (let i = 0; i < 55; i++) {
+      missLayer.tick(1 / 60, tokensLayer);
+      if (animMiss.heroSprite.visible) {
+        missMaxSideOffset = Math.max(missMaxSideOffset, Math.abs(animMiss.heroSprite.y - target.y));
+      }
+      for (const pt of animMiss.particles) {
+        if (pt.color === 0xffffff) missSawImpactStar = true;
+      }
+    }
+    expect(missMaxSideOffset).toBeGreaterThan(35);
+    expect(missSawImpactStar).toBe(false);
+    expect(recoilSpy).not.toHaveBeenCalled();
+
+    // c) CRÍTICO: puño más grande, estrella blanca más fuerte y temblor suave
+    const critLayer = new AttackAnimationsLayer(true);
+    const critEv = createAttackAnimationEvent({ attackerId: 'a_fi', targetId: 't_fi', type: 'fist', outcome: 'crit' });
+    critLayer.trigger(critEv, [attacker, target], [], false, false, 70, undefined, tokensLayer);
+    const animCrit = (critLayer as any).activeAnimations[0];
+    let critFistWidth = 0;
+    let critMaxStarSize = 0;
+    let critMaxShake = 0;
+    for (let i = 0; i < 80; i++) {
+      critLayer.tick(1 / 60, tokensLayer);
+      if (animCrit.heroSprite.visible) {
+        critFistWidth = Math.max(critFistWidth, animCrit.heroSprite.width);
+      }
+      for (const pt of animCrit.particles) {
+        if (pt.color === 0xffffff) critMaxStarSize = Math.max(critMaxStarSize, pt.endSize);
+      }
+      const sh = critLayer.getCameraShakeOffset();
+      critMaxShake = Math.max(critMaxShake, Math.hypot(sh.x, sh.y));
+    }
+    expect(critFistWidth).toBeGreaterThan(fistWidthSeen);
+    expect(critMaxStarSize).toBeGreaterThan(maxStarSize);
+    expect(critMaxShake).toBeGreaterThan(0.5);
+    expect(critMaxShake).toBeLessThan(8.5);
+    expect(critLayer.getActiveAnimationCount()).toBe(0);
+  });
 });

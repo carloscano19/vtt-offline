@@ -20,7 +20,12 @@ export type DeathParticleTextureKey =
   | 'impactLines'
   | 'arrowShaft'
   | 'maceHead'
-  | 'groundCrack';
+  | 'groundCrack'
+  | 'swordBlade'
+  | 'slashTrail'
+  | 'cutLine'
+  | 'fistPunch'
+  | 'impactStar';
 
 const textureCache = new Map<DeathParticleTextureKey, Texture>();
 
@@ -728,6 +733,341 @@ function buildGroundCrackTexture(): Texture {
   return Texture.from(canvas);
 }
 
+function buildSwordBladeTexture(): Texture {
+  const pair = createCanvas(48, 128);
+  if (!pair) return Texture.WHITE;
+  const { canvas, ctx } = pair;
+  ctx.save();
+
+  // Sombra sutil exterior para legibilidad sobre cualquier mapa
+  ctx.shadowColor = 'rgba(10,14,22,0.55)';
+  ctx.shadowBlur = 3;
+
+  // Hoja metálica apuntando hacia ARRIBA (-Y): punta en y=6, base en y=90
+  ctx.beginPath();
+  ctx.moveTo(24, 5);
+  ctx.lineTo(31, 22);
+  ctx.lineTo(29.5, 90);
+  ctx.lineTo(18.5, 90);
+  ctx.lineTo(17, 22);
+  ctx.closePath();
+
+  const bladeGrad = ctx.createLinearGradient(16, 48, 32, 48);
+  bladeGrad.addColorStop(0, '#5a6472');
+  bladeGrad.addColorStop(0.32, '#8b96a6');
+  bladeGrad.addColorStop(0.54, '#eef4fb');
+  bladeGrad.addColorStop(0.84, '#b8c4d4');
+  bladeGrad.addColorStop(1, '#f8fbff');
+  ctx.fillStyle = bladeGrad;
+  ctx.fill();
+
+  // Contorno acero oscuro de la hoja
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = 'rgba(20,26,36,0.92)';
+  ctx.lineWidth = 1.8;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  // Filo claro brillante en el borde cortante derecho y arista central
+  ctx.beginPath();
+  ctx.moveTo(24, 7);
+  ctx.lineTo(30.2, 22);
+  ctx.lineTo(28.8, 88);
+  ctx.strokeStyle = 'rgba(255,255,255,0.95)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(24, 14);
+  ctx.lineTo(24, 86);
+  ctx.strokeStyle = 'rgba(65,75,90,0.6)';
+  ctx.lineWidth = 1.1;
+  ctx.stroke();
+
+  // Guarda (cruceta) oscura metálica
+  const guardGrad = ctx.createLinearGradient(8, 88, 40, 96);
+  guardGrad.addColorStop(0, '#1f2530');
+  guardGrad.addColorStop(0.5, '#4b5563');
+  guardGrad.addColorStop(1, '#181c24');
+  ctx.fillStyle = guardGrad;
+  ctx.beginPath();
+  ctx.moveTo(8, 89);
+  ctx.lineTo(40, 89);
+  ctx.lineTo(38, 95);
+  ctx.lineTo(10, 95);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(10,12,18,0.92)';
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+
+  // Empuñadura oscura envuelta en cuero
+  ctx.fillStyle = '#291e1a';
+  ctx.fillRect(20.5, 95, 7, 21);
+  ctx.strokeStyle = 'rgba(15,10,8,0.92)';
+  ctx.lineWidth = 1.3;
+  ctx.strokeRect(20.5, 95, 7, 21);
+
+  // Líneas de agarre sutiles
+  ctx.strokeStyle = 'rgba(92,70,58,0.65)';
+  ctx.lineWidth = 1;
+  for (let y = 99; y <= 112; y += 4.5) {
+    ctx.beginPath();
+    ctx.moveTo(21, y);
+    ctx.lineTo(27, y + 1.5);
+    ctx.stroke();
+  }
+
+  // Pomo oscuro con reflejo metálico
+  ctx.beginPath();
+  ctx.arc(24, 119, 5.2, 0, Math.PI * 2);
+  const pommelGrad = ctx.createRadialGradient(22.5, 117.5, 0.8, 24, 119, 5.2);
+  pommelGrad.addColorStop(0, '#64748b');
+  pommelGrad.addColorStop(0.65, '#334155');
+  pommelGrad.addColorStop(1, '#0f172a');
+  ctx.fillStyle = pommelGrad;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(10,12,18,0.92)';
+  ctx.lineWidth = 1.3;
+  ctx.stroke();
+
+  ctx.restore();
+  return Texture.from(canvas);
+}
+
+function buildSlashTrailTexture(): Texture {
+  const pair = createCanvas(128, 128);
+  if (!pair) return Texture.WHITE;
+  const { canvas, ctx } = pair;
+  const cx = 64;
+  const cy = 64;
+  ctx.save();
+
+  // Media luna fina plateada/blanca que sigue un arco de ~115° centrado en +X (0 rad)
+  // Más marcada en la punta delantera (+55°) y ahusada hasta desaparecer en la cola (-60°)
+  const startA = -Math.PI * 0.34;
+  const endA = Math.PI * 0.31;
+  const steps = 40;
+  const outerPts: Array<[number, number]> = [];
+  const innerPts: Array<[number, number]> = [];
+
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps; // 0 = cola fina, 1 = punta delantera
+    const a = startA + (endA - startA) * t;
+    // Perfil de grosor fino en media luna (máx ~8px en t=0.72, 0 en extremos)
+    const thickness = Math.sin(Math.pow(t, 0.72) * Math.PI) * 8.5;
+    const outerR = 52;
+    const innerR = outerR - thickness;
+    outerPts.push([cx + Math.cos(a) * outerR, cy + Math.sin(a) * outerR]);
+    innerPts.push([cx + Math.cos(a) * innerR, cy + Math.sin(a) * innerR]);
+  }
+
+  ctx.beginPath();
+  ctx.moveTo(outerPts[0][0], outerPts[0][1]);
+  for (let i = 1; i < outerPts.length; i++) {
+    ctx.lineTo(outerPts[i][0], outerPts[i][1]);
+  }
+  for (let i = innerPts.length - 1; i >= 0; i--) {
+    ctx.lineTo(innerPts[i][0], innerPts[i][1]);
+  }
+  ctx.closePath();
+
+  // Degradado a lo largo de la estela: transparente en la cola -> plateado/blanco brillante cerca de la hoja
+  const trailGrad = ctx.createLinearGradient(
+    cx + Math.cos(startA) * 50,
+    cy + Math.sin(startA) * 50,
+    cx + Math.cos(endA) * 50,
+    cy + Math.sin(endA) * 50
+  );
+  trailGrad.addColorStop(0, 'rgba(226,232,240,0)');
+  trailGrad.addColorStop(0.32, 'rgba(226,232,240,0.42)');
+  trailGrad.addColorStop(0.75, 'rgba(248,250,252,0.88)');
+  trailGrad.addColorStop(1, 'rgba(255,255,255,0.28)');
+
+  ctx.shadowColor = 'rgba(226,232,240,0.5)';
+  ctx.shadowBlur = 4;
+  ctx.fillStyle = trailGrad;
+  ctx.fill();
+
+  // Hilo central muy fino de brillo plateado
+  ctx.shadowBlur = 0;
+  ctx.beginPath();
+  for (let i = Math.floor(steps * 0.2); i <= steps - 2; i++) {
+    const t = i / steps;
+    const a = startA + (endA - startA) * t;
+    const r = 49.5;
+    const x = cx + Math.cos(a) * r;
+    const y = cy + Math.sin(a) * r;
+    if (i === Math.floor(steps * 0.2)) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.strokeStyle = 'rgba(255,255,255,0.82)';
+  ctx.lineWidth = 1.6;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+
+  ctx.restore();
+  return Texture.from(canvas);
+}
+
+function buildCutLineTexture(): Texture {
+  const pair = createCanvas(96, 20);
+  if (!pair) return Texture.WHITE;
+  const { canvas, ctx } = pair;
+  ctx.save();
+
+  // Corte fino y ahusado en los extremos con ligera curvatura orgánica
+  ctx.beginPath();
+  ctx.moveTo(4, 10.5);
+  ctx.quadraticCurveTo(48, 4.5, 92, 9.5);
+  ctx.quadraticCurveTo(48, 15.2, 4, 10.5);
+  ctx.closePath();
+
+  const grad = ctx.createLinearGradient(4, 10, 92, 10);
+  grad.addColorStop(0, 'rgba(255,255,255,0)');
+  grad.addColorStop(0.18, 'rgba(255,255,255,0.88)');
+  grad.addColorStop(0.5, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.82, 'rgba(255,255,255,0.88)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+
+  ctx.shadowColor = 'rgba(20,0,0,0.45)';
+  ctx.shadowBlur = 2.5;
+  ctx.fillStyle = grad;
+  ctx.fill();
+  ctx.restore();
+  return Texture.from(canvas);
+}
+
+function buildFistPunchTexture(): Texture {
+  const pair = createCanvas(96, 96);
+  if (!pair) return Texture.WHITE;
+  const { canvas, ctx } = pair;
+  ctx.save();
+
+  const outlineColor = '#241610';
+
+  // Sombra suave exterior para legibilidad sobre cualquier mapa
+  ctx.shadowColor = 'rgba(15,10,8,0.45)';
+  ctx.shadowBlur = 4;
+
+  // Muñeca / antebrazo corto a la izquierda (el puño golpea hacia +X)
+  const skinGrad = ctx.createLinearGradient(16, 24, 82, 74);
+  skinGrad.addColorStop(0, '#e6be9a');
+  skinGrad.addColorStop(0.45, '#d29e78');
+  skinGrad.addColorStop(1, '#9f6c4c');
+
+  ctx.fillStyle = skinGrad;
+  ctx.strokeStyle = outlineColor;
+  ctx.lineWidth = 3.6;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+
+  // Silueta principal del puño cerrado (muñeca + dorso + nudillos a la derecha)
+  ctx.beginPath();
+  ctx.moveTo(12, 36);
+  ctx.lineTo(30, 33);
+  ctx.quadraticCurveTo(42, 22, 60, 22);
+  ctx.quadraticCurveTo(78, 22, 82, 34);
+  ctx.quadraticCurveTo(86, 48, 82, 62);
+  ctx.quadraticCurveTo(78, 74, 58, 74);
+  ctx.quadraticCurveTo(41, 74, 30, 64);
+  ctx.lineTo(12, 61);
+  ctx.quadraticCurveTo(9, 48, 12, 36);
+  ctx.closePath();
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.stroke();
+
+  // Dedos doblados (4 segmentos claros en la cara frontal del puño)
+  const fingers = [
+    { y: 24, h: 12.5, xEnd: 81 },
+    { y: 36.5, h: 12.5, xEnd: 84 },
+    { y: 49, h: 12, xEnd: 82 },
+    { y: 61, h: 11.5, xEnd: 77 }
+  ];
+  for (const f of fingers) {
+    const fGrad = ctx.createLinearGradient(52, f.y, f.xEnd, f.y + f.h);
+    fGrad.addColorStop(0, '#e3b892');
+    fGrad.addColorStop(0.65, '#cb9670');
+    fGrad.addColorStop(1, '#9c6848');
+    ctx.fillStyle = fGrad;
+    ctx.beginPath();
+    ctx.roundRect(52, f.y, f.xEnd - 52, f.h, 5.5);
+    ctx.fill();
+    ctx.lineWidth = 2.6;
+    ctx.strokeStyle = outlineColor;
+    ctx.stroke();
+  }
+
+  // Pulgar doblado cruzando la parte inferior-media del puño
+  const thumbGrad = ctx.createLinearGradient(36, 54, 68, 74);
+  thumbGrad.addColorStop(0, '#e8c19e');
+  thumbGrad.addColorStop(0.65, '#c9936d');
+  thumbGrad.addColorStop(1, '#986444');
+  ctx.fillStyle = thumbGrad;
+  ctx.beginPath();
+  ctx.moveTo(35, 62);
+  ctx.quadraticCurveTo(44, 52, 64, 55);
+  ctx.quadraticCurveTo(72, 57, 70, 65);
+  ctx.quadraticCurveTo(68, 73, 52, 73);
+  ctx.quadraticCurveTo(40, 72, 35, 62);
+  ctx.closePath();
+  ctx.fill();
+  ctx.lineWidth = 2.8;
+  ctx.strokeStyle = outlineColor;
+  ctx.stroke();
+
+  // Pequeño reflejo de luz en el dorso para dar volumen
+  ctx.fillStyle = 'rgba(255,244,230,0.34)';
+  ctx.beginPath();
+  ctx.ellipse(42, 36, 10, 5.5, -0.18, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+  return Texture.from(canvas);
+}
+
+function buildImpactStarTexture(): Texture {
+  const pair = createCanvas(64, 64);
+  if (!pair) return Texture.WHITE;
+  const { canvas, ctx } = pair;
+  const cx = 32;
+  const cy = 32;
+  ctx.save();
+
+  // Estrella irregular blanca de impacto (7 puntas asimétricas nítidas)
+  const radii = [29, 10.5, 22, 9.5, 27, 11, 24, 9, 28, 10.5, 21, 9.5, 26, 10];
+  ctx.beginPath();
+  for (let i = 0; i < radii.length; i++) {
+    const a = (i / radii.length) * Math.PI * 2 - Math.PI / 2 + (i % 2 === 0 ? 0.04 : -0.03);
+    const r = radii[i];
+    const x = cx + Math.cos(a) * r;
+    const y = cy + Math.sin(a) * r;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+
+  // Contorno suave oscuro-gris muy sutil para que la estrella blanca destaque en mapas claros
+  ctx.shadowColor = 'rgba(15,23,42,0.45)';
+  ctx.shadowBlur = 3.5;
+  ctx.strokeStyle = 'rgba(30,41,59,0.52)';
+  ctx.lineWidth = 1.6;
+  ctx.lineJoin = 'miter';
+  ctx.stroke();
+
+  ctx.shadowBlur = 0;
+  const starGrad = ctx.createRadialGradient(cx, cy, 1, cx, cy, 28);
+  starGrad.addColorStop(0, 'rgba(255,255,255,1)');
+  starGrad.addColorStop(0.68, 'rgba(248,250,252,0.98)');
+  starGrad.addColorStop(1, 'rgba(226,232,240,0.88)');
+  ctx.fillStyle = starGrad;
+  ctx.fill();
+
+  ctx.restore();
+  return Texture.from(canvas);
+}
+
 export function getDeathParticleTexture(key: DeathParticleTextureKey): Texture {
   const cached = textureCache.get(key);
   if (cached) return cached;
@@ -793,6 +1133,21 @@ export function getDeathParticleTexture(key: DeathParticleTextureKey): Texture {
       break;
     case 'groundCrack':
       tex = buildGroundCrackTexture();
+      break;
+    case 'swordBlade':
+      tex = buildSwordBladeTexture();
+      break;
+    case 'slashTrail':
+      tex = buildSlashTrailTexture();
+      break;
+    case 'cutLine':
+      tex = buildCutLineTexture();
+      break;
+    case 'fistPunch':
+      tex = buildFistPunchTexture();
+      break;
+    case 'impactStar':
+      tex = buildImpactStarTexture();
       break;
   }
 
