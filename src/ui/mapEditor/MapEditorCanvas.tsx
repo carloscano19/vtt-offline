@@ -9,12 +9,15 @@ import {
   Texture,
   TilingSprite
 } from 'pixi.js';
-import { Crosshair, Grid as GridIcon, ZoomIn, ZoomOut } from 'lucide-react';
+import { Crosshair, Eye, Grid as GridIcon, Magnet, ZoomIn, ZoomOut } from 'lucide-react';
 import type {
   EditorAssetRef,
   EditorMapRecord,
   EditorPathShape,
   EditorPoint2D,
+  EditorPortalKind,
+  EditorPortalShape,
+  EditorWallShape,
   FloorPatternShape
 } from '../../types/mapEditor';
 import type { EditorDirectoryHandleLike } from '../../modules/mapEditor/localAssetIndexer';
@@ -45,6 +48,39 @@ import {
   translateEditorPath,
   updateEditorPathPoint
 } from '../../modules/mapEditor/pathSplineEngine';
+import {
+  collectOtherShapeVertices,
+  constrainAngle45,
+  curveSegmentThroughMidpoint,
+  expandShapeToPolyline,
+  findClosestShapeSegment,
+  getSegmentCount,
+  getSegmentVisualMidpoint,
+  insertPointOnShapeSegment,
+  removePointFromShape,
+  snapPointToGridAndShapes,
+  updateSegmentCurveHandle
+} from '../../modules/mapEditor/shapeEditingEngine';
+import {
+  buildWallRibbonMeshes,
+  computeMapLineOfSightOverlay,
+  createEditorPortalShape,
+  createEditorWallShape,
+  DEFAULT_PORTAL_WIDTH_PX,
+  DEFAULT_WALL_THICKNESS_PX,
+  findTopmostPortalAt,
+  findTopmostWallAt,
+  PortalWallSnapResult,
+  snapPortalToNearestWall,
+  translateEditorWall,
+  updateEditorWallPoint
+} from '../../modules/mapEditor/wallAndPortalEngine';
+import {
+  applyCaveBrushStamp,
+  applyCaveBrushStroke,
+  rebuildCaveContoursAndSolids,
+  worldToCaveMaskCoords
+} from '../../modules/mapEditor/caveEngine';
 import { localEditorTextureLoader } from '../../modules/mapEditor/localEditorTextureLoader';
 
 export type MapEditorToolId =
@@ -57,24 +93,19 @@ export type MapEditorToolId =
   | 'pattern_select'
   | 'path_draw'
   | 'path_points'
-  | 'path_select';
-
-export interface PathDraftSettings {
-  assetRef: EditorAssetRef | null;
-  widthPx: number;
-  scale: number;
-  flipSide: boolean;
-  closed: boolean;
-  opacity: number;
-}
+  | 'path_select'
+  | 'wall_draw'
+  | 'wall_rect'
+  | 'wall_select'
+  | 'cave_brush'
+  | 'cave_erase'
+  | 'portal_place'
+  | 'portal_select';
 
 export interface TerrainBrushSettings {
   activeSlotIndex: number;
-  /** Diámetro del pincel en casillas (ej. 2.5 casillas). */
   sizeCells: number;
-  /** Dureza [0 = suave .. 1 = duro]. */
   hardness: number;
-  /** Opacidad [0.1 .. 1]. */
   opacity: number;
 }
 
@@ -87,25 +118,66 @@ export interface FloorPatternDraftSettings {
   opacity: number;
 }
 
+export interface PathDraftSettings {
+  assetRef: EditorAssetRef | null;
+  widthPx: number;
+  scale: number;
+  flipSide: boolean;
+  closed: boolean;
+  opacity: number;
+}
+
+export interface WallDraftSettings {
+  assetRef: EditorAssetRef | null;
+  thicknessPx: number;
+  castShadow: boolean;
+  opacity: number;
+}
+
+export interface CaveBrushSettings {
+  sizeCells: number;
+}
+
+export interface PortalDraftSettings {
+  assetRef: EditorAssetRef | null;
+  kind: EditorPortalKind;
+  widthPx: number;
+  isOpen: boolean;
+  flipped180: boolean;
+}
+
 export interface MapEditorCanvasProps {
   mapDoc: EditorMapRecord;
-  /** Contador que incrementa cuando cambia el terreno desde fuera (undo/redo, abrir mapa, asignar textura, relleno). */
   terrainRevision: number;
+  caveRevision: number;
   folderHandles: Record<string, EditorDirectoryHandleLike | undefined>;
   activeTool: MapEditorToolId;
   brushSettings: TerrainBrushSettings;
   patternSettings: FloorPatternDraftSettings;
   pathSettings: PathDraftSettings;
+  wallSettings: WallDraftSettings;
+  caveSettings: CaveBrushSettings;
+  portalSettings: PortalDraftSettings;
   selectedPatternId: string | null;
   selectedPathId: string | null;
+  selectedWallId: string | null;
+  selectedWallVertexIndex: number | null;
+  selectedPortalId: string | null;
   onSelectPattern: (id: string | null) => void;
   onSelectPath: (id: string | null) => void;
+  onSelectWall: (id: string | null, vertexIndex?: number | null) => void;
+  onSelectPortal: (id: string | null) => void;
   onPickTerrainSlot: (slotIndex: number) => void;
   onBeforeMutate: () => void;
   onTerrainMutated: () => void;
+  onCaveMutated: () => void;
   onFloorPatternsChange: (nextPatterns: FloorPatternShape[], recordUndo?: boolean) => void;
   onPathsChange: (nextPaths: EditorPathShape[], recordUndo?: boolean) => void;
+  onWallsChange: (nextWalls: EditorWallShape[], recordUndo?: boolean) => void;
+  onPortalsChange: (nextPortals: EditorPortalShape[], recordUndo?: boolean) => void;
   onToggleGrid: () => void;
+  onToggleSnap: () => void;
+  onToggleLineOfSight: () => void;
   onNotice?: (message: string) => void;
 }
 
@@ -167,7 +239,7 @@ function createSoftPolygonMaskTexture(
   try {
     ctx.filter = `blur(${blurPx.toFixed(1)}px)`;
   } catch {
-    // fallback si ctx.filter no está disponible
+    // fallback
   }
   ctx.fillStyle = '#ffffff';
   ctx.beginPath();
@@ -181,32 +253,44 @@ function createSoftPolygonMaskTexture(
   ctx.fill();
   ctx.restore();
 
-  return {
-    texture: Texture.from(canvas),
-    padWorld
-  };
+  return { texture: Texture.from(canvas), padWorld };
 }
 
 export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   mapDoc,
   terrainRevision,
+  caveRevision,
   folderHandles,
   activeTool,
   brushSettings,
   patternSettings,
   pathSettings,
+  wallSettings,
+  caveSettings,
+  portalSettings,
   selectedPatternId,
   selectedPathId,
+  selectedWallId,
+  selectedWallVertexIndex,
+  selectedPortalId,
   onSelectPattern,
   onSelectPath,
+  onSelectWall,
+  onSelectPortal,
   onPickTerrainSlot,
   onBeforeMutate,
   onTerrainMutated,
+  onCaveMutated,
   onFloorPatternsChange,
   onPathsChange,
+  onWallsChange,
+  onPortalsChange,
   onToggleGrid,
+  onToggleSnap,
+  onToggleLineOfSight,
   onNotice
 }) => {
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const appRef = useRef<Application | null>(null);
   const worldRef = useRef<Container | null>(null);
@@ -214,11 +298,15 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const terrainLayerRef = useRef<Container | null>(null);
   const baseTerrainSpriteRef = useRef<TilingSprite | null>(null);
   const slotGridsRef = useRef<Map<number, SlotChunkGridRuntime>>(new Map());
+  const caveLayerRef = useRef<Container | null>(null);
   const patternsLayerRef = useRef<Container | null>(null);
   const pathsLayerRef = useRef<Container | null>(null);
   const pathLiveLayerRef = useRef<Container | null>(null);
+  const wallsLayerRef = useRef<Container | null>(null);
+  const portalsLayerRef = useRef<Container | null>(null);
   const patternTempTexturesRef = useRef<Texture[]>([]);
   const gridGfxRef = useRef<Graphics | null>(null);
+  const losOverlayGfxRef = useRef<Graphics | null>(null);
   const overlayGfxRef = useRef<Graphics | null>(null);
 
   const [pixiReady, setPixiReady] = useState(false);
@@ -227,6 +315,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
   const cameraRef = useRef({ x: 0, y: 0, zoom: 0.15 });
   const spaceRef = useRef(false);
+  const shiftRef = useRef(false);
+
   const mapDocRef = useRef(mapDoc);
   mapDocRef.current = mapDoc;
   const activeToolRef = useRef(activeTool);
@@ -237,39 +327,55 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   patternSettingsRef.current = patternSettings;
   const pathSettingsRef = useRef(pathSettings);
   pathSettingsRef.current = pathSettings;
+  const wallSettingsRef = useRef(wallSettings);
+  wallSettingsRef.current = wallSettings;
+  const caveSettingsRef = useRef(caveSettings);
+  caveSettingsRef.current = caveSettings;
+  const portalSettingsRef = useRef(portalSettings);
+  portalSettingsRef.current = portalSettings;
   const selectedPatternIdRef = useRef(selectedPatternId);
   selectedPatternIdRef.current = selectedPatternId;
   const selectedPathIdRef = useRef(selectedPathId);
   selectedPathIdRef.current = selectedPathId;
+  const selectedWallIdRef = useRef(selectedWallId);
+  selectedWallIdRef.current = selectedWallId;
+  const selectedWallVertexRef = useRef(selectedWallVertexIndex);
+  selectedWallVertexRef.current = selectedWallVertexIndex;
+  const selectedPortalIdRef = useRef(selectedPortalId);
+  selectedPortalIdRef.current = selectedPortalId;
   const folderHandlesRef = useRef(folderHandles);
   folderHandlesRef.current = folderHandles;
 
-  // Estado de interacción de puntero
+  // Estado interactivo de puntero
   const panDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
   const paintingRef = useRef<{ lastMx: number; lastMy: number; dirty: boolean } | null>(null);
-  const rectDraftRef = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const cavePaintingRef = useRef<{ lastMx: number; lastMy: number; dirty: boolean } | null>(null);
+  const rectDraftRef = useRef<{ x0: number; y0: number; x1: number; y1: number; target: 'pattern' | 'wall' } | null>(null);
   const polyDraftRef = useRef<EditorPoint2D[]>([]);
+  const wallDraftRef = useRef<EditorPoint2D[]>([]);
   const pathFreehandRef = useRef<EditorPoint2D[] | null>(null);
   const pathPointsDraftRef = useRef<EditorPoint2D[]>([]);
-  const patternDragRef = useRef<{
-    patternId: string;
-    mode: 'move' | 'vertex';
-    vertexIndex: number;
+  const portalHoverSnapRef = useRef<PortalWallSnapResult | null>(null);
+
+  const shapeDragRef = useRef<{
+    shapeType: 'pattern' | 'path' | 'wall';
+    shapeId: string;
+    mode: 'move' | 'vertex' | 'midpoint' | 'curve_handle';
+    index: number;
     startWorldX: number;
     startWorldY: number;
-    initialPattern: FloorPatternShape;
+    initialShape: any;
     pushedUndo: boolean;
   } | null>(null);
-  const pathDragRef = useRef<{
-    pathId: string;
-    mode: 'move' | 'point';
-    pointIndex: number;
-    startWorldX: number;
-    startWorldY: number;
-    initialPath: EditorPathShape;
+
+  const portalDragRef = useRef<{
+    portalId: string;
+    initialPortal: EditorPortalShape;
     pushedUndo: boolean;
   } | null>(null);
+
   const hoverWorldRef = useRef<EditorPoint2D | null>(null);
+  const snapIndicatorRef = useRef<EditorPoint2D | null>(null);
 
   const applyCameraTransform = useCallback(() => {
     const world = worldRef.current;
@@ -310,6 +416,34 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     };
   }, []);
 
+  const resolveInteractivePoint = useCallback(
+    (
+      raw: EditorPoint2D,
+      angleOrigin?: EditorPoint2D | null,
+      excludeShapeId?: string | null
+    ): EditorPoint2D => {
+      let pt = raw;
+      if (shiftRef.current && angleOrigin) {
+        pt = constrainAngle45(angleOrigin, pt);
+      }
+      const doc = mapDocRef.current;
+      if (doc.snapToGrid) {
+        const otherVerts = collectOtherShapeVertices(doc, excludeShapeId);
+        const snapped = snapPointToGridAndShapes(pt, {
+          enabled: true,
+          pixelsPerGrid: doc.pixelsPerGrid,
+          otherPoints: otherVerts,
+          vertexSnapRadiusPx: Math.max(18, 18 / Math.max(0.05, cameraRef.current.zoom))
+        });
+        snapIndicatorRef.current = snapped.kind !== 'none' ? { x: snapped.x, y: snapped.y } : null;
+        return { x: snapped.x, y: snapped.y };
+      }
+      snapIndicatorRef.current = null;
+      return pt;
+    },
+    []
+  );
+
   const disposeSlotGrids = useCallback(() => {
     for (const grid of slotGridsRef.current.values()) {
       for (const ch of grid.chunks) {
@@ -324,7 +458,6 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     slotGridsRef.current.clear();
   }, []);
 
-  // Subir únicamente el rectángulo sucio de la máscara a los chunks GPU afectados
   const uploadMaskDirtyRectForSlot = useCallback(
     (slotIndex: number, dirty: DirtyMaskRect | null) => {
       const grid = slotGridsRef.current.get(slotIndex);
@@ -338,7 +471,6 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         const y0 = dirty ? Math.max(ch.maskY0, dirty.minY) : ch.maskY0;
         const x1 = dirty ? Math.min(ch.maskX0 + ch.maskW - 1, dirty.maxX) : ch.maskX0 + ch.maskW - 1;
         const y1 = dirty ? Math.min(ch.maskY0 + ch.maskH - 1, dirty.maxY) : ch.maskY0 + ch.maskH - 1;
-
         if (x0 > x1 || y0 > y1) continue;
 
         const data = ch.imageData.data;
@@ -355,7 +487,6 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           for (let mx = x0; mx <= x1; mx++) {
             const w = buf[srcRow + mx] || 0;
             const p = (dstRow + (mx - ch.maskX0)) * 4;
-            // Blanco premultiplicado por alfa para SpriteMask suave en PixiJS v8
             data[p] = w;
             data[p + 1] = w;
             data[p + 2] = w;
@@ -378,124 +509,110 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     []
   );
 
-  // Construye (o reutiliza) la rejilla de chunks de máscara para una ranura de terreno 1..7
-  const ensureSlotChunkGrid = useCallback(
-    (slotIndex: number, tex: Texture, tileScale: number) => {
-      const terrainLayer = terrainLayerRef.current;
-      if (!terrainLayer) return null;
+  const ensureSlotChunkGrid = useCallback((slotIndex: number, tex: Texture, tileScale: number) => {
+    const terrainLayer = terrainLayerRef.current;
+    if (!terrainLayer) return null;
 
-      const existing = slotGridsRef.current.get(slotIndex);
-      if (existing) {
-        for (const ch of existing.chunks) {
-          ch.tilingSprite.texture = tex;
-          ch.tilingSprite.tileScale.set(tileScale);
-        }
-        return existing;
+    const existing = slotGridsRef.current.get(slotIndex);
+    if (existing) {
+      for (const ch of existing.chunks) {
+        ch.tilingSprite.texture = tex;
+        ch.tilingSprite.tileScale.set(tileScale);
       }
+      return existing;
+    }
 
-      const doc = mapDocRef.current;
-      const { cols, rows, pixelsPerGrid, terrain } = doc;
-      const { maskWidth, maskHeight } = terrain;
-      const mapW = cols * pixelsPerGrid;
-      const mapH = rows * pixelsPerGrid;
+    const doc = mapDocRef.current;
+    const { cols, rows, pixelsPerGrid, terrain } = doc;
+    const { maskWidth, maskHeight } = terrain;
+    const mapW = cols * pixelsPerGrid;
+    const mapH = rows * pixelsPerGrid;
 
-      const numChunksX = Math.max(1, Math.ceil(cols / CHUNK_CELLS));
-      const numChunksY = Math.max(1, Math.ceil(rows / CHUNK_CELLS));
+    const numChunksX = Math.max(1, Math.ceil(cols / CHUNK_CELLS));
+    const numChunksY = Math.max(1, Math.ceil(rows / CHUNK_CELLS));
 
-      const slotContainer = new Container();
-      slotContainer.label = `TerrainSlot_${slotIndex}`;
-      slotContainer.zIndex = slotIndex;
+    const slotContainer = new Container();
+    slotContainer.label = `TerrainSlot_${slotIndex}`;
+    slotContainer.zIndex = slotIndex;
 
-      const chunks: MaskChunkRuntime[] = [];
+    const chunks: MaskChunkRuntime[] = [];
 
-      for (let cy = 0; cy < numChunksY; cy++) {
-        const cellY0 = cy * CHUNK_CELLS;
-        const cellY1 = Math.min(rows, (cy + 1) * CHUNK_CELLS);
-        const maskY0 = Math.floor((cellY0 / rows) * maskHeight);
-        const maskY1 = Math.ceil((cellY1 / rows) * maskHeight);
-        const maskH = Math.max(1, maskY1 - maskY0);
-        const worldY = (maskY0 / maskHeight) * mapH;
-        const worldH = (maskH / maskHeight) * mapH;
+    for (let cy = 0; cy < numChunksY; cy++) {
+      const cellY0 = cy * CHUNK_CELLS;
+      const cellY1 = Math.min(rows, (cy + 1) * CHUNK_CELLS);
+      const maskY0 = Math.floor((cellY0 / rows) * maskHeight);
+      const maskY1 = Math.ceil((cellY1 / rows) * maskHeight);
+      const maskH = Math.max(1, maskY1 - maskY0);
+      const worldY = (maskY0 / maskHeight) * mapH;
+      const worldH = (maskH / maskHeight) * mapH;
 
-        for (let cx = 0; cx < numChunksX; cx++) {
-          const cellX0 = cx * CHUNK_CELLS;
-          const cellX1 = Math.min(cols, (cx + 1) * CHUNK_CELLS);
-          const maskX0 = Math.floor((cellX0 / cols) * maskWidth);
-          const maskX1 = Math.ceil((cellX1 / cols) * maskWidth);
-          const maskW = Math.max(1, maskX1 - maskX0);
-          const worldX = (maskX0 / maskWidth) * mapW;
-          const worldW = (maskW / maskWidth) * mapW;
+      for (let cx = 0; cx < numChunksX; cx++) {
+        const cellX0 = cx * CHUNK_CELLS;
+        const cellX1 = Math.min(cols, (cx + 1) * CHUNK_CELLS);
+        const maskX0 = Math.floor((cellX0 / cols) * maskWidth);
+        const maskX1 = Math.ceil((cellX1 / cols) * maskWidth);
+        const maskW = Math.max(1, maskX1 - maskX0);
+        const worldX = (maskX0 / maskWidth) * mapW;
+        const worldW = (maskW / maskWidth) * mapW;
 
-          const canvas = document.createElement('canvas');
-          canvas.width = maskW;
-          canvas.height = maskH;
-          const ctx = canvas.getContext('2d')!;
-          const imageData = ctx.createImageData(maskW, maskH);
-          const maskTexture = Texture.from(canvas);
-          try {
-            maskTexture.source.style.scaleMode = 'linear';
-          } catch {
-            // ignore
-          }
-
-          const chunkContainer = new Container();
-          chunkContainer.position.set(worldX, worldY);
-
-          const tilingSprite = new TilingSprite({
-            texture: tex,
-            width: worldW,
-            height: worldH
-          });
-          tilingSprite.tileScale.set(tileScale);
-          // Desfase exacto para mosaico continuo sin costuras entre chunks
-          tilingSprite.tilePosition.set(-worldX, -worldY);
-
-          const maskSprite = new Sprite(maskTexture);
-          maskSprite.width = worldW;
-          maskSprite.height = worldH;
-
-          chunkContainer.addChild(tilingSprite);
-          chunkContainer.addChild(maskSprite);
-          tilingSprite.mask = maskSprite;
-          slotContainer.addChild(chunkContainer);
-
-          chunks.push({
-            cx,
-            cy,
-            maskX0,
-            maskY0,
-            maskW,
-            maskH,
-            worldX,
-            worldY,
-            worldW,
-            worldH,
-            canvas,
-            ctx,
-            imageData,
-            texture: maskTexture,
-            container: chunkContainer,
-            tilingSprite,
-            maskSprite
-          });
+        const canvas = document.createElement('canvas');
+        canvas.width = maskW;
+        canvas.height = maskH;
+        const ctx = canvas.getContext('2d')!;
+        const imageData = ctx.createImageData(maskW, maskH);
+        const maskTexture = Texture.from(canvas);
+        try {
+          maskTexture.source.style.scaleMode = 'linear';
+        } catch {
+          // ignore
         }
+
+        const chunkContainer = new Container();
+        chunkContainer.position.set(worldX, worldY);
+
+        const tilingSprite = new TilingSprite({ texture: tex, width: worldW, height: worldH });
+        tilingSprite.tileScale.set(tileScale);
+        tilingSprite.tilePosition.set(-worldX, -worldY);
+
+        const maskSprite = new Sprite(maskTexture);
+        maskSprite.width = worldW;
+        maskSprite.height = worldH;
+
+        chunkContainer.addChild(tilingSprite);
+        chunkContainer.addChild(maskSprite);
+        tilingSprite.mask = maskSprite;
+        slotContainer.addChild(chunkContainer);
+
+        chunks.push({
+          cx,
+          cy,
+          maskX0,
+          maskY0,
+          maskW,
+          maskH,
+          worldX,
+          worldY,
+          worldW,
+          worldH,
+          canvas,
+          ctx,
+          imageData,
+          texture: maskTexture,
+          container: chunkContainer,
+          tilingSprite,
+          maskSprite
+        });
       }
+    }
 
-      terrainLayer.addChild(slotContainer);
-      terrainLayer.sortChildren();
+    terrainLayer.addChild(slotContainer);
+    terrainLayer.sortChildren();
 
-      const runtime: SlotChunkGridRuntime = {
-        slotIndex,
-        container: slotContainer,
-        chunks
-      };
-      slotGridsRef.current.set(slotIndex, runtime);
-      return runtime;
-    },
-    []
-  );
+    const runtime: SlotChunkGridRuntime = { slotIndex, container: slotContainer, chunks };
+    slotGridsRef.current.set(slotIndex, runtime);
+    return runtime;
+  }, []);
 
-  // Redibujar vista previa viva de malla de camino mientras se arrastra o se colocan puntos
   const redrawLivePathPreview = useCallback(() => {
     const liveLayer = pathLiveLayerRef.current;
     if (!liveLayer) return;
@@ -543,7 +660,114 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     liveLayer.addChild(mesh);
   }, []);
 
-  // Redibujar overlay interactivo (pincel, selección de patrón/camino, borradores)
+  // Dibujar superposición "Líneas de visión" (rojo = sólido, azul = puertas, verde claro = ventanas)
+  const redrawLineOfSightOverlay = useCallback(() => {
+    const g = losOverlayGfxRef.current;
+    if (!g) return;
+    g.clear();
+    const doc = mapDocRef.current;
+    if (!doc.showLineOfSight) {
+      g.visible = false;
+      return;
+    }
+    g.visible = true;
+
+    const zoom = Math.max(0.05, cameraRef.current.zoom);
+    const strokeW = Math.max(5, 4.5 / zoom);
+    const { solidSegments, doors, windows } = computeMapLineOfSightOverlay(doc);
+
+    // Segmentos sólidos (paredes + cuevas): ROJO
+    for (const seg of solidSegments) {
+      g.moveTo(seg.p1.x, seg.p1.y);
+      g.lineTo(seg.p2.x, seg.p2.y);
+      g.stroke({ color: 0xef4444, width: strokeW, alpha: 0.92, cap: 'round' });
+    }
+
+    // Puertas: AZUL
+    for (const door of doors) {
+      const [b0, b1] = door.bounds;
+      g.moveTo(b0.x, b0.y);
+      g.lineTo(b1.x, b1.y);
+      g.stroke({
+        color: door.isOpen ? 0x60a5fa : 0x2563eb,
+        width: strokeW * 1.35,
+        alpha: door.isOpen ? 0.65 : 0.98,
+        cap: 'round'
+      });
+    }
+
+    // Ventanas: VERDE CLARO
+    for (const win of windows) {
+      const [b0, b1] = win.bounds;
+      g.moveTo(b0.x, b0.y);
+      g.lineTo(b1.x, b1.y);
+      g.stroke({
+        color: 0x4ade80,
+        width: strokeW * 1.35,
+        alpha: 0.96,
+        cap: 'round'
+      });
+    }
+  }, []);
+
+  // Dibujar manejadores comunes de una forma seleccionada (vértices + puntos medios para curvar + tiradores Bézier)
+  const drawEditableShapeHandles = (
+    g: Graphics,
+    points: readonly EditorPoint2D[],
+    closed: boolean,
+    segmentCurves: Record<number, { cp: EditorPoint2D }> | undefined,
+    accentColor: number,
+    zoom: number,
+    invStroke: number,
+    highlightVertexIdx?: number | null
+  ) => {
+    const expanded = expandShapeToPolyline(points, closed, segmentCurves, 12);
+    if (expanded.length >= 2) {
+      g.moveTo(expanded[0].x, expanded[0].y);
+      for (let i = 1; i < expanded.length; i++) {
+        g.lineTo(expanded[i].x, expanded[i].y);
+      }
+      g.stroke({ color: accentColor, width: invStroke * 1.2, alpha: 0.92 });
+    }
+
+    // Puntos medios de tramo (arrastrar para curvar) + tiradores Bézier de tramos ya curvos
+    const segCount = getSegmentCount(points.length, closed);
+    const midSize = Math.max(4.5, 5 / zoom);
+    for (let i = 0; i < segCount; i++) {
+      const mid = getSegmentVisualMidpoint(points, i, closed, segmentCurves);
+      if (mid) {
+        g.moveTo(mid.x, mid.y - midSize);
+        g.lineTo(mid.x + midSize, mid.y);
+        g.lineTo(mid.x, mid.y + midSize);
+        g.lineTo(mid.x - midSize, mid.y);
+        g.closePath();
+        g.fill({ color: segmentCurves?.[i] ? 0xfbbf24 : 0x38bdf8, alpha: 0.9 });
+        g.stroke({ color: 0x0f172a, width: invStroke * 0.7 });
+      }
+      const curve = segmentCurves?.[i];
+      if (curve?.cp) {
+        const p0 = points[i];
+        const p1 = points[(i + 1) % points.length];
+        g.moveTo(p0.x, p0.y);
+        g.lineTo(curve.cp.x, curve.cp.y);
+        g.lineTo(p1.x, p1.y);
+        g.stroke({ color: 0xfbbf24, width: invStroke * 0.7, alpha: 0.55 });
+        g.circle(curve.cp.x, curve.cp.y, midSize * 1.1);
+        g.fill({ color: 0xfbbf24, alpha: 0.95 });
+        g.stroke({ color: 0x0f172a, width: invStroke * 0.7 });
+      }
+    }
+
+    // Vértices arrastrables
+    const ptRadius = Math.max(6, 7.5 / zoom);
+    points.forEach((pt, idx) => {
+      const isHi = highlightVertexIdx === idx;
+      g.circle(pt.x, pt.y, isHi ? ptRadius * 1.25 : ptRadius);
+      g.fill({ color: isHi ? 0xfbbf24 : idx === 0 ? 0x10b981 : 0x0f172a, alpha: 0.96 });
+      g.stroke({ color: accentColor, width: invStroke * 1.1 });
+    });
+  };
+
   const redrawOverlay = useCallback(() => {
     const g = overlayGfxRef.current;
     if (!g) return;
@@ -553,71 +777,78 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     const zoom = Math.max(0.05, cameraRef.current.zoom);
     const invStroke = Math.max(1.5, 2 / zoom);
 
-    // 1. Patrón seleccionado: contorno y manejadores de vértices
+    // 1. Forma seleccionada (patrón, camino o pared) con herramientas comunes
     if (selectedPatternIdRef.current) {
       const sel = doc.floorPatterns.find((p) => p.id === selectedPatternIdRef.current);
       if (sel && sel.points.length >= 3) {
-        g.moveTo(sel.points[0].x, sel.points[0].y);
-        for (let i = 1; i < sel.points.length; i++) {
-          g.lineTo(sel.points[i].x, sel.points[i].y);
-        }
-        g.closePath();
-        g.stroke({ color: 0x38bdf8, width: invStroke * 1.2, alpha: 0.95 });
-
-        const handleSize = Math.max(6, 7 / zoom);
-        for (const pt of sel.points) {
-          g.rect(pt.x - handleSize, pt.y - handleSize, handleSize * 2, handleSize * 2);
-          g.fill({ color: 0x0f172a, alpha: 0.95 });
-          g.stroke({ color: 0x38bdf8, width: invStroke });
-        }
+        drawEditableShapeHandles(g, sel.points, true, sel.segmentCurves, 0x38bdf8, zoom, invStroke);
       }
     }
 
-    // 1b. Camino seleccionado: guía de spline + puntos de control arrastrables
     if (selectedPathIdRef.current) {
       const selPath = (doc.paths || []).find((p) => p.id === selectedPathIdRef.current);
       if (selPath && selPath.points.length >= 2) {
-        const sampled = samplePathSpline(selPath.points, 12, selPath.closed);
-        if (sampled.length >= 2) {
-          g.moveTo(sampled[0].x, sampled[0].y);
-          for (let i = 1; i < sampled.length; i++) {
-            g.lineTo(sampled[i].x, sampled[i].y);
-          }
-          g.stroke({ color: 0xf59e0b, width: invStroke * 1.25, alpha: 0.9 });
-        }
-
-        const ptRadius = Math.max(6, 7.5 / zoom);
-        selPath.points.forEach((pt, idx) => {
-          g.circle(pt.x, pt.y, ptRadius);
-          g.fill({ color: idx === 0 ? 0x10b981 : 0x0f172a, alpha: 0.95 });
-          g.stroke({ color: 0xf59e0b, width: invStroke * 1.1 });
-        });
+        drawEditableShapeHandles(
+          g,
+          selPath.points,
+          selPath.closed,
+          selPath.segmentCurves,
+          0xf59e0b,
+          zoom,
+          invStroke
+        );
       }
     }
 
-    // 2. Borrador de rectángulo de patrón
+    if (selectedWallIdRef.current) {
+      const selWall = (doc.walls || []).find((w) => w.id === selectedWallIdRef.current);
+      if (selWall && selWall.points.length >= 2) {
+        drawEditableShapeHandles(
+          g,
+          selWall.points,
+          selWall.closed,
+          selWall.segmentCurves,
+          0xf43f5e,
+          zoom,
+          invStroke,
+          selectedWallVertexRef.current
+        );
+      }
+    }
+
+    // 1b. Portal seleccionado
+    if (selectedPortalIdRef.current) {
+      const selPortal = (doc.portals || []).find((p) => p.id === selectedPortalIdRef.current);
+      if (selPortal) {
+        const [b0, b1] = selPortal.bounds;
+        g.moveTo(b0.x, b0.y);
+        g.lineTo(b1.x, b1.y);
+        g.stroke({ color: 0x38bdf8, width: invStroke * 2.4, alpha: 0.95 });
+        g.circle(selPortal.x, selPortal.y, Math.max(8, 9 / zoom));
+        g.fill({ color: 0x38bdf8, alpha: 0.9 });
+        g.stroke({ color: 0x0f172a, width: invStroke });
+      }
+    }
+
+    // 2. Borradores de rectángulo (patrón o pared)
     if (rectDraftRef.current) {
-      const { x0, y0, x1, y1 } = rectDraftRef.current;
+      const { x0, y0, x1, y1, target } = rectDraftRef.current;
       const pts = createRectanglePoints(x0, y0, x1, y1);
+      const col = target === 'wall' ? 0xf43f5e : 0x38bdf8;
       g.moveTo(pts[0].x, pts[0].y);
       for (let i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y);
       g.closePath();
-      g.fill({ color: 0x38bdf8, alpha: 0.16 });
-      g.stroke({ color: 0x38bdf8, width: invStroke * 1.2 });
+      g.fill({ color: col, alpha: 0.14 });
+      g.stroke({ color: col, width: invStroke * 1.4 });
     }
 
     // 3. Borrador de polígono de patrón
     const polyPts = polyDraftRef.current;
     if (polyPts.length > 0) {
       g.moveTo(polyPts[0].x, polyPts[0].y);
-      for (let i = 1; i < polyPts.length; i++) {
-        g.lineTo(polyPts[i].x, polyPts[i].y);
-      }
-      if (hoverWorldRef.current) {
-        g.lineTo(hoverWorldRef.current.x, hoverWorldRef.current.y);
-      }
+      for (let i = 1; i < polyPts.length; i++) g.lineTo(polyPts[i].x, polyPts[i].y);
+      if (hoverWorldRef.current) g.lineTo(hoverWorldRef.current.x, hoverWorldRef.current.y);
       g.stroke({ color: 0xfbbf24, width: invStroke * 1.2 });
-
       const vSize = Math.max(5, 6 / zoom);
       polyPts.forEach((pt, idx) => {
         g.circle(pt.x, pt.y, idx === 0 ? vSize * 1.25 : vSize);
@@ -625,13 +856,25 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       });
     }
 
-    // 3b. Borrador de camino (arrastre libre o punto a punto)
+    // 3b. Borrador de pared punto a punto
+    const wPts = wallDraftRef.current;
+    if (wPts.length > 0) {
+      g.moveTo(wPts[0].x, wPts[0].y);
+      for (let i = 1; i < wPts.length; i++) g.lineTo(wPts[i].x, wPts[i].y);
+      if (hoverWorldRef.current) g.lineTo(hoverWorldRef.current.x, hoverWorldRef.current.y);
+      g.stroke({ color: 0xf43f5e, width: Math.max(invStroke * 1.6, wallSettingsRef.current.thicknessPx * 0.35), alpha: 0.85 });
+      const vSize = Math.max(5, 6.5 / zoom);
+      wPts.forEach((pt, idx) => {
+        g.circle(pt.x, pt.y, idx === 0 ? vSize * 1.3 : vSize);
+        g.fill({ color: idx === 0 ? 0x10b981 : 0xf43f5e, alpha: 0.95 });
+      });
+    }
+
+    // 3c. Borrador de camino (arrastre libre o punto a punto)
     const freePts = pathFreehandRef.current;
     if (freePts && freePts.length >= 2) {
       g.moveTo(freePts[0].x, freePts[0].y);
-      for (let i = 1; i < freePts.length; i++) {
-        g.lineTo(freePts[i].x, freePts[i].y);
-      }
+      for (let i = 1; i < freePts.length; i++) g.lineTo(freePts[i].x, freePts[i].y);
       g.stroke({ color: 0xf59e0b, width: invStroke * 1.2, alpha: 0.85 });
     }
 
@@ -641,9 +884,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       const sampled = previewPts.length >= 2 ? samplePathSpline(previewPts, 10, false) : [];
       if (sampled.length >= 2) {
         g.moveTo(sampled[0].x, sampled[0].y);
-        for (let i = 1; i < sampled.length; i++) {
-          g.lineTo(sampled[i].x, sampled[i].y);
-        }
+        for (let i = 1; i < sampled.length; i++) g.lineTo(sampled[i].x, sampled[i].y);
         g.stroke({ color: 0xf59e0b, width: invStroke * 1.2, alpha: 0.9 });
       }
       const ptR = Math.max(5, 6.5 / zoom);
@@ -653,33 +894,56 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       });
     }
 
-    // 4. Cursor del pincel / goma de terreno
+    // 3d. Vista previa de portal ajustado a pared
+    if (activeToolRef.current === 'portal_place' && portalHoverSnapRef.current) {
+      const sn = portalHoverSnapRef.current;
+      const [b0, b1] = sn.bounds;
+      const col = portalSettingsRef.current.kind === 'window' ? 0x4ade80 : 0x38bdf8;
+      g.moveTo(b0.x, b0.y);
+      g.lineTo(b1.x, b1.y);
+      g.stroke({ color: col, width: Math.max(invStroke * 3, 28), alpha: 0.72, cap: 'round' });
+      g.circle(sn.x, sn.y, Math.max(7, 8 / zoom));
+      g.fill({ color: col, alpha: 0.95 });
+    }
+
+    // 4. Cursores de pincel (terreno o cueva)
     const tool = activeToolRef.current;
-    if (
-      hoverWorldRef.current &&
-      !spaceRef.current &&
-      (tool === 'terrain_brush' || tool === 'terrain_erase')
-    ) {
-      const radiusWorld = (brushRef.current.sizeCells * doc.pixelsPerGrid) / 2;
-      const innerR = radiusWorld * (0.04 + brushRef.current.hardness * 0.88);
-      const color = tool === 'terrain_erase' ? 0xfb7185 : 0x38bdf8;
-      g.circle(hoverWorldRef.current.x, hoverWorldRef.current.y, radiusWorld);
-      g.stroke({ color, width: invStroke, alpha: 0.9 });
-      if (innerR > 4 && brushRef.current.hardness < 0.95) {
-        g.circle(hoverWorldRef.current.x, hoverWorldRef.current.y, innerR);
-        g.stroke({ color, width: invStroke * 0.7, alpha: 0.4 });
+    if (hoverWorldRef.current && !spaceRef.current) {
+      if (tool === 'terrain_brush' || tool === 'terrain_erase') {
+        const radiusWorld = (brushRef.current.sizeCells * doc.pixelsPerGrid) / 2;
+        const innerR = radiusWorld * (0.04 + brushRef.current.hardness * 0.88);
+        const color = tool === 'terrain_erase' ? 0xfb7185 : 0x38bdf8;
+        g.circle(hoverWorldRef.current.x, hoverWorldRef.current.y, radiusWorld);
+        g.stroke({ color, width: invStroke, alpha: 0.9 });
+        if (innerR > 4 && brushRef.current.hardness < 0.95) {
+          g.circle(hoverWorldRef.current.x, hoverWorldRef.current.y, innerR);
+          g.stroke({ color, width: invStroke * 0.7, alpha: 0.4 });
+        }
+      } else if (tool === 'cave_brush' || tool === 'cave_erase') {
+        const radiusWorld = (caveSettingsRef.current.sizeCells * doc.pixelsPerGrid) / 2;
+        const color = tool === 'cave_erase' ? 0xfb7185 : 0xa78bfa;
+        g.circle(hoverWorldRef.current.x, hoverWorldRef.current.y, radiusWorld);
+        g.fill({ color, alpha: 0.12 });
+        g.stroke({ color, width: invStroke * 1.2, alpha: 0.92 });
       }
+    }
+
+    // 5. Indicador de imán activo
+    if (snapIndicatorRef.current && doc.snapToGrid) {
+      const sp = snapIndicatorRef.current;
+      const r = Math.max(6, 7 / zoom);
+      g.circle(sp.x, sp.y, r);
+      g.stroke({ color: 0x22d3ee, width: invStroke, alpha: 0.95 });
     }
   }, []);
 
-  // Inicializar aplicación PixiJS v8 una sola vez
+  // Inicializar PixiJS v8
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     let destroyed = false;
 
     const app = new Application();
-
     app
       .init({
         resizeTo: host,
@@ -712,6 +976,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         terrainLayer.label = 'TerrainLayer';
         terrainLayer.sortableChildren = true;
 
+        const caveLayer = new Container();
+        caveLayer.label = 'CavesLayer';
+
         const patternsLayer = new Container();
         patternsLayer.label = 'FloorPatternsLayer';
 
@@ -721,15 +988,26 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         const pathLiveLayer = new Container();
         pathLiveLayer.label = 'PathLivePreviewLayer';
 
+        const wallsLayer = new Container();
+        wallsLayer.label = 'WallsLayer';
+
+        const portalsLayer = new Container();
+        portalsLayer.label = 'PortalsLayer';
+
         const gridGfx = new Graphics();
+        const losOverlayGfx = new Graphics();
         const overlayGfx = new Graphics();
 
         world.addChild(mapBg);
         world.addChild(terrainLayer);
+        world.addChild(caveLayer);
         world.addChild(patternsLayer);
         world.addChild(pathsLayer);
         world.addChild(pathLiveLayer);
+        world.addChild(wallsLayer);
+        world.addChild(portalsLayer);
         world.addChild(gridGfx);
+        world.addChild(losOverlayGfx);
         world.addChild(overlayGfx);
 
         app.stage.addChild(world);
@@ -738,10 +1016,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         worldRef.current = world;
         mapBgRef.current = mapBg;
         terrainLayerRef.current = terrainLayer;
+        caveLayerRef.current = caveLayer;
         patternsLayerRef.current = patternsLayer;
         pathsLayerRef.current = pathsLayer;
         pathLiveLayerRef.current = pathLiveLayer;
+        wallsLayerRef.current = wallsLayer;
+        portalsLayerRef.current = portalsLayer;
         gridGfxRef.current = gridGfx;
+        losOverlayGfxRef.current = losOverlayGfx;
         overlayGfxRef.current = overlayGfx;
 
         setPixiReady(true);
@@ -774,7 +1056,38 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     };
   }, [disposeSlotGrids, fitMapToView]);
 
-  // Al cambiar de mapa o dimensiones: reconstruir fondo, cuadrícula y reencuadrar
+  // Listener nativo `wheel` con `{ passive: false }` para evitar el aviso de consola
+  useEffect(() => {
+    const el = wrapperRef.current;
+    if (!el) return;
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+
+      const oldZoom = cameraRef.current.zoom;
+      const factor = e.deltaY < 0 ? 1.14 : 1 / 1.14;
+      const newZoom = Math.max(0.05, Math.min(2.5, oldZoom * factor));
+      const worldX = (sx - cameraRef.current.x) / oldZoom;
+      const worldY = (sy - cameraRef.current.y) / oldZoom;
+
+      cameraRef.current.zoom = newZoom;
+      cameraRef.current.x = sx - worldX * newZoom;
+      cameraRef.current.y = sy - worldY * newZoom;
+      applyCameraTransform();
+      redrawLineOfSightOverlay();
+      redrawOverlay();
+    };
+
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+    };
+  }, [applyCameraTransform, redrawLineOfSightOverlay, redrawOverlay]);
+
+  // Reencuadrar al cambiar de mapa o dimensiones
   useEffect(() => {
     if (!pixiReady) return;
     disposeSlotGrids();
@@ -785,7 +1098,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     fitMapToView();
   }, [pixiReady, mapDoc.id, mapDoc.cols, mapDoc.rows, mapDoc.pixelsPerGrid, disposeSlotGrids, fitMapToView]);
 
-  // Dibujar fondo del tamaño del mapa y cuadrícula activable
+  // Fondo y cuadrícula
   useEffect(() => {
     if (!pixiReady || !mapBgRef.current || !gridGfxRef.current) return;
     const mapW = mapDoc.cols * mapDoc.pixelsPerGrid;
@@ -793,10 +1106,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
     const bg = mapBgRef.current;
     bg.clear();
-    // Sombra suave detrás del mapa
     bg.rect(18, 18, mapW, mapH);
     bg.fill({ color: 0x020617, alpha: 0.65 });
-    // Superficie base del mapa
     bg.rect(0, 0, mapW, mapH);
     bg.fill({ color: 0x1e293b, alpha: 1 });
     bg.stroke({ color: 0x475569, width: 6, alpha: 0.9 });
@@ -829,7 +1140,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     }
   }, [pixiReady, mapDoc.cols, mapDoc.rows, mapDoc.pixelsPerGrid, mapDoc.showGrid]);
 
-  // Sincronizar capas de terreno (ranura 0 base + ranuras 1..7 con chunks de máscara)
+  // Sincronizar Terreno
   useEffect(() => {
     if (!pixiReady || !terrainLayerRef.current) return;
     let cancelled = false;
@@ -838,7 +1149,6 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     const mapH = doc.rows * doc.pixelsPerGrid;
 
     const syncTerrain = async () => {
-      // Ranura 0: suelo base que cubre todo el mapa
       const baseSlot = doc.terrain.slots[0];
       if (baseSlot?.assetRef) {
         const tex = await localEditorTextureLoader.loadSeamlessTexture(
@@ -864,16 +1174,13 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         baseTerrainSpriteRef.current.visible = false;
       }
 
-      // Ranuras 1..7: mosaicos con chunks de máscara alfa
       for (let s = 1; s < MAX_TERRAIN_SLOTS; s++) {
         const slot = doc.terrain.slots[s];
         const hasBlend = Boolean(doc.terrain.blendMaps[s]);
 
         if (!slot?.assetRef || !hasBlend) {
           const existing = slotGridsRef.current.get(s);
-          if (existing) {
-            existing.container.visible = false;
-          }
+          if (existing) existing.container.visible = false;
           continue;
         }
 
@@ -898,7 +1205,112 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     };
   }, [pixiReady, mapDoc, terrainRevision, folderHandles, ensureSlotChunkGrid, uploadMaskDirtyRectForSlot]);
 
-  // Sincronizar Patrones de suelo (polígonos y rectángulos con rotación, escala y borde suave opcional)
+  // Sincronizar Cuevas (suelo interior desde ranura de terreno + borde oscuro rocoso exterior)
+  useEffect(() => {
+    if (!pixiReady || !caveLayerRef.current) return;
+    let cancelled = false;
+
+    const rebuildCaves = async () => {
+      const layer = caveLayerRef.current;
+      if (!layer) return;
+      layer.removeChildren().forEach((c) => c.destroy({ children: true }));
+
+      const cave = mapDoc.caves;
+      if (!cave || !cave.contours || cave.contours.length === 0) {
+        redrawLineOfSightOverlay();
+        return;
+      }
+
+      const mapW = mapDoc.cols * mapDoc.pixelsPerGrid;
+      const mapH = mapDoc.rows * mapDoc.pixelsPerGrid;
+      const slotRef = mapDoc.terrain.slots[cave.floorSlotIndex]?.assetRef || null;
+      const floorRef = cave.floorAssetRef || slotRef;
+      const floorTex = floorRef
+        ? await localEditorTextureLoader.loadSeamlessTexture(floorRef, folderHandlesRef.current)
+        : null;
+      if (cancelled || !caveLayerRef.current) return;
+
+      // 1. Sombra exterior difusa + borde rocoso oscuro alrededor del contorno de la cueva
+      const outerRim = new Graphics();
+      for (const loop of cave.contours) {
+        if (loop.length < 3) continue;
+        outerRim.moveTo(loop[0].x, loop[0].y);
+        for (let i = 1; i < loop.length; i++) outerRim.lineTo(loop[i].x, loop[i].y);
+        outerRim.closePath();
+        outerRim.stroke({
+          color: 0x020617,
+          width: mapDoc.pixelsPerGrid * 0.42,
+          alpha: 0.45,
+          join: 'round'
+        });
+        outerRim.moveTo(loop[0].x, loop[0].y);
+        for (let i = 1; i < loop.length; i++) outerRim.lineTo(loop[i].x, loop[i].y);
+        outerRim.closePath();
+        outerRim.stroke({
+          color: 0x1c1917,
+          width: mapDoc.pixelsPerGrid * 0.24,
+          alpha: 0.95,
+          join: 'round'
+        });
+      }
+      caveLayerRef.current.addChild(outerRim);
+
+      // 2. Suelo interior de la cueva (textura de la ranura de terreno o roca gris cálida por defecto)
+      const floorContainer = new Container();
+      const maskGfx = new Graphics();
+      for (const loop of cave.contours) {
+        if (loop.length < 3) continue;
+        maskGfx.moveTo(loop[0].x, loop[0].y);
+        for (let i = 1; i < loop.length; i++) maskGfx.lineTo(loop[i].x, loop[i].y);
+        maskGfx.closePath();
+        maskGfx.fill({ color: 0xffffff });
+      }
+
+      if (floorTex) {
+        const floorSprite = new TilingSprite({ texture: floorTex, width: mapW, height: mapH });
+        const slotScale = mapDoc.terrain.slots[cave.floorSlotIndex]?.scale || 1;
+        floorSprite.tileScale.set(slotScale);
+        floorContainer.addChild(floorSprite);
+        floorContainer.addChild(maskGfx);
+        floorSprite.mask = maskGfx;
+      } else {
+        const fallbackFloor = new Graphics();
+        for (const loop of cave.contours) {
+          if (loop.length < 3) continue;
+          fallbackFloor.moveTo(loop[0].x, loop[0].y);
+          for (let i = 1; i < loop.length; i++) fallbackFloor.lineTo(loop[i].x, loop[i].y);
+          fallbackFloor.closePath();
+          fallbackFloor.fill({ color: 0x44403c, alpha: 0.92 });
+        }
+        floorContainer.addChild(fallbackFloor);
+      }
+      caveLayerRef.current.addChild(floorContainer);
+
+      // 3. Arista interior nítida de roca oscura para definir el muro de cueva
+      const innerEdge = new Graphics();
+      for (const loop of cave.contours) {
+        if (loop.length < 3) continue;
+        innerEdge.moveTo(loop[0].x, loop[0].y);
+        for (let i = 1; i < loop.length; i++) innerEdge.lineTo(loop[i].x, loop[i].y);
+        innerEdge.closePath();
+        innerEdge.stroke({
+          color: 0x0c0a09,
+          width: Math.max(8, mapDoc.pixelsPerGrid * 0.08),
+          alpha: 0.9,
+          join: 'round'
+        });
+      }
+      caveLayerRef.current.addChild(innerEdge);
+      redrawLineOfSightOverlay();
+    };
+
+    rebuildCaves();
+    return () => {
+      cancelled = true;
+    };
+  }, [pixiReady, mapDoc.caves, caveRevision, mapDoc.terrain.slots, mapDoc.cols, mapDoc.rows, mapDoc.pixelsPerGrid, folderHandles, redrawLineOfSightOverlay]);
+
+  // Sincronizar Patrones de suelo (ahora con soporte de tramos curvos Bézier)
   useEffect(() => {
     if (!pixiReady || !patternsLayerRef.current) return;
     let cancelled = false;
@@ -907,7 +1319,6 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       const layer = patternsLayerRef.current;
       if (!layer) return;
 
-      // Limpiar capa previa y texturas temporales de máscara suave
       layer.removeChildren().forEach((child) => child.destroy({ children: true }));
       for (const t of patternTempTexturesRef.current) {
         try {
@@ -920,28 +1331,23 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
       for (const pat of mapDoc.floorPatterns) {
         if (!pat.points || pat.points.length < 3) continue;
+        const expandedPts = expandShapeToPolyline(pat.points, true, pat.segmentCurves, 12);
         const tex = await localEditorTextureLoader.loadSeamlessTexture(
           pat.assetRef,
           folderHandlesRef.current
         );
         if (cancelled || !patternsLayerRef.current) return;
 
-        const bounds = getPolygonBounds(pat.points);
+        const bounds = getPolygonBounds(expandedPts);
         if (bounds.width < 2 || bounds.height < 2) continue;
 
         const container = new Container();
-        container.label = `FloorPattern_${pat.id}`;
-
         const pad = pat.softEdge ? Math.max(8, pat.softEdgePx * 1.5) : 0;
         const fillW = bounds.width + pad * 2;
         const fillH = bounds.height + pad * 2;
 
         if (tex) {
-          const tiling = new TilingSprite({
-            texture: tex,
-            width: fillW,
-            height: fillH
-          });
+          const tiling = new TilingSprite({ texture: tex, width: fillW, height: fillH });
           tiling.position.set(bounds.minX - pad, bounds.minY - pad);
           tiling.tileScale.set(pat.scale || 1);
           tiling.tileRotation = ((pat.rotationDeg || 0) * Math.PI) / 180;
@@ -950,7 +1356,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
           if (pat.softEdge && pat.softEdgePx > 0) {
             const softMask = createSoftPolygonMaskTexture(
-              pat.points,
+              expandedPts,
               bounds.minX,
               bounds.minY,
               bounds.width,
@@ -968,22 +1374,17 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             }
           } else {
             const maskGfx = new Graphics();
-            maskGfx.moveTo(pat.points[0].x, pat.points[0].y);
-            for (let i = 1; i < pat.points.length; i++) {
-              maskGfx.lineTo(pat.points[i].x, pat.points[i].y);
-            }
+            maskGfx.moveTo(expandedPts[0].x, expandedPts[0].y);
+            for (let i = 1; i < expandedPts.length; i++) maskGfx.lineTo(expandedPts[i].x, expandedPts[i].y);
             maskGfx.closePath();
             maskGfx.fill({ color: 0xffffff });
             container.addChild(maskGfx);
             tiling.mask = maskGfx;
           }
         } else {
-          // Placeholder visible si la carpeta necesita reconexión
           const fallback = new Graphics();
-          fallback.moveTo(pat.points[0].x, pat.points[0].y);
-          for (let i = 1; i < pat.points.length; i++) {
-            fallback.lineTo(pat.points[i].x, pat.points[i].y);
-          }
+          fallback.moveTo(expandedPts[0].x, expandedPts[0].y);
+          for (let i = 1; i < expandedPts.length; i++) fallback.lineTo(expandedPts[i].x, expandedPts[i].y);
           fallback.closePath();
           fallback.fill({ color: 0x475569, alpha: 0.45 });
           fallback.stroke({ color: 0x94a3b8, width: 3 });
@@ -1002,7 +1403,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     };
   }, [pixiReady, mapDoc.floorPatterns, folderHandles, redrawOverlay]);
 
-  // Sincronizar Caminos (mallas continuas de cinta deformadas a lo largo de la spline)
+  // Sincronizar Caminos
   useEffect(() => {
     if (!pixiReady || !pathsLayerRef.current) return;
     let cancelled = false;
@@ -1012,8 +1413,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       if (!layer) return;
       layer.removeChildren().forEach((child) => child.destroy({ children: true }));
 
-      const pathsList = mapDoc.paths || [];
-      for (const pathItem of pathsList) {
+      for (const pathItem of mapDoc.paths || []) {
         if (!pathItem.points || pathItem.points.length < 2) continue;
         const tex = await localEditorTextureLoader.loadPathTexture(
           pathItem.assetRef,
@@ -1028,7 +1428,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           textureHeight: tex?.height || pathItem.widthPx || DEFAULT_PATH_WIDTH_PX,
           flipSide: pathItem.flipSide,
           closed: pathItem.closed,
-          samplesPerSegment: 14
+          samplesPerSegment: 14,
+          segmentCurves: pathItem.segmentCurves
         });
         if (!ribbon) continue;
 
@@ -1068,15 +1469,175 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     };
   }, [pixiReady, mapDoc.paths, folderHandles, redrawOverlay]);
 
+  // Sincronizar Paredes (recortadas automáticamente alrededor de los portales + sombra suave opcional)
+  useEffect(() => {
+    if (!pixiReady || !wallsLayerRef.current) return;
+    let cancelled = false;
+
+    const rebuildWalls = async () => {
+      const layer = wallsLayerRef.current;
+      if (!layer) return;
+      layer.removeChildren().forEach((child) => child.destroy({ children: true }));
+
+      const wallsList = mapDoc.walls || [];
+      const portalsList = mapDoc.portals || [];
+
+      for (const wall of wallsList) {
+        if (!wall.points || wall.points.length < 2) continue;
+        const tex = await localEditorTextureLoader.loadPathTexture(
+          wall.assetRef,
+          folderHandlesRef.current
+        );
+        if (cancelled || !wallsLayerRef.current) return;
+
+        // Sombra suave proyectada hacia el suelo (activable)
+        if (wall.castShadow) {
+          const shadowMeshes = buildWallRibbonMeshes(
+            wall,
+            portalsList,
+            tex?.width || 512,
+            tex?.height || 64,
+            wall.thicknessPx * 1.48,
+            wall.thicknessPx * 0.24,
+            wall.thicknessPx * 0.28
+          );
+          for (const sm of shadowMeshes) {
+            const geom = new MeshGeometry({
+              positions: sm.positions,
+              uvs: sm.uvs,
+              indices: sm.indices
+            });
+            const shadowMesh = new Mesh({ geometry: geom, texture: Texture.WHITE });
+            shadowMesh.tint = 0x020617;
+            shadowMesh.alpha = 0.34;
+            wallsLayerRef.current.addChild(shadowMesh);
+          }
+        }
+
+        // Mallas texturizadas de la pared con esquinas en inglete
+        const wallMeshes = buildWallRibbonMeshes(
+          wall,
+          portalsList,
+          tex?.width || 512,
+          tex?.height || 64
+        );
+
+        for (const wm of wallMeshes) {
+          const geom = new MeshGeometry({
+            positions: wm.positions,
+            uvs: wm.uvs,
+            indices: wm.indices
+          });
+          const mesh = new Mesh({ geometry: geom, texture: tex || Texture.WHITE });
+          if (!tex) mesh.tint = 0x64748b;
+          mesh.alpha = wall.opacity ?? 1;
+          wallsLayerRef.current.addChild(mesh);
+        }
+      }
+
+      redrawLineOfSightOverlay();
+      redrawOverlay();
+    };
+
+    rebuildWalls();
+    return () => {
+      cancelled = true;
+    };
+  }, [pixiReady, mapDoc.walls, mapDoc.portals, folderHandles, redrawLineOfSightOverlay, redrawOverlay]);
+
+  // Sincronizar Puertas y Ventanas (portals)
+  useEffect(() => {
+    if (!pixiReady || !portalsLayerRef.current) return;
+    let cancelled = false;
+
+    const rebuildPortals = async () => {
+      const layer = portalsLayerRef.current;
+      if (!layer) return;
+      layer.removeChildren().forEach((child) => child.destroy({ children: true }));
+
+      for (const portal of mapDoc.portals || []) {
+        const tex = await localEditorTextureLoader.loadSeamlessTexture(
+          portal.assetRef,
+          folderHandlesRef.current
+        );
+        if (cancelled || !portalsLayerRef.current) return;
+
+        const container = new Container();
+        container.position.set(portal.x, portal.y);
+        container.rotation = portal.angleRad + (portal.flipped180 ? Math.PI : 0);
+
+        if (tex) {
+          const spr = new Sprite(tex);
+          spr.anchor.set(0.5);
+          const aspect = (tex.height || 64) / Math.max(1, tex.width || 256);
+          spr.width = portal.widthPx;
+          spr.height = Math.max(24, portal.widthPx * aspect);
+          spr.alpha = portal.isOpen ? 0.55 : 1;
+          container.addChild(spr);
+        } else {
+          const g = new Graphics();
+          const halfW = portal.widthPx / 2;
+          const halfH = portal.kind === 'window' ? 14 : 22;
+          g.rect(-halfW, -halfH, portal.widthPx, halfH * 2);
+          g.fill({
+            color: portal.kind === 'window' ? 0x22c55e : 0x92400e,
+            alpha: portal.isOpen ? 0.4 : 0.9
+          });
+          g.stroke({ color: 0xf8fafc, width: 3 });
+          container.addChild(g);
+        }
+
+        // Si está abierta, dibujar arco discreto de hoja abierta
+        if (portal.isOpen && portal.kind === 'door') {
+          const openGfx = new Graphics();
+          openGfx.moveTo(-portal.widthPx / 2, 0);
+          openGfx.lineTo(-portal.widthPx / 2, portal.widthPx * 0.72);
+          openGfx.stroke({ color: 0x60a5fa, width: 6, alpha: 0.85 });
+          container.addChild(openGfx);
+        }
+
+        portalsLayerRef.current.addChild(container);
+      }
+
+      redrawLineOfSightOverlay();
+      redrawOverlay();
+    };
+
+    rebuildPortals();
+    return () => {
+      cancelled = true;
+    };
+  }, [pixiReady, mapDoc.portals, folderHandles, redrawLineOfSightOverlay, redrawOverlay]);
+
+  useEffect(() => {
+    redrawLineOfSightOverlay();
+  }, [pixiReady, mapDoc.showLineOfSight, mapDoc.walls, mapDoc.caves, mapDoc.portals, redrawLineOfSightOverlay]);
+
   useEffect(() => {
     redrawOverlay();
-  }, [selectedPatternId, selectedPathId, activeTool, brushSettings, redrawOverlay]);
+  }, [
+    selectedPatternId,
+    selectedPathId,
+    selectedWallId,
+    selectedWallVertexIndex,
+    selectedPortalId,
+    activeTool,
+    brushSettings,
+    caveSettings,
+    mapDoc.snapToGrid,
+    redrawOverlay
+  ]);
 
-  // Teclado: Espacio (pan), Enter (cerrar polígono), Escape (cancelar polígono), Suprimir (borrar patrón seleccionado)
+  // Teclado: Espacio (pan), Shift (0/45/90°), G (cuadrícula), S (imán), V (líneas de visión), Enter, Escape, Supr
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+        return;
+      }
+
+      if (e.key === 'Shift') {
+        shiftRef.current = true;
         return;
       }
 
@@ -1090,14 +1651,29 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         return;
       }
 
-      if (e.key === 'g' || e.key === 'G') {
+      if ((e.key === 'g' || e.key === 'G') && !e.ctrlKey && !e.metaKey) {
         onToggleGrid();
+        return;
+      }
+
+      if ((e.key === 's' || e.key === 'S') && !e.ctrlKey && !e.metaKey) {
+        onToggleSnap();
+        return;
+      }
+
+      if ((e.key === 'v' || e.key === 'V') && !e.ctrlKey && !e.metaKey) {
+        onToggleLineOfSight();
         return;
       }
 
       if (e.key === 'Escape') {
         if (polyDraftRef.current.length > 0) {
           polyDraftRef.current = [];
+          redrawOverlay();
+          return;
+        }
+        if (wallDraftRef.current.length > 0) {
+          wallDraftRef.current = [];
           redrawOverlay();
           return;
         }
@@ -1111,75 +1687,106 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       }
 
       if (e.key === 'Enter') {
-        if (polyDraftRef.current.length >= 3) {
-          const assetRef = patternSettingsRef.current.assetRef;
-          if (assetRef) {
-            const newPat = createFloorPatternShape({
-              kind: 'polygon',
-              points: polyDraftRef.current,
-              assetRef,
-              rotationDeg: patternSettingsRef.current.rotationDeg,
-              scale: patternSettingsRef.current.scale,
-              softEdge: patternSettingsRef.current.softEdge,
-              softEdgePx: patternSettingsRef.current.softEdgePx,
-              opacity: patternSettingsRef.current.opacity,
-              zIndex: mapDocRef.current.floorPatterns.length
-            });
-            polyDraftRef.current = [];
-            onFloorPatternsChange([...mapDocRef.current.floorPatterns, newPat], true);
-            onSelectPattern(newPat.id);
-            redrawOverlay();
-          }
+        if (polyDraftRef.current.length >= 3 && patternSettingsRef.current.assetRef) {
+          const newPat = createFloorPatternShape({
+            kind: 'polygon',
+            points: polyDraftRef.current,
+            assetRef: patternSettingsRef.current.assetRef,
+            rotationDeg: patternSettingsRef.current.rotationDeg,
+            scale: patternSettingsRef.current.scale,
+            softEdge: patternSettingsRef.current.softEdge,
+            softEdgePx: patternSettingsRef.current.softEdgePx,
+            opacity: patternSettingsRef.current.opacity,
+            zIndex: mapDocRef.current.floorPatterns.length
+          });
+          polyDraftRef.current = [];
+          onFloorPatternsChange([...mapDocRef.current.floorPatterns, newPat], true);
+          onSelectPattern(newPat.id);
+          redrawOverlay();
           return;
         }
-        if (pathPointsDraftRef.current.length >= 2) {
+        if (wallDraftRef.current.length >= 2 && wallSettingsRef.current.assetRef) {
+          const existing = mapDocRef.current.walls || [];
+          const newWall = createEditorWallShape({
+            points: wallDraftRef.current,
+            closed: false,
+            assetRef: wallSettingsRef.current.assetRef,
+            thicknessPx: wallSettingsRef.current.thicknessPx,
+            castShadow: wallSettingsRef.current.castShadow,
+            opacity: wallSettingsRef.current.opacity,
+            zIndex: existing.length
+          });
+          wallDraftRef.current = [];
+          onWallsChange([...existing, newWall], true);
+          onSelectWall(newWall.id, null);
+          redrawOverlay();
+          return;
+        }
+        if (pathPointsDraftRef.current.length >= 2 && pathSettingsRef.current.assetRef) {
           const ps = pathSettingsRef.current;
-          if (ps.assetRef) {
-            const cachedTex = localEditorTextureLoader.getCachedTextureSync(ps.assetRef, 'path');
-            const existing = mapDocRef.current.paths || [];
-            const newPath = createEditorPathShape({
-              points: pathPointsDraftRef.current,
-              assetRef: ps.assetRef,
-              widthPx: ps.widthPx || cachedTex?.height || DEFAULT_PATH_WIDTH_PX,
-              scale: ps.scale,
-              flipSide: ps.flipSide,
-              closed: ps.closed,
-              opacity: ps.opacity,
-              zIndex: existing.length
-            });
-            pathPointsDraftRef.current = [];
-            redrawLivePathPreview();
-            onPathsChange([...existing, newPath], true);
-            onSelectPath(newPath.id);
-            redrawOverlay();
-          }
+          const pathAssetRef = ps.assetRef;
+          if (!pathAssetRef) return;
+          const cachedTex = localEditorTextureLoader.getCachedTextureSync(pathAssetRef, 'path');
+          const existing = mapDocRef.current.paths || [];
+          const newPath = createEditorPathShape({
+            points: pathPointsDraftRef.current,
+            assetRef: pathAssetRef,
+            widthPx: ps.widthPx || cachedTex?.height || DEFAULT_PATH_WIDTH_PX,
+            scale: ps.scale,
+            flipSide: ps.flipSide,
+            closed: ps.closed,
+            opacity: ps.opacity,
+            zIndex: existing.length
+          });
+          pathPointsDraftRef.current = [];
+          redrawLivePathPreview();
+          onPathsChange([...existing, newPath], true);
+          onSelectPath(newPath.id);
+          redrawOverlay();
           return;
         }
       }
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (selectedPatternIdRef.current && activeToolRef.current === 'pattern_select') {
-          const idToRemove = selectedPatternIdRef.current;
-          const next = mapDocRef.current.floorPatterns.filter((p) => p.id !== idToRemove);
-          if (next.length !== mapDocRef.current.floorPatterns.length) {
-            onSelectPattern(null);
-            onFloorPatternsChange(next, true);
+        const doc = mapDocRef.current;
+        if (selectedPortalIdRef.current && activeToolRef.current === 'portal_select') {
+          const next = (doc.portals || []).filter((p) => p.id !== selectedPortalIdRef.current);
+          onSelectPortal(null);
+          onPortalsChange(next, true);
+          return;
+        }
+        if (selectedWallIdRef.current && activeToolRef.current === 'wall_select') {
+          const selWall = (doc.walls || []).find((w) => w.id === selectedWallIdRef.current);
+          if (selWall && selectedWallVertexRef.current !== null && selWall.points.length > (selWall.closed ? 3 : 2)) {
+            const updatedWall = removePointFromShape(selWall, selectedWallVertexRef.current);
+            onWallsChange(
+              (doc.walls || []).map((w) => (w.id === selWall.id ? updatedWall : w)),
+              true
+            );
+            onSelectWall(selWall.id, null);
+            return;
           }
+          const next = (doc.walls || []).filter((w) => w.id !== selectedWallIdRef.current);
+          onSelectWall(null, null);
+          onWallsChange(next, true);
+          return;
+        }
+        if (selectedPatternIdRef.current && activeToolRef.current === 'pattern_select') {
+          const next = doc.floorPatterns.filter((p) => p.id !== selectedPatternIdRef.current);
+          onSelectPattern(null);
+          onFloorPatternsChange(next, true);
           return;
         }
         if (selectedPathIdRef.current && activeToolRef.current === 'path_select') {
-          const idToRemove = selectedPathIdRef.current;
-          const existing = mapDocRef.current.paths || [];
-          const next = existing.filter((p) => p.id !== idToRemove);
-          if (next.length !== existing.length) {
-            onSelectPath(null);
-            onPathsChange(next, true);
-          }
+          const next = (doc.paths || []).filter((p) => p.id !== selectedPathIdRef.current);
+          onSelectPath(null);
+          onPathsChange(next, true);
         }
       }
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') shiftRef.current = false;
       if (e.code === 'Space') {
         spaceRef.current = false;
         setSpacePressed(false);
@@ -1196,9 +1803,15 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   }, [
     onFloorPatternsChange,
     onPathsChange,
+    onWallsChange,
+    onPortalsChange,
     onSelectPattern,
     onSelectPath,
+    onSelectWall,
+    onSelectPortal,
     onToggleGrid,
+    onToggleSnap,
+    onToggleLineOfSight,
     redrawLivePathPreview,
     redrawOverlay
   ]);
@@ -1210,7 +1823,6 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       const mode: 'paint' | 'erase' = tool === 'terrain_erase' ? 'erase' : 'paint';
       const slotIndex = mode === 'erase' ? 0 : brushRef.current.activeSlotIndex;
 
-      // Asegurar que la ranura activa tenga su rejilla GPU lista si es > 0
       if (mode === 'paint' && slotIndex >= 1) {
         const slot = doc.terrain.slots[slotIndex];
         if (!slot?.assetRef) {
@@ -1264,9 +1876,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       if (dirty) {
         const startSlot = mode === 'erase' || slotIndex === 0 ? 1 : slotIndex;
         for (let s = startSlot; s < MAX_TERRAIN_SLOTS; s++) {
-          if (slotGridsRef.current.has(s)) {
-            uploadMaskDirtyRectForSlot(s, dirty);
-          }
+          if (slotGridsRef.current.has(s)) uploadMaskDirtyRectForSlot(s, dirty);
         }
       }
 
@@ -1275,8 +1885,141 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     [ensureSlotChunkGrid, onNotice, uploadMaskDirtyRectForSlot]
   );
 
+  // Intenta iniciar arrastre sobre vértice, punto medio (curvar) o tirador Bézier de una forma seleccionada
+  const tryStartShapeHandleDrag = (
+    shapeType: 'pattern' | 'path' | 'wall',
+    shape: { id: string; points: EditorPoint2D[]; closed?: boolean; segmentCurves?: Record<number, { cp: EditorPoint2D }> },
+    world: EditorPoint2D,
+    pointerId: number,
+    el: HTMLElement
+  ): boolean => {
+    const zoom = Math.max(0.05, cameraRef.current.zoom);
+    const hitR = Math.max(13, 13 / zoom);
+    const closed = shapeType === 'pattern' ? true : Boolean(shape.closed);
+
+    // 1. Vértice
+    const vIdx = shape.points.findIndex((pt) => Math.hypot(pt.x - world.x, pt.y - world.y) <= hitR);
+    if (vIdx >= 0) {
+      el.setPointerCapture(pointerId);
+      if (shapeType === 'wall') onSelectWall(shape.id, vIdx);
+      shapeDragRef.current = {
+        shapeType,
+        shapeId: shape.id,
+        mode: 'vertex',
+        index: vIdx,
+        startWorldX: world.x,
+        startWorldY: world.y,
+        initialShape: shape,
+        pushedUndo: false
+      };
+      return true;
+    }
+
+    // 2. Tirador Bézier de tramo ya curvo
+    if (shape.segmentCurves) {
+      for (const [kStr, ctrl] of Object.entries(shape.segmentCurves)) {
+        const segIdx = Number(kStr);
+        if (ctrl?.cp && Math.hypot(ctrl.cp.x - world.x, ctrl.cp.y - world.y) <= hitR) {
+          el.setPointerCapture(pointerId);
+          shapeDragRef.current = {
+            shapeType,
+            shapeId: shape.id,
+            mode: 'curve_handle',
+            index: segIdx,
+            startWorldX: world.x,
+            startWorldY: world.y,
+            initialShape: shape,
+            pushedUndo: false
+          };
+          return true;
+        }
+      }
+    }
+
+    // 3. Punto medio de tramo -> arrastrar para curvar en Bézier
+    const segCount = getSegmentCount(shape.points.length, closed);
+    for (let i = 0; i < segCount; i++) {
+      const mid = getSegmentVisualMidpoint(shape.points, i, closed, shape.segmentCurves);
+      if (mid && Math.hypot(mid.x - world.x, mid.y - world.y) <= hitR) {
+        el.setPointerCapture(pointerId);
+        shapeDragRef.current = {
+          shapeType,
+          shapeId: shape.id,
+          mode: 'midpoint',
+          index: i,
+          startWorldX: world.x,
+          startWorldY: world.y,
+          initialShape: shape,
+          pushedUndo: false
+        };
+        return true;
+      }
+    }
+
+    return false;
+  };
+
+  // Clic derecho sobre un vértice de la forma seleccionada -> quitar punto
+  const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const world = screenToWorld(e.clientX, e.clientY);
+    const zoom = Math.max(0.05, cameraRef.current.zoom);
+    const hitR = Math.max(14, 14 / zoom);
+    const doc = mapDocRef.current;
+
+    if (selectedWallIdRef.current && activeToolRef.current === 'wall_select') {
+      const w = (doc.walls || []).find((x) => x.id === selectedWallIdRef.current);
+      if (w) {
+        const idx = w.points.findIndex((pt) => Math.hypot(pt.x - world.x, pt.y - world.y) <= hitR);
+        if (idx >= 0) {
+          const updated = removePointFromShape(w, idx);
+          if (updated !== w) {
+            onWallsChange((doc.walls || []).map((x) => (x.id === w.id ? updated : x)), true);
+            onSelectWall(w.id, null);
+          }
+        }
+      }
+      return;
+    }
+
+    if (selectedPathIdRef.current && activeToolRef.current === 'path_select') {
+      const p = (doc.paths || []).find((x) => x.id === selectedPathIdRef.current);
+      if (p) {
+        const idx = p.points.findIndex((pt) => Math.hypot(pt.x - world.x, pt.y - world.y) <= hitR);
+        if (idx >= 0) {
+          const updated = removePointFromShape(p, idx);
+          if (updated !== p) {
+            onPathsChange((doc.paths || []).map((x) => (x.id === p.id ? updated : x)), true);
+          }
+        }
+      }
+      return;
+    }
+
+    if (selectedPatternIdRef.current && activeToolRef.current === 'pattern_select') {
+      const pat = doc.floorPatterns.find((x) => x.id === selectedPatternIdRef.current);
+      if (pat) {
+        const idx = pat.points.findIndex((pt) => Math.hypot(pt.x - world.x, pt.y - world.y) <= hitR);
+        if (idx >= 0) {
+          const updated = removePointFromShape({ ...pat, closed: true }, idx, 3);
+          if (updated.points.length !== pat.points.length) {
+            const cleanPat: FloorPatternShape = {
+              ...pat,
+              kind: 'polygon',
+              points: updated.points,
+              segmentCurves: updated.segmentCurves
+            };
+            onFloorPatternsChange(
+              doc.floorPatterns.map((x) => (x.id === pat.id ? cleanPat : x)),
+              true
+            );
+          }
+        }
+      }
+    }
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Botón central o Espacio + arrastrar -> desplazamiento de cámara
     if (e.button === 1 || (e.button === 0 && spaceRef.current)) {
       e.preventDefault();
       panDragRef.current = {
@@ -1290,22 +2033,21 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     }
 
     if (e.button !== 0) return;
-    const world = screenToWorld(e.clientX, e.clientY);
+    const rawWorld = screenToWorld(e.clientX, e.clientY);
     const doc = mapDocRef.current;
     const tool = activeToolRef.current;
 
+    // ── TERRENO ───────────────────────────────────────────────────────────────
     if (tool === 'terrain_brush' || tool === 'terrain_erase') {
       if (tool === 'terrain_brush' && !doc.terrain.slots[brushRef.current.activeSlotIndex]?.assetRef) {
-        onNotice?.(
-          `Selecciona una textura de Terreno en el explorador para la Ranura ${brushRef.current.activeSlotIndex + 1}.`
-        );
+        onNotice?.(`Selecciona una textura de Terreno para la Ranura ${brushRef.current.activeSlotIndex + 1}.`);
         return;
       }
       onBeforeMutate();
       e.currentTarget.setPointerCapture(e.pointerId);
       const { mx, my } = worldToMaskCoords(
-        world.x,
-        world.y,
+        rawWorld.x,
+        rawWorld.y,
         doc.cols,
         doc.rows,
         doc.pixelsPerGrid,
@@ -1313,7 +2055,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         doc.terrain.maskHeight
       );
       paintingRef.current = { lastMx: mx, lastMy: my, dirty: false };
-      applyLiveBrushAt(world.x, world.y, null).then((res) => {
+      applyLiveBrushAt(rawWorld.x, rawWorld.y, null).then((res) => {
         if (res && paintingRef.current) {
           paintingRef.current.lastMx = res.mx;
           paintingRef.current.lastMy = res.my;
@@ -1337,26 +2079,179 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
     if (tool === 'terrain_eyedropper') {
       const { mx, my } = worldToMaskCoords(
-        world.x,
-        world.y,
+        rawWorld.x,
+        rawWorld.y,
         doc.cols,
         doc.rows,
         doc.pixelsPerGrid,
         doc.terrain.maskWidth,
         doc.terrain.maskHeight
       );
-      const picked = pickTerrainSlotAt(doc.terrain, mx, my);
-      onPickTerrainSlot(picked);
+      onPickTerrainSlot(pickTerrainSlotAt(doc.terrain, mx, my));
       return;
     }
 
+    // ── CUEVAS ────────────────────────────────────────────────────────────────
+    if (tool === 'cave_brush' || tool === 'cave_erase') {
+      if (!doc.caves) return;
+      onBeforeMutate();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      const { mx, my } = worldToCaveMaskCoords(
+        rawWorld.x,
+        rawWorld.y,
+        doc.cols,
+        doc.rows,
+        doc.pixelsPerGrid,
+        doc.caves
+      );
+      const maskPerCell = doc.caves.maskWidth / Math.max(1, doc.cols);
+      const radiusMaskPx = Math.max(1.5, (caveSettingsRef.current.sizeCells * maskPerCell) / 2);
+      const changed = applyCaveBrushStamp(doc.caves, {
+        cx: mx,
+        cy: my,
+        radiusMaskPx,
+        mode: tool === 'cave_erase' ? 'erase' : 'paint'
+      });
+      cavePaintingRef.current = { lastMx: mx, lastMy: my, dirty: changed };
+      if (changed) {
+        rebuildCaveContoursAndSolids(doc.caves, doc.cols, doc.rows, doc.pixelsPerGrid);
+        onCaveMutated();
+      }
+      return;
+    }
+
+    // ── PAREDES ───────────────────────────────────────────────────────────────
+    if (tool === 'wall_draw') {
+      if (!wallSettingsRef.current.assetRef) {
+        onNotice?.('Elige primero una textura de Paredes en el explorador izquierdo.');
+        return;
+      }
+      const prevAnchor = wallDraftRef.current.length > 0 ? wallDraftRef.current[wallDraftRef.current.length - 1] : null;
+      const world = resolveInteractivePoint(rawWorld, prevAnchor);
+      const pts = wallDraftRef.current;
+
+      if (pts.length >= 3) {
+        const closeR = Math.max(18, 18 / Math.max(0.05, cameraRef.current.zoom));
+        if (Math.hypot(world.x - pts[0].x, world.y - pts[0].y) <= closeR) {
+          const existing = doc.walls || [];
+          const closedWall = createEditorWallShape({
+            points: pts,
+            closed: true,
+            assetRef: wallSettingsRef.current.assetRef,
+            thicknessPx: wallSettingsRef.current.thicknessPx,
+            castShadow: wallSettingsRef.current.castShadow,
+            opacity: wallSettingsRef.current.opacity,
+            zIndex: existing.length
+          });
+          wallDraftRef.current = [];
+          onWallsChange([...existing, closedWall], true);
+          onSelectWall(closedWall.id, null);
+          redrawOverlay();
+          return;
+        }
+      }
+      wallDraftRef.current = [...pts, world];
+      redrawOverlay();
+      return;
+    }
+
+    if (tool === 'wall_rect') {
+      if (!wallSettingsRef.current.assetRef) {
+        onNotice?.('Elige primero una textura de Paredes en el explorador izquierdo.');
+        return;
+      }
+      const world = resolveInteractivePoint(rawWorld);
+      e.currentTarget.setPointerCapture(e.pointerId);
+      rectDraftRef.current = { x0: world.x, y0: world.y, x1: world.x, y1: world.y, target: 'wall' };
+      redrawOverlay();
+      return;
+    }
+
+    if (tool === 'wall_select') {
+      const wallsList = doc.walls || [];
+      if (selectedWallIdRef.current) {
+        const sel = wallsList.find((w) => w.id === selectedWallIdRef.current);
+        if (sel && tryStartShapeHandleDrag('wall', sel, rawWorld, e.pointerId, e.currentTarget)) {
+          return;
+        }
+      }
+      const hit = findTopmostWallAt(wallsList, rawWorld.x, rawWorld.y, Math.max(22, 18 / Math.max(0.05, cameraRef.current.zoom)));
+      if (hit) {
+        onSelectWall(hit.id, null);
+        e.currentTarget.setPointerCapture(e.pointerId);
+        shapeDragRef.current = {
+          shapeType: 'wall',
+          shapeId: hit.id,
+          mode: 'move',
+          index: -1,
+          startWorldX: rawWorld.x,
+          startWorldY: rawWorld.y,
+          initialShape: hit,
+          pushedUndo: false
+        };
+      } else {
+        onSelectWall(null, null);
+      }
+      return;
+    }
+
+    // ── PUERTAS Y VENTANAS (PORTALS) ──────────────────────────────────────────
+    if (tool === 'portal_place') {
+      const ps = portalSettingsRef.current;
+      if (!ps.assetRef) {
+        onNotice?.('Elige primero una textura de Puertas y ventanas en el explorador izquierdo.');
+        return;
+      }
+      const snap = snapPortalToNearestWall(doc.walls || [], rawWorld.x, rawWorld.y, ps.widthPx, 240);
+      if (!snap) {
+        onNotice?.('Acerca el cursor a una pared para colocar la puerta o ventana.');
+        return;
+      }
+      const existing = doc.portals || [];
+      const created = createEditorPortalShape({
+        snap,
+        assetRef: ps.assetRef,
+        widthPx: ps.widthPx,
+        kind: ps.kind,
+        isOpen: ps.isOpen,
+        flipped180: ps.flipped180,
+        zIndex: existing.length
+      });
+      onPortalsChange([...existing, created], true);
+      onSelectPortal(created.id);
+      return;
+    }
+
+    if (tool === 'portal_select') {
+      const hit = findTopmostPortalAt(
+        doc.portals || [],
+        rawWorld.x,
+        rawWorld.y,
+        Math.max(32, 24 / Math.max(0.05, cameraRef.current.zoom))
+      );
+      if (hit) {
+        onSelectPortal(hit.id);
+        e.currentTarget.setPointerCapture(e.pointerId);
+        portalDragRef.current = {
+          portalId: hit.id,
+          initialPortal: hit,
+          pushedUndo: false
+        };
+      } else {
+        onSelectPortal(null);
+      }
+      return;
+    }
+
+    // ── PATRONES DE SUELO ─────────────────────────────────────────────────────
     if (tool === 'pattern_rect') {
       if (!patternSettingsRef.current.assetRef) {
         onNotice?.('Elige primero una textura de Patrón de suelo en el explorador.');
         return;
       }
+      const world = resolveInteractivePoint(rawWorld);
       e.currentTarget.setPointerCapture(e.pointerId);
-      rectDraftRef.current = { x0: world.x, y0: world.y, x1: world.x, y1: world.y };
+      rectDraftRef.current = { x0: world.x, y0: world.y, x1: world.x, y1: world.y, target: 'pattern' };
       redrawOverlay();
       return;
     }
@@ -1366,8 +2261,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         onNotice?.('Elige primero una textura de Patrón de suelo en el explorador.');
         return;
       }
+      const prevAnchor = polyDraftRef.current.length > 0 ? polyDraftRef.current[polyDraftRef.current.length - 1] : null;
+      const world = resolveInteractivePoint(rawWorld, prevAnchor);
       const pts = polyDraftRef.current;
-      // Si hace clic cerca del primer vértice con >= 3 puntos, cerrar polígono
       if (pts.length >= 3) {
         const closeRadius = Math.max(18, 16 / Math.max(0.05, cameraRef.current.zoom));
         if (Math.hypot(world.x - pts[0].x, world.y - pts[0].y) <= closeRadius) {
@@ -1394,13 +2290,41 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       return;
     }
 
+    if (tool === 'pattern_select') {
+      if (selectedPatternIdRef.current) {
+        const sel = doc.floorPatterns.find((p) => p.id === selectedPatternIdRef.current);
+        if (sel && tryStartShapeHandleDrag('pattern', sel, rawWorld, e.pointerId, e.currentTarget)) {
+          return;
+        }
+      }
+      const hit = findTopmostFloorPatternAt(doc.floorPatterns, rawWorld.x, rawWorld.y);
+      if (hit) {
+        onSelectPattern(hit.id);
+        e.currentTarget.setPointerCapture(e.pointerId);
+        shapeDragRef.current = {
+          shapeType: 'pattern',
+          shapeId: hit.id,
+          mode: 'move',
+          index: -1,
+          startWorldX: rawWorld.x,
+          startWorldY: rawWorld.y,
+          initialShape: hit,
+          pushedUndo: false
+        };
+      } else {
+        onSelectPattern(null);
+      }
+      return;
+    }
+
+    // ── CAMINOS ───────────────────────────────────────────────────────────────
     if (tool === 'path_draw') {
       if (!pathSettingsRef.current.assetRef) {
         onNotice?.('Elige primero una textura de Caminos en el explorador izquierdo.');
         return;
       }
       e.currentTarget.setPointerCapture(e.pointerId);
-      pathFreehandRef.current = [world];
+      pathFreehandRef.current = [resolveInteractivePoint(rawWorld)];
       redrawLivePathPreview();
       redrawOverlay();
       return;
@@ -1411,6 +2335,11 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         onNotice?.('Elige primero una textura de Caminos en el explorador izquierdo.');
         return;
       }
+      const prevAnchor =
+        pathPointsDraftRef.current.length > 0
+          ? pathPointsDraftRef.current[pathPointsDraftRef.current.length - 1]
+          : null;
+      const world = resolveInteractivePoint(rawWorld, prevAnchor);
       pathPointsDraftRef.current = [...pathPointsDraftRef.current, world];
       redrawLivePathPreview();
       redrawOverlay();
@@ -1418,94 +2347,34 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     }
 
     if (tool === 'path_select') {
-      const zoom = Math.max(0.05, cameraRef.current.zoom);
-      const handleHitRadius = Math.max(14, 14 / zoom);
       const pathsList = doc.paths || [];
-
       if (selectedPathIdRef.current) {
-        const selPath = pathsList.find((p) => p.id === selectedPathIdRef.current);
-        if (selPath) {
-          const ptIdx = selPath.points.findIndex(
-            (pt) => Math.hypot(pt.x - world.x, pt.y - world.y) <= handleHitRadius
-          );
-          if (ptIdx >= 0) {
-            e.currentTarget.setPointerCapture(e.pointerId);
-            pathDragRef.current = {
-              pathId: selPath.id,
-              mode: 'point',
-              pointIndex: ptIdx,
-              startWorldX: world.x,
-              startWorldY: world.y,
-              initialPath: selPath,
-              pushedUndo: false
-            };
-            return;
-          }
+        const sel = pathsList.find((p) => p.id === selectedPathIdRef.current);
+        if (sel && tryStartShapeHandleDrag('path', sel, rawWorld, e.pointerId, e.currentTarget)) {
+          return;
         }
       }
-
-      const hitPath = findTopmostPathAt(pathsList, world.x, world.y, Math.max(24, 18 / zoom));
+      const hitPath = findTopmostPathAt(
+        pathsList,
+        rawWorld.x,
+        rawWorld.y,
+        Math.max(24, 18 / Math.max(0.05, cameraRef.current.zoom))
+      );
       if (hitPath) {
         onSelectPath(hitPath.id);
         e.currentTarget.setPointerCapture(e.pointerId);
-        pathDragRef.current = {
-          pathId: hitPath.id,
+        shapeDragRef.current = {
+          shapeType: 'path',
+          shapeId: hitPath.id,
           mode: 'move',
-          pointIndex: -1,
-          startWorldX: world.x,
-          startWorldY: world.y,
-          initialPath: hitPath,
+          index: -1,
+          startWorldX: rawWorld.x,
+          startWorldY: rawWorld.y,
+          initialShape: hitPath,
           pushedUndo: false
         };
       } else {
         onSelectPath(null);
-      }
-      return;
-    }
-
-    if (tool === 'pattern_select') {
-      const zoom = Math.max(0.05, cameraRef.current.zoom);
-      const handleHitRadius = Math.max(12, 12 / zoom);
-
-      // 1. Comprobar si pincha un vértice del patrón seleccionado
-      if (selectedPatternIdRef.current) {
-        const sel = doc.floorPatterns.find((p) => p.id === selectedPatternIdRef.current);
-        if (sel) {
-          const vIdx = sel.points.findIndex(
-            (pt) => Math.hypot(pt.x - world.x, pt.y - world.y) <= handleHitRadius
-          );
-          if (vIdx >= 0) {
-            e.currentTarget.setPointerCapture(e.pointerId);
-            patternDragRef.current = {
-              patternId: sel.id,
-              mode: 'vertex',
-              vertexIndex: vIdx,
-              startWorldX: world.x,
-              startWorldY: world.y,
-              initialPattern: sel,
-              pushedUndo: false
-            };
-            return;
-          }
-        }
-      }
-
-      // 2. Comprobar si pincha dentro de un patrón existente
-      const hit = findTopmostFloorPatternAt(doc.floorPatterns, world.x, world.y);
-      if (hit) {
-        onSelectPattern(hit.id);
-        e.currentTarget.setPointerCapture(e.pointerId);
-        patternDragRef.current = {
-          patternId: hit.id,
-          mode: 'move',
-          vertexIndex: -1,
-          startWorldX: world.x,
-          startWorldY: world.y,
-          initialPattern: hit,
-          pushedUndo: false
-        };
-      } else {
-        onSelectPattern(null);
       }
     }
   };
@@ -1520,12 +2389,34 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       return;
     }
 
-    const world = screenToWorld(e.clientX, e.clientY);
-    hoverWorldRef.current = world;
+    const rawWorld = screenToWorld(e.clientX, e.clientY);
+    const doc = mapDocRef.current;
+    const tool = activeToolRef.current;
+
+    // Determinar origen para ángulo Shift 0/45/90° si estamos dibujando punto a punto
+    let angleOrigin: EditorPoint2D | null = null;
+    if (tool === 'wall_draw' && wallDraftRef.current.length > 0) {
+      angleOrigin = wallDraftRef.current[wallDraftRef.current.length - 1];
+    } else if (tool === 'pattern_poly' && polyDraftRef.current.length > 0) {
+      angleOrigin = polyDraftRef.current[polyDraftRef.current.length - 1];
+    } else if (tool === 'path_points' && pathPointsDraftRef.current.length > 0) {
+      angleOrigin = pathPointsDraftRef.current[pathPointsDraftRef.current.length - 1];
+    }
+
+    const snappedWorld =
+      tool === 'terrain_brush' ||
+      tool === 'terrain_erase' ||
+      tool === 'cave_brush' ||
+      tool === 'cave_erase' ||
+      tool === 'portal_place'
+        ? rawWorld
+        : resolveInteractivePoint(rawWorld, angleOrigin, shapeDragRef.current?.shapeId);
+
+    hoverWorldRef.current = snappedWorld;
 
     if (paintingRef.current) {
       const prev = { mx: paintingRef.current.lastMx, my: paintingRef.current.lastMy };
-      applyLiveBrushAt(world.x, world.y, prev).then((res) => {
+      applyLiveBrushAt(rawWorld.x, rawWorld.y, prev).then((res) => {
         if (res && paintingRef.current) {
           paintingRef.current.lastMx = res.mx;
           paintingRef.current.lastMy = res.my;
@@ -1536,63 +2427,214 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       return;
     }
 
-    if (rectDraftRef.current) {
-      rectDraftRef.current.x1 = world.x;
-      rectDraftRef.current.y1 = world.y;
+    if (cavePaintingRef.current && doc.caves) {
+      const { mx, my } = worldToCaveMaskCoords(
+        rawWorld.x,
+        rawWorld.y,
+        doc.cols,
+        doc.rows,
+        doc.pixelsPerGrid,
+        doc.caves
+      );
+      const maskPerCell = doc.caves.maskWidth / Math.max(1, doc.cols);
+      const radiusMaskPx = Math.max(1.5, (caveSettingsRef.current.sizeCells * maskPerCell) / 2);
+      const changed = applyCaveBrushStroke(doc.caves, {
+        x0: cavePaintingRef.current.lastMx,
+        y0: cavePaintingRef.current.lastMy,
+        x1: mx,
+        y1: my,
+        radiusMaskPx,
+        mode: tool === 'cave_erase' ? 'erase' : 'paint'
+      });
+      cavePaintingRef.current.lastMx = mx;
+      cavePaintingRef.current.lastMy = my;
+      if (changed) {
+        cavePaintingRef.current.dirty = true;
+        rebuildCaveContoursAndSolids(doc.caves, doc.cols, doc.rows, doc.pixelsPerGrid);
+        onCaveMutated();
+      }
       redrawOverlay();
       return;
     }
 
-    if (patternDragRef.current) {
-      const drag = patternDragRef.current;
+    if (rectDraftRef.current) {
+      rectDraftRef.current.x1 = snappedWorld.x;
+      rectDraftRef.current.y1 = snappedWorld.y;
+      redrawOverlay();
+      return;
+    }
+
+    if (portalDragRef.current) {
+      const drag = portalDragRef.current;
+      const snap = snapPortalToNearestWall(
+        doc.walls || [],
+        rawWorld.x,
+        rawWorld.y,
+        drag.initialPortal.widthPx,
+        280
+      );
+      if (snap) {
+        if (!drag.pushedUndo) {
+          onBeforeMutate();
+          drag.pushedUndo = true;
+        }
+        const nextPortals = (doc.portals || []).map((p) =>
+          p.id === drag.portalId
+            ? {
+                ...p,
+                wallId: snap.wallId,
+                x: snap.x,
+                y: snap.y,
+                angleRad: snap.angleRad,
+                wallArcPos: snap.wallArcPos,
+                bounds: snap.bounds
+              }
+            : p
+        );
+        onPortalsChange(nextPortals, false);
+      }
+      return;
+    }
+
+    if (shapeDragRef.current) {
+      const drag = shapeDragRef.current;
       if (!drag.pushedUndo) {
         onBeforeMutate();
         drag.pushedUndo = true;
       }
-      const nextPatterns = mapDocRef.current.floorPatterns.map((p) => {
-        if (p.id !== drag.patternId) return p;
-        if (drag.mode === 'vertex') {
-          return updateFloorPatternVertex(drag.initialPattern, drag.vertexIndex, world.x, world.y);
-        }
-        return translateFloorPattern(
-          drag.initialPattern,
-          world.x - drag.startWorldX,
-          world.y - drag.startWorldY
-        );
-      });
-      onFloorPatternsChange(nextPatterns, false);
-      return;
+
+      if (drag.shapeType === 'wall') {
+        const initWall = drag.initialShape as EditorWallShape;
+        const nextWalls = (doc.walls || []).map((w) => {
+          if (w.id !== drag.shapeId) return w;
+          if (drag.mode === 'move') {
+            return translateEditorWall(
+              initWall,
+              rawWorld.x - drag.startWorldX,
+              rawWorld.y - drag.startWorldY
+            );
+          }
+          if (drag.mode === 'vertex') {
+            const prevV = drag.index > 0 ? initWall.points[drag.index - 1] : null;
+            const pt = resolveInteractivePoint(rawWorld, prevV, initWall.id);
+            return updateEditorWallPoint(initWall, drag.index, pt.x, pt.y);
+          }
+          if (drag.mode === 'midpoint') {
+            return {
+              ...initWall,
+              segmentCurves: curveSegmentThroughMidpoint(
+                initWall.points,
+                drag.index,
+                initWall.closed,
+                rawWorld,
+                initWall.segmentCurves
+              )
+            };
+          }
+          return {
+            ...initWall,
+            segmentCurves: updateSegmentCurveHandle(initWall.segmentCurves, drag.index, rawWorld)
+          };
+        });
+        onWallsChange(nextWalls, false);
+        return;
+      }
+
+      if (drag.shapeType === 'pattern') {
+        const initPat = drag.initialShape as FloorPatternShape;
+        const nextPatterns = doc.floorPatterns.map((p) => {
+          if (p.id !== drag.shapeId) return p;
+          if (drag.mode === 'move') {
+            return translateFloorPattern(
+              initPat,
+              rawWorld.x - drag.startWorldX,
+              rawWorld.y - drag.startWorldY
+            );
+          }
+          if (drag.mode === 'vertex') {
+            const pt = resolveInteractivePoint(rawWorld, null, initPat.id);
+            return updateFloorPatternVertex(initPat, drag.index, pt.x, pt.y);
+          }
+          if (drag.mode === 'midpoint') {
+            return {
+              ...initPat,
+              kind: 'polygon' as const,
+              segmentCurves: curveSegmentThroughMidpoint(
+                initPat.points,
+                drag.index,
+                true,
+                rawWorld,
+                initPat.segmentCurves
+              )
+            };
+          }
+          return {
+            ...initPat,
+            kind: 'polygon' as const,
+            segmentCurves: updateSegmentCurveHandle(initPat.segmentCurves, drag.index, rawWorld)
+          };
+        });
+        onFloorPatternsChange(nextPatterns, false);
+        return;
+      }
+
+      if (drag.shapeType === 'path') {
+        const initPath = drag.initialShape as EditorPathShape;
+        const nextPaths = (doc.paths || []).map((p) => {
+          if (p.id !== drag.shapeId) return p;
+          if (drag.mode === 'move') {
+            return translateEditorPath(
+              initPath,
+              rawWorld.x - drag.startWorldX,
+              rawWorld.y - drag.startWorldY
+            );
+          }
+          if (drag.mode === 'vertex') {
+            const pt = resolveInteractivePoint(rawWorld, null, initPath.id);
+            return updateEditorPathPoint(initPath, drag.index, pt.x, pt.y);
+          }
+          if (drag.mode === 'midpoint') {
+            return {
+              ...initPath,
+              segmentCurves: curveSegmentThroughMidpoint(
+                initPath.points,
+                drag.index,
+                initPath.closed,
+                rawWorld,
+                initPath.segmentCurves
+              )
+            };
+          }
+          return {
+            ...initPath,
+            segmentCurves: updateSegmentCurveHandle(initPath.segmentCurves, drag.index, rawWorld)
+          };
+        });
+        onPathsChange(nextPaths, false);
+        return;
+      }
     }
 
     if (pathFreehandRef.current) {
       const prev = pathFreehandRef.current[pathFreehandRef.current.length - 1];
-      if (!prev || Math.hypot(world.x - prev.x, world.y - prev.y) >= 10) {
-        pathFreehandRef.current.push(world);
+      if (!prev || Math.hypot(rawWorld.x - prev.x, rawWorld.y - prev.y) >= 10) {
+        pathFreehandRef.current.push(rawWorld);
         redrawLivePathPreview();
         redrawOverlay();
       }
       return;
     }
 
-    if (pathDragRef.current) {
-      const drag = pathDragRef.current;
-      if (!drag.pushedUndo) {
-        onBeforeMutate();
-        drag.pushedUndo = true;
-      }
-      const nextPaths = (mapDocRef.current.paths || []).map((p) => {
-        if (p.id !== drag.pathId) return p;
-        if (drag.mode === 'point') {
-          return updateEditorPathPoint(drag.initialPath, drag.pointIndex, world.x, world.y);
-        }
-        return translateEditorPath(
-          drag.initialPath,
-          world.x - drag.startWorldX,
-          world.y - drag.startWorldY
-        );
-      });
-      onPathsChange(nextPaths, false);
-      return;
+    if (tool === 'portal_place') {
+      portalHoverSnapRef.current = snapPortalToNearestWall(
+        doc.walls || [],
+        rawWorld.x,
+        rawWorld.y,
+        portalSettingsRef.current.widthPx,
+        240
+      );
+    } else {
+      portalHoverSnapRef.current = null;
     }
 
     if (pathPointsDraftRef.current.length > 0) {
@@ -1611,30 +2653,57 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     if (paintingRef.current) {
       const hadDirty = paintingRef.current.dirty;
       paintingRef.current = null;
-      if (hadDirty) {
-        onTerrainMutated();
+      if (hadDirty) onTerrainMutated();
+      return;
+    }
+
+    if (cavePaintingRef.current) {
+      const hadDirty = cavePaintingRef.current.dirty;
+      cavePaintingRef.current = null;
+      if (hadDirty && mapDocRef.current.caves) {
+        rebuildCaveContoursAndSolids(
+          mapDocRef.current.caves,
+          mapDocRef.current.cols,
+          mapDocRef.current.rows,
+          mapDocRef.current.pixelsPerGrid
+        );
+        onCaveMutated();
       }
       return;
     }
 
     if (rectDraftRef.current) {
-      const { x0, y0, x1, y1 } = rectDraftRef.current;
+      const { x0, y0, x1, y1, target } = rectDraftRef.current;
       rectDraftRef.current = null;
-      const assetRef = patternSettingsRef.current.assetRef;
-      if (assetRef && Math.abs(x1 - x0) >= 16 && Math.abs(y1 - y0) >= 16) {
-        const newPat = createFloorPatternShape({
-          kind: 'rectangle',
-          points: createRectanglePoints(x0, y0, x1, y1),
-          assetRef,
-          rotationDeg: patternSettingsRef.current.rotationDeg,
-          scale: patternSettingsRef.current.scale,
-          softEdge: patternSettingsRef.current.softEdge,
-          softEdgePx: patternSettingsRef.current.softEdgePx,
-          opacity: patternSettingsRef.current.opacity,
-          zIndex: mapDocRef.current.floorPatterns.length
-        });
-        onFloorPatternsChange([...mapDocRef.current.floorPatterns, newPat], true);
-        onSelectPattern(newPat.id);
+      if (Math.abs(x1 - x0) >= 16 && Math.abs(y1 - y0) >= 16) {
+        if (target === 'pattern' && patternSettingsRef.current.assetRef) {
+          const newPat = createFloorPatternShape({
+            kind: 'rectangle',
+            points: createRectanglePoints(x0, y0, x1, y1),
+            assetRef: patternSettingsRef.current.assetRef,
+            rotationDeg: patternSettingsRef.current.rotationDeg,
+            scale: patternSettingsRef.current.scale,
+            softEdge: patternSettingsRef.current.softEdge,
+            softEdgePx: patternSettingsRef.current.softEdgePx,
+            opacity: patternSettingsRef.current.opacity,
+            zIndex: mapDocRef.current.floorPatterns.length
+          });
+          onFloorPatternsChange([...mapDocRef.current.floorPatterns, newPat], true);
+          onSelectPattern(newPat.id);
+        } else if (target === 'wall' && wallSettingsRef.current.assetRef) {
+          const existing = mapDocRef.current.walls || [];
+          const newWall = createEditorWallShape({
+            points: createRectanglePoints(x0, y0, x1, y1),
+            closed: true,
+            assetRef: wallSettingsRef.current.assetRef,
+            thicknessPx: wallSettingsRef.current.thicknessPx,
+            castShadow: wallSettingsRef.current.castShadow,
+            opacity: wallSettingsRef.current.opacity,
+            zIndex: existing.length
+          });
+          onWallsChange([...existing, newWall], true);
+          onSelectWall(newWall.id, null);
+        }
       }
       redrawOverlay();
       return;
@@ -1670,54 +2739,79 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       return;
     }
 
-    if (pathDragRef.current) {
-      pathDragRef.current = null;
+    if (portalDragRef.current) {
+      portalDragRef.current = null;
       return;
     }
 
-    if (patternDragRef.current) {
-      patternDragRef.current = null;
+    if (shapeDragRef.current) {
+      shapeDragRef.current = null;
     }
   };
 
-  const handleDoubleClick = () => {
-    if (activeToolRef.current === 'pattern_poly' && polyDraftRef.current.length >= 3) {
-      const assetRef = patternSettingsRef.current.assetRef;
-      if (!assetRef) return;
+  // Doble clic: cerrar trazo punto a punto O añadir punto en un tramo de la forma seleccionada
+  const handleDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const tool = activeToolRef.current;
+    const doc = mapDocRef.current;
+
+    if (tool === 'pattern_poly' && polyDraftRef.current.length >= 3 && patternSettingsRef.current.assetRef) {
+      const pts = [...polyDraftRef.current];
+      if (pts.length >= 4 && Math.hypot(pts[pts.length - 1].x - pts[pts.length - 2].x, pts[pts.length - 1].y - pts[pts.length - 2].y) < 12) {
+        pts.pop();
+      }
       const newPat = createFloorPatternShape({
         kind: 'polygon',
-        points: polyDraftRef.current,
-        assetRef,
+        points: pts,
+        assetRef: patternSettingsRef.current.assetRef,
         rotationDeg: patternSettingsRef.current.rotationDeg,
         scale: patternSettingsRef.current.scale,
         softEdge: patternSettingsRef.current.softEdge,
         softEdgePx: patternSettingsRef.current.softEdgePx,
         opacity: patternSettingsRef.current.opacity,
-        zIndex: mapDocRef.current.floorPatterns.length
+        zIndex: doc.floorPatterns.length
       });
       polyDraftRef.current = [];
-      onFloorPatternsChange([...mapDocRef.current.floorPatterns, newPat], true);
+      onFloorPatternsChange([...doc.floorPatterns, newPat], true);
       onSelectPattern(newPat.id);
       redrawOverlay();
       return;
     }
 
-    if (activeToolRef.current === 'path_points' && pathPointsDraftRef.current.length >= 2) {
-      const ps = pathSettingsRef.current;
-      if (!ps.assetRef) return;
-      const pts = [...pathPointsDraftRef.current];
-      if (pts.length >= 3) {
-        const last = pts[pts.length - 1];
-        const prev = pts[pts.length - 2];
-        if (Math.hypot(last.x - prev.x, last.y - prev.y) < 12) {
-          pts.pop();
-        }
+    if (tool === 'wall_draw' && wallDraftRef.current.length >= 2 && wallSettingsRef.current.assetRef) {
+      const pts = [...wallDraftRef.current];
+      if (pts.length >= 3 && Math.hypot(pts[pts.length - 1].x - pts[pts.length - 2].x, pts[pts.length - 1].y - pts[pts.length - 2].y) < 12) {
+        pts.pop();
       }
-      const cachedTex = localEditorTextureLoader.getCachedTextureSync(ps.assetRef, 'path');
-      const existing = mapDocRef.current.paths || [];
+      const existing = doc.walls || [];
+      const newWall = createEditorWallShape({
+        points: pts,
+        closed: false,
+        assetRef: wallSettingsRef.current.assetRef,
+        thicknessPx: wallSettingsRef.current.thicknessPx,
+        castShadow: wallSettingsRef.current.castShadow,
+        opacity: wallSettingsRef.current.opacity,
+        zIndex: existing.length
+      });
+      wallDraftRef.current = [];
+      onWallsChange([...existing, newWall], true);
+      onSelectWall(newWall.id, null);
+      redrawOverlay();
+      return;
+    }
+
+    if (tool === 'path_points' && pathPointsDraftRef.current.length >= 2 && pathSettingsRef.current.assetRef) {
+      const ps = pathSettingsRef.current;
+      const pathAssetRef = ps.assetRef;
+      if (!pathAssetRef) return;
+      const pts = [...pathPointsDraftRef.current];
+      if (pts.length >= 3 && Math.hypot(pts[pts.length - 1].x - pts[pts.length - 2].x, pts[pts.length - 1].y - pts[pts.length - 2].y) < 12) {
+        pts.pop();
+      }
+      const cachedTex = localEditorTextureLoader.getCachedTextureSync(pathAssetRef, 'path');
+      const existing = doc.paths || [];
       const newPath = createEditorPathShape({
         points: pts,
-        assetRef: ps.assetRef,
+        assetRef: pathAssetRef,
         widthPx: ps.widthPx || cachedTex?.height || DEFAULT_PATH_WIDTH_PX,
         scale: ps.scale,
         flipSide: ps.flipSide,
@@ -1730,28 +2824,54 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       onPathsChange([...existing, newPath], true);
       onSelectPath(newPath.id);
       redrawOverlay();
+      return;
     }
-  };
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const host = hostRef.current;
-    if (!host) return;
-    const rect = host.getBoundingClientRect();
-    const sx = e.clientX - rect.left;
-    const sy = e.clientY - rect.top;
+    // Añadir punto con doble clic sobre un tramo de la forma seleccionada
+    const world = screenToWorld(e.clientX, e.clientY);
+    const maxDist = Math.max(24, 22 / Math.max(0.05, cameraRef.current.zoom));
 
-    const oldZoom = cameraRef.current.zoom;
-    const factor = e.deltaY < 0 ? 1.14 : 1 / 1.14;
-    const newZoom = Math.max(0.05, Math.min(2.5, oldZoom * factor));
-    const worldX = (sx - cameraRef.current.x) / oldZoom;
-    const worldY = (sy - cameraRef.current.y) / oldZoom;
+    if (tool === 'wall_select' && selectedWallIdRef.current) {
+      const w = (doc.walls || []).find((x) => x.id === selectedWallIdRef.current);
+      if (w) {
+        const hit = findClosestShapeSegment(w.points, w.closed, w.segmentCurves, world.x, world.y, maxDist);
+        if (hit) {
+          const updated = insertPointOnShapeSegment(w, hit.segIndex, hit.point, hit.t);
+          onWallsChange((doc.walls || []).map((x) => (x.id === w.id ? updated : x)), true);
+          onSelectWall(w.id, hit.segIndex + 1);
+        }
+      }
+      return;
+    }
 
-    cameraRef.current.zoom = newZoom;
-    cameraRef.current.x = sx - worldX * newZoom;
-    cameraRef.current.y = sy - worldY * newZoom;
-    applyCameraTransform();
-    redrawOverlay();
+    if (tool === 'path_select' && selectedPathIdRef.current) {
+      const p = (doc.paths || []).find((x) => x.id === selectedPathIdRef.current);
+      if (p) {
+        const hit = findClosestShapeSegment(p.points, p.closed, p.segmentCurves, world.x, world.y, maxDist);
+        if (hit) {
+          const updated = insertPointOnShapeSegment(p, hit.segIndex, hit.point, hit.t);
+          onPathsChange((doc.paths || []).map((x) => (x.id === p.id ? updated : x)), true);
+        }
+      }
+      return;
+    }
+
+    if (tool === 'pattern_select' && selectedPatternIdRef.current) {
+      const pat = doc.floorPatterns.find((x) => x.id === selectedPatternIdRef.current);
+      if (pat) {
+        const hit = findClosestShapeSegment(pat.points, true, pat.segmentCurves, world.x, world.y, maxDist);
+        if (hit) {
+          const updated = insertPointOnShapeSegment({ ...pat, closed: true }, hit.segIndex, hit.point, hit.t);
+          const cleanPat: FloorPatternShape = {
+            ...pat,
+            kind: 'polygon',
+            points: updated.points,
+            segmentCurves: updated.segmentCurves
+          };
+          onFloorPatternsChange(doc.floorPatterns.map((x) => (x.id === pat.id ? cleanPat : x)), true);
+        }
+      }
+    }
   };
 
   const adjustZoomBy = (factor: number) => {
@@ -1768,24 +2888,31 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     cameraRef.current.x = cx - wx * newZoom;
     cameraRef.current.y = cy - wy * newZoom;
     applyCameraTransform();
+    redrawLineOfSightOverlay();
     redrawOverlay();
   };
 
   const cursorClass = spacePressed
     ? 'cursor-grab active:cursor-grabbing'
-    : activeTool === 'terrain_brush' || activeTool === 'terrain_erase'
+    : activeTool === 'terrain_brush' ||
+      activeTool === 'terrain_erase' ||
+      activeTool === 'cave_brush' ||
+      activeTool === 'cave_erase' ||
+      activeTool === 'pattern_rect' ||
+      activeTool === 'pattern_poly' ||
+      activeTool === 'path_draw' ||
+      activeTool === 'path_points' ||
+      activeTool === 'wall_draw' ||
+      activeTool === 'wall_rect' ||
+      activeTool === 'portal_place'
     ? 'cursor-crosshair'
     : activeTool === 'terrain_eyedropper' || activeTool === 'terrain_fill'
     ? 'cursor-copy'
-    : activeTool === 'pattern_rect' ||
-      activeTool === 'pattern_poly' ||
-      activeTool === 'path_draw' ||
-      activeTool === 'path_points'
-    ? 'cursor-crosshair'
     : 'cursor-default';
 
   return (
     <div
+      ref={wrapperRef}
       className={`flex-1 min-w-0 h-full relative overflow-hidden bg-slate-950 select-none ${cursorClass}`}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
@@ -1793,10 +2920,12 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       onPointerCancel={handlePointerUp}
       onPointerLeave={() => {
         hoverWorldRef.current = null;
+        snapIndicatorRef.current = null;
+        portalHoverSnapRef.current = null;
         redrawOverlay();
       }}
       onDoubleClick={handleDoubleClick}
-      onWheel={handleWheel}
+      onContextMenu={handleContextMenu}
       onAuxClick={(e) => {
         if (e.button === 1) e.preventDefault();
       }}
@@ -1809,14 +2938,57 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
       {/* Info discreta superior */}
       <div className="absolute top-3 left-1/2 -translate-x-1/2 pointer-events-none px-3 py-1 rounded-full bg-slate-900/85 border border-slate-700/80 text-[11px] text-slate-300 shadow">
-        {mapDoc.cols}×{mapDoc.rows} casillas · {mapDoc.pixelsPerGrid} px/casilla · Espacio+arrastrar o botón central para mover · Rueda para zoom
+        {mapDoc.cols}×{mapDoc.rows} casillas · {mapDoc.pixelsPerGrid} px/casilla · S imán · Shift 0/45/90° · V visión
       </div>
 
-      {/* Controles inferiores de cuadrícula y zoom */}
+      {/* Leyenda cuando "Líneas de visión" está activo */}
+      {mapDoc.showLineOfSight && (
+        <div className="absolute top-12 left-1/2 -translate-x-1/2 pointer-events-none px-3 py-1 rounded-full bg-slate-950/90 border border-rose-500/60 text-[10px] text-slate-200 flex items-center gap-3 shadow-lg">
+          <span className="flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-full bg-red-500 inline-block" /> Sólido
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-full bg-blue-500 inline-block" /> Puertas
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="w-2.5 h-2.5 rounded-full bg-green-400 inline-block" /> Ventanas
+          </span>
+        </div>
+      )}
+
+      {/* Controles inferiores: Imán (S), Líneas de visión (V), Cuadrícula (G) y Zoom */}
       <div
         className="absolute bottom-4 right-4 flex items-center gap-1.5 bg-slate-900/90 border border-slate-700 rounded-lg px-2 py-1.5 shadow-xl text-xs text-slate-200"
         onPointerDown={(e) => e.stopPropagation()}
       >
+        <button
+          type="button"
+          onClick={onToggleSnap}
+          className={`px-2 py-1 rounded flex items-center gap-1 text-[11px] font-medium cursor-pointer transition-colors ${
+            mapDoc.snapToGrid
+              ? 'bg-cyan-600/35 text-cyan-200 border border-cyan-400/70'
+              : 'hover:bg-slate-800 text-slate-400 border border-transparent'
+          }`}
+          title="Imán a la cuadrícula y vértices (S)"
+        >
+          <Magnet className="w-3.5 h-3.5" />
+          <span>Imán</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleLineOfSight}
+          className={`px-2 py-1 rounded flex items-center gap-1 text-[11px] font-medium cursor-pointer transition-colors ${
+            mapDoc.showLineOfSight
+              ? 'bg-rose-600/35 text-rose-200 border border-rose-400/70'
+              : 'hover:bg-slate-800 text-slate-400 border border-transparent'
+          }`}
+          title="Vista Líneas de visión: rojo sólido, azul puertas, verde ventanas (V)"
+        >
+          <Eye className="w-3.5 h-3.5" />
+          <span>Líneas de visión</span>
+        </button>
+
         <button
           type="button"
           onClick={onToggleGrid}
@@ -1830,6 +3002,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           <GridIcon className="w-3.5 h-3.5" />
           <span>Cuadrícula</span>
         </button>
+
         <div className="w-[1px] h-4 bg-slate-700 mx-0.5" />
         <button
           type="button"
