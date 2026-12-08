@@ -1,0 +1,715 @@
+/**
+ * wallAndPortalEngine.ts — Motor puro de Paredes y Portales (Puertas y Ventanas) estilo Dungeondraft:
+ * - Mallas de pared con esquinas en inglete (miter join limitado) + sombra proyectada opcional.
+ * - Corte automático de paredes donde se coloca una puerta o ventana y recomposición limpia al borrarla.
+ * - Ajuste automático de portales a la pared más cercana (posición, ángulo y extremos `bounds`).
+ * - Cálculo de segmentos sólidos (`line_of_sight`) listos para exportar a `.dd2vtt` (incluyendo curvas Bézier).
+ */
+
+import type {
+  EditorAssetRef,
+  EditorMapRecord,
+  EditorPoint2D,
+  EditorPortalKind,
+  EditorPortalShape,
+  EditorWallShape,
+  SegmentCurveControl,
+  SolidSegment
+} from '../../types/mapEditor';
+import { expandShapeToPolyline } from './shapeEditingEngine';
+
+export const DEFAULT_WALL_THICKNESS_PX = 48;
+export const DEFAULT_PORTAL_WIDTH_PX = 256;
+
+export interface WallArcPoint {
+  x: number;
+  y: number;
+  arcLength: number;
+}
+
+export interface WallRibbonMeshData {
+  positions: Float32Array;
+  uvs: Float32Array;
+  indices: Uint32Array;
+}
+
+export interface CreateEditorWallOptions {
+  points: EditorPoint2D[];
+  segmentCurves?: Record<number, SegmentCurveControl>;
+  closed?: boolean;
+  assetRef: EditorAssetRef;
+  thicknessPx?: number;
+  castShadow?: boolean;
+  opacity?: number;
+  zIndex?: number;
+}
+
+export function createEditorWallShape(opts: CreateEditorWallOptions): EditorWallShape {
+  const wall: EditorWallShape = {
+    id: `ed_wall_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    points: opts.points.map((p) => ({ x: p.x, y: p.y })),
+    ...(opts.segmentCurves && Object.keys(opts.segmentCurves).length > 0
+      ? { segmentCurves: opts.segmentCurves }
+      : {}),
+    closed: Boolean(opts.closed),
+    assetRef: {
+      folderId: opts.assetRef.folderId,
+      relativePath: opts.assetRef.relativePath,
+      ...(opts.assetRef.name ? { name: opts.assetRef.name } : {})
+    },
+    thicknessPx:
+      Number.isFinite(opts.thicknessPx) && opts.thicknessPx! > 0
+        ? opts.thicknessPx!
+        : DEFAULT_WALL_THICKNESS_PX,
+    castShadow: opts.castShadow !== false,
+    opacity: Number.isFinite(opts.opacity) ? Math.max(0.05, Math.min(1, opts.opacity!)) : 1,
+    zIndex: Number.isFinite(opts.zIndex) ? opts.zIndex! : 0
+  };
+  wall.solidSegments = computeWallSolidSegments(wall, []);
+  return wall;
+}
+
+/**
+ * Expande la pared (incluyendo tramos Bézier) en una polilínea con longitud de arco acumulada.
+ */
+export function sampleWallPolylineWithArc(
+  wall: Pick<EditorWallShape, 'points' | 'closed' | 'segmentCurves'>,
+  curveSubdivisions = 12
+): { pts: WallArcPoint[]; totalLength: number } {
+  const expanded = expandShapeToPolyline(
+    wall.points,
+    wall.closed,
+    wall.segmentCurves,
+    curveSubdivisions
+  );
+  if (expanded.length < 2) {
+    return { pts: [], totalLength: 0 };
+  }
+
+  const pts: WallArcPoint[] = [];
+  let accum = 0;
+  for (let i = 0; i < expanded.length; i++) {
+    if (i > 0) {
+      const d = Math.hypot(expanded[i].x - expanded[i - 1].x, expanded[i].y - expanded[i - 1].y);
+      if (d < 1e-4 && i < expanded.length - 1) continue;
+      accum += d;
+    }
+    pts.push({ x: expanded[i].x, y: expanded[i].y, arcLength: accum });
+  }
+  return { pts, totalLength: accum };
+}
+
+function interpolateOnArcPolyline(pts: readonly WallArcPoint[], targetS: number): WallArcPoint {
+  if (pts.length === 0) return { x: 0, y: 0, arcLength: 0 };
+  if (targetS <= 0) return { ...pts[0] };
+  const last = pts[pts.length - 1];
+  if (targetS >= last.arcLength) return { ...last };
+
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    if (targetS >= a.arcLength && targetS <= b.arcLength) {
+      const span = b.arcLength - a.arcLength;
+      const t = span > 1e-6 ? (targetS - a.arcLength) / span : 0;
+      return {
+        x: a.x + (b.x - a.x) * t,
+        y: a.y + (b.y - a.y) * t,
+        arcLength: targetS
+      };
+    }
+  }
+  return { ...last };
+}
+
+/**
+ * Corta la polilínea de una pared en subtramos continuos excluyendo los huecos ocupados por portales.
+ * Si no hay portales (o se borran), devuelve la pared completa íntegra.
+ */
+export function splitWallPolylineByPortals(
+  wall: Pick<EditorWallShape, 'id' | 'points' | 'closed' | 'segmentCurves'>,
+  portals: readonly EditorPortalShape[] = [],
+  curveSubdivisions = 12
+): WallArcPoint[][] {
+  const { pts, totalLength } = sampleWallPolylineWithArc(wall, curveSubdivisions);
+  if (pts.length < 2 || totalLength < 1) return [];
+
+  const wallPortals = portals.filter((p) => p.wallId === wall.id);
+  if (wallPortals.length === 0) {
+    return [pts];
+  }
+
+  // Calcular intervalos [startS, endS] a recortar y fusionar solapamientos
+  const rawGaps: Array<[number, number]> = [];
+  for (const portal of wallPortals) {
+    const half = Math.max(8, portal.widthPx / 2);
+    const s0 = Math.max(0, portal.wallArcPos - half);
+    const s1 = Math.min(totalLength, portal.wallArcPos + half);
+    if (s1 - s0 > 1) {
+      rawGaps.push([s0, s1]);
+    }
+  }
+
+  if (rawGaps.length === 0) return [pts];
+
+  rawGaps.sort((a, b) => a[0] - b[0]);
+  const mergedGaps: Array<[number, number]> = [rawGaps[0]];
+  for (let i = 1; i < rawGaps.length; i++) {
+    const prev = mergedGaps[mergedGaps.length - 1];
+    const curr = rawGaps[i];
+    if (curr[0] <= prev[1] + 0.5) {
+      prev[1] = Math.max(prev[1], curr[1]);
+    } else {
+      mergedGaps.push([curr[0], curr[1]]);
+    }
+  }
+
+  // Intervalos complementarios sólidos [keepStart, keepEnd]
+  const keepSpans: Array<[number, number]> = [];
+  let cursor = 0;
+  for (const [g0, g1] of mergedGaps) {
+    if (g0 > cursor + 1) {
+      keepSpans.push([cursor, g0]);
+    }
+    cursor = Math.max(cursor, g1);
+  }
+  if (cursor < totalLength - 1) {
+    keepSpans.push([cursor, totalLength]);
+  }
+
+  const subPolylines: WallArcPoint[][] = [];
+  for (const [k0, k1] of keepSpans) {
+    const sub: WallArcPoint[] = [interpolateOnArcPolyline(pts, k0)];
+    for (const pt of pts) {
+      if (pt.arcLength > k0 + 0.5 && pt.arcLength < k1 - 0.5) {
+        sub.push(pt);
+      }
+    }
+    sub.push(interpolateOnArcPolyline(pts, k1));
+    if (sub.length >= 2) {
+      subPolylines.push(sub);
+    }
+  }
+
+  return subPolylines;
+}
+
+/**
+ * Calcula los segmentos sólidos (bloquean luz y visión) de una pared,
+ * descontando los tramos ocupados por puertas/ventanas.
+ */
+export function computeWallSolidSegments(
+  wall: Pick<EditorWallShape, 'id' | 'points' | 'closed' | 'segmentCurves'>,
+  portals: readonly EditorPortalShape[] = [],
+  curveSubdivisions = 12
+): SolidSegment[] {
+  const subs = splitWallPolylineByPortals(wall, portals, curveSubdivisions);
+  const segments: SolidSegment[] = [];
+
+  for (const sub of subs) {
+    for (let i = 0; i < sub.length - 1; i++) {
+      const a = sub[i];
+      const b = sub[i + 1];
+      if (Math.hypot(b.x - a.x, b.y - a.y) < 1) continue;
+      segments.push({
+        p1: { x: a.x, y: a.y },
+        p2: { x: b.x, y: b.y }
+      });
+    }
+  }
+
+  return segments;
+}
+
+/**
+ * Construye las mallas de cinta con esquinas en inglete limitado (miter join)
+ * para renderizar una pared continua con su textura y sombra proyectada.
+ */
+export function buildWallRibbonMeshes(
+  wall: EditorWallShape,
+  portals: readonly EditorPortalShape[] = [],
+  textureWidth = 512,
+  textureHeight = 64,
+  thicknessOverridePx?: number,
+  offsetX = 0,
+  offsetY = 0
+): WallRibbonMeshData[] {
+  const subs = splitWallPolylineByPortals(wall, portals, 12);
+  if (subs.length === 0) return [];
+
+  const thickness = Math.max(6, thicknessOverridePx ?? wall.thicknessPx ?? DEFAULT_WALL_THICKNESS_PX);
+  const halfW = thickness / 2;
+  const maxMiter = halfW * 2.2;
+  const aspect = Math.max(0.25, (textureWidth || 512) / Math.max(8, textureHeight || 64));
+  const repeatLen = Math.max(16, thickness * aspect);
+
+  const meshes: WallRibbonMeshData[] = [];
+
+  for (const sub of subs) {
+    const n = sub.length;
+    if (n < 2) continue;
+
+    // Detectar si este sub-tramo es un bucle cerrado sin portales
+    const isClosedLoop =
+      wall.closed &&
+      subs.length === 1 &&
+      Math.hypot(sub[n - 1].x - sub[0].x, sub[n - 1].y - sub[0].y) < 1.5;
+
+    const positions = new Float32Array(n * 4);
+    const uvs = new Float32Array(n * 4);
+    const indices = new Uint32Array((n - 1) * 6);
+
+    const segNormal = (a: WallArcPoint, b: WallArcPoint): { nx: number; ny: number } | null => {
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-5) return null;
+      return { nx: -dy / len, ny: dx / len };
+    };
+
+    for (let i = 0; i < n; i++) {
+      const curr = sub[i];
+      let nPrev: { nx: number; ny: number } | null = null;
+      let nNext: { nx: number; ny: number } | null = null;
+
+      if (i > 0) {
+        nPrev = segNormal(sub[i - 1], curr);
+      } else if (isClosedLoop && n >= 3) {
+        nPrev = segNormal(sub[n - 2], curr);
+      }
+
+      if (i < n - 1) {
+        nNext = segNormal(curr, sub[i + 1]);
+      } else if (isClosedLoop && n >= 3) {
+        nNext = segNormal(curr, sub[1]);
+      }
+
+      let mx = 0;
+      let my = -halfW;
+
+      if (nPrev && nNext) {
+        let bx = nPrev.nx + nNext.nx;
+        let by = nPrev.ny + nNext.ny;
+        const bLen = Math.hypot(bx, by);
+        if (bLen > 1e-4) {
+          bx /= bLen;
+          by /= bLen;
+          const dot = bx * nNext.nx + by * nNext.ny;
+          const miterLen = dot > 0.25 ? Math.min(maxMiter, halfW / dot) : halfW;
+          mx = bx * miterLen;
+          my = by * miterLen;
+        } else {
+          mx = nNext.nx * halfW;
+          my = nNext.ny * halfW;
+        }
+      } else if (nNext) {
+        mx = nNext.nx * halfW;
+        my = nNext.ny * halfW;
+      } else if (nPrev) {
+        mx = nPrev.nx * halfW;
+        my = nPrev.ny * halfW;
+      }
+
+      const u = curr.arcLength / repeatLen;
+      const base = i * 4;
+      positions[base] = curr.x + offsetX + mx;
+      positions[base + 1] = curr.y + offsetY + my;
+      uvs[base] = u;
+      uvs[base + 1] = 0;
+
+      positions[base + 2] = curr.x + offsetX - mx;
+      positions[base + 3] = curr.y + offsetY - my;
+      uvs[base + 2] = u;
+      uvs[base + 3] = 1;
+    }
+
+    for (let i = 0; i < n - 1; i++) {
+      const v0 = i * 2;
+      const v1 = v0 + 1;
+      const v2 = v0 + 2;
+      const v3 = v0 + 3;
+      const idxBase = i * 6;
+      indices[idxBase] = v0;
+      indices[idxBase + 1] = v1;
+      indices[idxBase + 2] = v2;
+      indices[idxBase + 3] = v2;
+      indices[idxBase + 4] = v1;
+      indices[idxBase + 5] = v3;
+    }
+
+    meshes.push({ positions, uvs, indices });
+  }
+
+  return meshes;
+}
+
+/**
+ * Divide una pared en el vértice `pointIndex`:
+ * - Si estaba cerrada, la abre en ese vértice (devuelve 1 pared abierta).
+ * - Si estaba abierta y `pointIndex` es un vértice intermedio, devuelve 2 paredes independientes.
+ */
+export function splitWallAtPoint(
+  wall: EditorWallShape,
+  pointIndex: number
+): EditorWallShape[] {
+  const n = wall.points.length;
+  if (pointIndex < 0 || pointIndex >= n) return [wall];
+
+  if (wall.closed) {
+    // Abrir el bucle en `pointIndex`: [p[i], p[i+1], ..., p[n-1], p[0], ..., p[i]]
+    const rotatedPts: EditorPoint2D[] = [];
+    for (let k = 0; k <= n; k++) {
+      const pt = wall.points[(pointIndex + k) % n];
+      rotatedPts.push({ x: pt.x, y: pt.y });
+    }
+    const nextCurves: Record<number, SegmentCurveControl> = {};
+    if (wall.segmentCurves) {
+      for (let k = 0; k < n; k++) {
+        const origSeg = (pointIndex + k) % n;
+        const c = wall.segmentCurves[origSeg];
+        if (c?.cp) nextCurves[k] = { cp: { ...c.cp } };
+      }
+    }
+    const opened: EditorWallShape = {
+      ...wall,
+      points: rotatedPts,
+      closed: false,
+      segmentCurves: Object.keys(nextCurves).length > 0 ? nextCurves : undefined
+    };
+    opened.solidSegments = computeWallSolidSegments(opened, []);
+    return [opened];
+  }
+
+  // Pared abierta: solo dividir si es un punto intermedio
+  if (pointIndex === 0 || pointIndex === n - 1) return [wall];
+
+  const leftPts = wall.points.slice(0, pointIndex + 1).map((p) => ({ ...p }));
+  const rightPts = wall.points.slice(pointIndex).map((p) => ({ ...p }));
+
+  const leftCurves: Record<number, SegmentCurveControl> = {};
+  const rightCurves: Record<number, SegmentCurveControl> = {};
+  if (wall.segmentCurves) {
+    for (const [kStr, ctrl] of Object.entries(wall.segmentCurves)) {
+      const k = Number(kStr);
+      if (!Number.isInteger(k) || !ctrl?.cp) continue;
+      if (k < pointIndex) {
+        leftCurves[k] = { cp: { ...ctrl.cp } };
+      } else {
+        rightCurves[k - pointIndex] = { cp: { ...ctrl.cp } };
+      }
+    }
+  }
+
+  const wallA: EditorWallShape = {
+    ...wall,
+    points: leftPts,
+    segmentCurves: Object.keys(leftCurves).length > 0 ? leftCurves : undefined
+  };
+  wallA.solidSegments = computeWallSolidSegments(wallA, []);
+
+  const wallB: EditorWallShape = {
+    ...wall,
+    id: `ed_wall_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    points: rightPts,
+    segmentCurves: Object.keys(rightCurves).length > 0 ? rightCurves : undefined
+  };
+  wallB.solidSegments = computeWallSolidSegments(wallB, []);
+
+  return [wallA, wallB];
+}
+
+export function translateEditorWall(
+  wall: EditorWallShape,
+  dx: number,
+  dy: number
+): EditorWallShape {
+  const nextCurves: Record<number, SegmentCurveControl> | undefined = wall.segmentCurves
+    ? Object.fromEntries(
+        Object.entries(wall.segmentCurves).map(([k, v]) => [
+          k,
+          { cp: { x: v.cp.x + dx, y: v.cp.y + dy } }
+        ])
+      )
+    : undefined;
+  return {
+    ...wall,
+    points: wall.points.map((p) => ({ x: p.x + dx, y: p.y + dy })),
+    ...(nextCurves ? { segmentCurves: nextCurves } : {})
+  };
+}
+
+export function updateEditorWallPoint(
+  wall: EditorWallShape,
+  pointIndex: number,
+  x: number,
+  y: number
+): EditorWallShape {
+  if (pointIndex < 0 || pointIndex >= wall.points.length) return wall;
+  return {
+    ...wall,
+    points: wall.points.map((p, idx) => (idx === pointIndex ? { x, y } : p))
+  };
+}
+
+function pointToSegProjection(
+  px: number,
+  py: number,
+  a: WallArcPoint,
+  b: WallArcPoint
+): { x: number; y: number; arcPos: number; angleRad: number; dist: number } {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const lenSq = dx * dx + dy * dy;
+  const angleRad = Math.atan2(dy, dx);
+  if (lenSq <= 1e-9) {
+    return { x: a.x, y: a.y, arcPos: a.arcLength, angleRad, dist: Math.hypot(px - a.x, py - a.y) };
+  }
+  const t = Math.max(0, Math.min(1, ((px - a.x) * dx + (py - a.y) * dy) / lenSq));
+  const x = a.x + dx * t;
+  const y = a.y + dy * t;
+  const arcPos = a.arcLength + (b.arcLength - a.arcLength) * t;
+  return { x, y, arcPos, angleRad, dist: Math.hypot(px - x, py - y) };
+}
+
+export function findTopmostWallAt(
+  walls: readonly EditorWallShape[],
+  worldX: number,
+  worldY: number,
+  minHalfThickness = 22
+): EditorWallShape | null {
+  for (let i = walls.length - 1; i >= 0; i--) {
+    const w = walls[i];
+    const { pts } = sampleWallPolylineWithArc(w, 10);
+    const hitR = Math.max(minHalfThickness, (w.thicknessPx || DEFAULT_WALL_THICKNESS_PX) * 0.65);
+    for (let j = 0; j < pts.length - 1; j++) {
+      const proj = pointToSegProjection(worldX, worldY, pts[j], pts[j + 1]);
+      if (proj.dist <= hitR) {
+        return w;
+      }
+    }
+  }
+  return null;
+}
+
+export function computePortalBounds(
+  x: number,
+  y: number,
+  angleRad: number,
+  widthPx: number
+): [EditorPoint2D, EditorPoint2D] {
+  const half = Math.max(8, widthPx / 2);
+  const dx = Math.cos(angleRad) * half;
+  const dy = Math.sin(angleRad) * half;
+  return [
+    { x: x - dx, y: y - dy },
+    { x: x + dx, y: y + dy }
+  ];
+}
+
+export interface PortalWallSnapResult {
+  wallId: string;
+  x: number;
+  y: number;
+  angleRad: number;
+  wallArcPos: number;
+  bounds: [EditorPoint2D, EditorPoint2D];
+  distance: number;
+}
+
+/**
+ * Ajusta un portal (puerta o ventana) automáticamente a la pared más cercana (posición y ángulo).
+ */
+export function snapPortalToNearestWall(
+  walls: readonly EditorWallShape[],
+  worldX: number,
+  worldY: number,
+  widthPx: number,
+  maxSnapDistancePx = 220,
+  preferredWallId?: string | null
+): PortalWallSnapResult | null {
+  const candidates = preferredWallId
+    ? walls.filter((w) => w.id === preferredWallId)
+    : walls;
+  const pool = candidates.length > 0 ? candidates : walls;
+
+  let best: PortalWallSnapResult | null = null;
+
+  for (const wall of pool) {
+    const { pts, totalLength } = sampleWallPolylineWithArc(wall, 12);
+    if (pts.length < 2 || totalLength < 16) continue;
+
+    for (let i = 0; i < pts.length - 1; i++) {
+      const proj = pointToSegProjection(worldX, worldY, pts[i], pts[i + 1]);
+      if (proj.dist > maxSnapDistancePx) continue;
+      if (!best || proj.dist < best.distance) {
+        const clampedArc = wall.closed
+          ? proj.arcPos
+          : Math.max(
+              Math.min(widthPx / 2, totalLength / 2),
+              Math.min(totalLength - Math.min(widthPx / 2, totalLength / 2), proj.arcPos)
+            );
+        const posPt = interpolateOnArcPolyline(pts, clampedArc);
+        best = {
+          wallId: wall.id,
+          x: posPt.x,
+          y: posPt.y,
+          angleRad: proj.angleRad,
+          wallArcPos: clampedArc,
+          bounds: computePortalBounds(posPt.x, posPt.y, proj.angleRad, widthPx),
+          distance: proj.dist
+        };
+      }
+    }
+  }
+
+  return best;
+}
+
+export interface CreatePortalOnWallOptions {
+  snap: PortalWallSnapResult;
+  assetRef: EditorAssetRef;
+  widthPx: number;
+  kind: EditorPortalKind;
+  isOpen: boolean;
+  flipped180?: boolean;
+  zIndex?: number;
+}
+
+export function createEditorPortalShape(opts: CreatePortalOnWallOptions): EditorPortalShape {
+  const widthPx = Math.max(32, opts.widthPx || DEFAULT_PORTAL_WIDTH_PX);
+  const kind: EditorPortalKind = opts.kind === 'window' ? 'window' : 'door';
+  const isOpen = Boolean(opts.isOpen);
+  return {
+    id: `ed_portal_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    wallId: opts.snap.wallId,
+    x: opts.snap.x,
+    y: opts.snap.y,
+    angleRad: opts.snap.angleRad,
+    wallArcPos: opts.snap.wallArcPos,
+    widthPx,
+    kind,
+    isOpen,
+    flipped180: Boolean(opts.flipped180),
+    assetRef: {
+      folderId: opts.assetRef.folderId,
+      relativePath: opts.assetRef.relativePath,
+      ...(opts.assetRef.name ? { name: opts.assetRef.name } : {})
+    },
+    bounds: computePortalBounds(opts.snap.x, opts.snap.y, opts.snap.angleRad, widthPx),
+    blocksLight: kind === 'door' && !isOpen,
+    zIndex: opts.zIndex ?? 0
+  };
+}
+
+export function updatePortalProperties(
+  portal: EditorPortalShape,
+  patch: Partial<Pick<EditorPortalShape, 'widthPx' | 'kind' | 'isOpen' | 'flipped180' | 'assetRef'>>
+): EditorPortalShape {
+  const kind = patch.kind ?? portal.kind;
+  const isOpen = patch.isOpen ?? portal.isOpen;
+  const widthPx = patch.widthPx ?? portal.widthPx;
+  return {
+    ...portal,
+    ...patch,
+    kind,
+    isOpen,
+    widthPx,
+    bounds: computePortalBounds(portal.x, portal.y, portal.angleRad, widthPx),
+    blocksLight: kind === 'door' && !isOpen
+  };
+}
+
+export function findTopmostPortalAt(
+  portals: readonly EditorPortalShape[],
+  worldX: number,
+  worldY: number,
+  minHitHalfWidth = 32
+): EditorPortalShape | null {
+  for (let i = portals.length - 1; i >= 0; i--) {
+    const p = portals[i];
+    const [b0, b1] = p.bounds;
+    const dx = b1.x - b0.x;
+    const dy = b1.y - b0.y;
+    const lenSq = dx * dx + dy * dy;
+    const t = lenSq > 1e-6 ? Math.max(0, Math.min(1, ((worldX - b0.x) * dx + (worldY - b0.y) * dy) / lenSq)) : 0.5;
+    const px = b0.x + dx * t;
+    const py = b0.y + dy * t;
+    if (Math.hypot(worldX - px, worldY - py) <= minHitHalfWidth) {
+      return p;
+    }
+  }
+  return null;
+}
+
+/**
+ * Recalcula los segmentos sólidos de todas las paredes teniendo en cuenta sus portales actuales
+ * (si se borra un portal, el tramo de pared se vuelve a cerrar automáticamente).
+ */
+export function syncWallsSolidSegmentsWithPortals(
+  walls: readonly EditorWallShape[],
+  portals: readonly EditorPortalShape[]
+): EditorWallShape[] {
+  return walls.map((w) => ({
+    ...w,
+    solidSegments: computeWallSolidSegments(w, portals, 12)
+  }));
+}
+
+/**
+ * Reproyecta portales cuando su pared anfitriona se edita (descarta portales huérfanos si la pared ya no existe).
+ */
+export function reprojectPortalsAfterWallEdit(
+  walls: readonly EditorWallShape[],
+  portals: readonly EditorPortalShape[]
+): EditorPortalShape[] {
+  const wallIds = new Set(walls.map((w) => w.id));
+  const updated: EditorPortalShape[] = [];
+  for (const portal of portals) {
+    if (!wallIds.has(portal.wallId)) continue;
+    const snapped = snapPortalToNearestWall(
+      walls,
+      portal.x,
+      portal.y,
+      portal.widthPx,
+      Infinity,
+      portal.wallId
+    );
+    if (!snapped) continue;
+    updated.push({
+      ...portal,
+      x: snapped.x,
+      y: snapped.y,
+      angleRad: snapped.angleRad,
+      wallArcPos: snapped.wallArcPos,
+      bounds: computePortalBounds(snapped.x, snapped.y, snapped.angleRad, portal.widthPx),
+      blocksLight: portal.kind === 'door' && !portal.isOpen
+    });
+  }
+  return updated;
+}
+
+/**
+ * Reúne todos los segmentos sólidos y portales del mapa para la vista "Líneas de visión"
+ * y exportación futura a `.dd2vtt`.
+ */
+export function computeMapLineOfSightOverlay(doc: Pick<EditorMapRecord, 'walls' | 'caves' | 'portals'>): {
+  solidSegments: SolidSegment[];
+  doors: EditorPortalShape[];
+  windows: EditorPortalShape[];
+} {
+  const portals = doc.portals || [];
+  const solidSegments: SolidSegment[] = [];
+
+  for (const wall of doc.walls || []) {
+    const segs = computeWallSolidSegments(wall, portals, 12);
+    for (const s of segs) solidSegments.push(s);
+  }
+
+  for (const seg of doc.caves?.solidSegments || []) {
+    solidSegments.push(seg);
+  }
+
+  const doors = portals.filter((p) => p.kind === 'door');
+  const windows = portals.filter((p) => p.kind === 'window');
+
+  return { solidSegments, doors, windows };
+}
