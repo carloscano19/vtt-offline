@@ -24,6 +24,15 @@ import type {
 import type { EditorDirectoryHandleLike } from '../../modules/mapEditor/localAssetIndexer';
 import { getEffectiveAssetToolType } from '../../modules/mapEditor/editorAssetSearch';
 import {
+  inferPortalKindFromAssetName,
+  resolveAssetActivationAction
+} from '../../modules/mapEditor/editorAssetActivation';
+import {
+  EditorWheelMode,
+  loadSavedWheelMode,
+  saveWheelMode
+} from '../../modules/mapEditor/canvasWheelNavigation';
+import {
   cloneEditorCaveData,
   cloneEditorMapDocument,
   createAndSaveEditorMap,
@@ -84,6 +93,43 @@ export const MapEditorApp: React.FC = () => {
 
   const [newMapModalOpen, setNewMapModalOpen] = useState(false);
   const [myMapsModalOpen, setMyMapsModalOpen] = useState(false);
+  const [leftPanelCollapsed, setLeftPanelCollapsed] = useState(false);
+  const [rightPanelCollapsed, setRightPanelCollapsed] = useState(false);
+  const [wheelMode, setWheelMode] = useState<EditorWheelMode>(() => loadSavedWheelMode());
+
+  const handleChangeWheelMode = useCallback((mode: EditorWheelMode) => {
+    setWheelMode(mode);
+    saveWheelMode(mode);
+  }, []);
+
+  // Bloquear desplazamiento lateral y efecto rebote (overscroll) en html/body mientras el editor está abierto
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const html = document.documentElement;
+    const body = document.body;
+    const prevHtmlOverflowX = html.style.overflowX;
+    const prevHtmlOverscroll = html.style.overscrollBehavior;
+    const prevHtmlOverscrollX = html.style.overscrollBehaviorX;
+    const prevBodyOverflowX = body.style.overflowX;
+    const prevBodyOverscroll = body.style.overscrollBehavior;
+    const prevBodyOverscrollX = body.style.overscrollBehaviorX;
+
+    html.style.overflowX = 'clip';
+    html.style.overscrollBehavior = 'none';
+    html.style.overscrollBehaviorX = 'none';
+    body.style.overflowX = 'clip';
+    body.style.overscrollBehavior = 'none';
+    body.style.overscrollBehaviorX = 'none';
+
+    return () => {
+      html.style.overflowX = prevHtmlOverflowX;
+      html.style.overscrollBehavior = prevHtmlOverscroll;
+      html.style.overscrollBehaviorX = prevHtmlOverscrollX;
+      body.style.overflowX = prevBodyOverflowX;
+      body.style.overscrollBehavior = prevBodyOverscroll;
+      body.style.overscrollBehaviorX = prevBodyOverscrollX;
+    };
+  }, []);
 
   const [folderHandles, setFolderHandles] = useState<
     Record<string, EditorDirectoryHandleLike | undefined>
@@ -724,49 +770,60 @@ export const MapEditorApp: React.FC = () => {
     showNotice('Portal borrado: la pared se ha recompuesto automáticamente.');
   };
 
-  // Asignación rápida de assets del explorador local a Terreno, Patrones, Caminos, Paredes o Portales
+  // Asignación rápida de assets del explorador local: cambia de herramienta automáticamente o avisa si aún no existe
   const handleActivateAssetForTool = useCallback(
     (asset: EditorAssetRecord) => {
       const curr = mapDocRef.current;
       if (!curr) return;
       const toolType = getEffectiveAssetToolType(asset);
+      const decision = resolveAssetActivationAction(toolType, activeTool);
+
+      if (!decision.supported) {
+        showNotice(decision.notice || 'Este tipo de asset llegará en la próxima fase.');
+        return;
+      }
+
       const assetRef = {
         folderId: asset.folderId,
         relativePath: asset.relativePath,
         name: asset.cleanName
       };
 
-      if (toolType === 'wall') {
+      if (decision.nextTool && decision.nextTool !== activeTool) {
+        setActiveTool(decision.nextTool);
+      }
+
+      if (decision.action === 'wall') {
         setWallSettings((prev) => ({ ...prev, assetRef }));
+        localEditorTextureLoader.loadPathTexture(assetRef, folderHandles).catch(() => {});
         if (selectedWallId) {
           const nextWalls = (curr.walls || []).map((w) =>
             w.id === selectedWallId ? { ...w, assetRef } : w
           );
           handleWallsChange(nextWalls, true);
         }
-        if (!activeTool.startsWith('wall_')) {
-          setActiveTool('wall_draw');
-        }
         showNotice(`Pared «${asset.cleanName}» seleccionada.`);
         return;
       }
 
-      if (toolType === 'portal') {
-        setPortalSettings((prev) => ({ ...prev, assetRef }));
+      if (decision.action === 'portal') {
+        const inferredKind = inferPortalKindFromAssetName(asset.cleanName, asset.relativePath);
+        setPortalSettings((prev) => ({ ...prev, assetRef, kind: inferredKind }));
+        // Precargar textura del portal inmediatamente para que al colocarlo se dibuje sin demora
+        localEditorTextureLoader.loadPortalTexture(assetRef, folderHandles).catch(() => {});
         if (selectedPortalId) {
           const nextPortals = (curr.portals || []).map((p) =>
-            p.id === selectedPortalId ? { ...p, assetRef } : p
+            p.id === selectedPortalId ? updatePortalProperties(p, { assetRef }) : p
           );
           handlePortalsChange(nextPortals, true);
         }
-        if (!activeTool.startsWith('portal_')) {
-          setActiveTool('portal_place');
-        }
-        showNotice(`Portal «${asset.cleanName}» seleccionado.`);
+        showNotice(
+          `${inferredKind === 'window' ? 'Ventana' : 'Puerta'} «${asset.cleanName}» seleccionada.`
+        );
         return;
       }
 
-      if (toolType === 'path') {
+      if (decision.action === 'path') {
         const naturalWidth = asset.height && asset.height > 0 ? asset.height : DEFAULT_PATH_WIDTH_PX;
         setPathSettings((prev) => ({ ...prev, assetRef, widthPx: naturalWidth }));
         localEditorTextureLoader
@@ -791,20 +848,12 @@ export const MapEditorApp: React.FC = () => {
           setMapDoc(nextDoc);
           scheduleAutosave(nextDoc);
         }
-        if (!activeTool.startsWith('path_')) {
-          setActiveTool('path_draw');
-        }
         showNotice(`Camino «${asset.cleanName}» seleccionado.`);
         return;
       }
 
-      if (
-        toolType === 'terrain' ||
-        ((activeTool.startsWith('terrain_') || activeTool.startsWith('cave_')) && toolType === 'pattern')
-      ) {
-        const slotIndex = activeTool.startsWith('cave_')
-          ? curr.caves?.floorSlotIndex ?? 0
-          : brushSettings.activeSlotIndex;
+      if (decision.action === 'terrain') {
+        const slotIndex = brushSettings.activeSlotIndex;
         pushUndoSnapshot();
         const nextSlots = curr.terrain.slots.map((s) =>
           s.index === slotIndex ? { ...s, assetRef } : s
@@ -817,14 +866,11 @@ export const MapEditorApp: React.FC = () => {
         setTerrainRevision((r) => r + 1);
         setCaveRevision((r) => r + 1);
         scheduleAutosave(nextDoc);
-        if (!activeTool.startsWith('terrain_') && !activeTool.startsWith('cave_')) {
-          setActiveTool('terrain_brush');
-        }
-        showNotice(`«${asset.cleanName}» asignado a Ranura ${slotIndex + 1}.`);
+        showNotice(`«${asset.cleanName}» asignado a Terreno · Ranura ${slotIndex + 1}.`);
         return;
       }
 
-      if (toolType === 'pattern') {
+      if (decision.action === 'pattern') {
         setPatternSettings((prev) => ({ ...prev, assetRef }));
         if (selectedPatternId) {
           const nextPatterns = curr.floorPatterns.map((p) =>
@@ -834,9 +880,6 @@ export const MapEditorApp: React.FC = () => {
           const nextDoc = { ...curr, floorPatterns: nextPatterns };
           setMapDoc(nextDoc);
           scheduleAutosave(nextDoc);
-        }
-        if (!activeTool.startsWith('pattern_')) {
-          setActiveTool('pattern_rect');
         }
         showNotice(`Patrón «${asset.cleanName}» seleccionado.`);
       }
@@ -878,18 +921,22 @@ export const MapEditorApp: React.FC = () => {
     <div
       role="region"
       aria-label="Editor de mapas"
-      className="fixed inset-0 z-50 bg-slate-950 text-slate-100 flex flex-col overflow-hidden"
+      style={{ overflowX: 'clip', overscrollBehavior: 'none' }}
+      className="fixed inset-0 z-50 w-screen max-w-full bg-slate-950 text-slate-100 flex flex-col overflow-hidden"
     >
-      {/* Barra superior propia del Editor de Mapas */}
-      <header className="h-12 px-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0 select-none">
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="flex items-center gap-1.5 text-amber-300 font-bold text-sm shrink-0">
+      {/* Barra superior propia del Editor de Mapas (compacta para pantallas desde 1280 px) */}
+      <header
+        style={{ overflowX: 'clip', overscrollBehavior: 'none' }}
+        className="h-11 px-2.5 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0 select-none overflow-hidden"
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1.5 text-amber-300 font-bold text-xs xl:text-sm shrink-0">
             <MapIcon className="w-4 h-4 shrink-0" />
-            <span className="hidden md:inline">Editor de mapas</span>
+            <span className="hidden lg:inline">Editor de mapas</span>
           </div>
 
           <div
-            className="hidden 2xl:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-950/70 border border-emerald-700/60 text-[11px] font-medium text-emerald-300 shrink-0"
+            className="hidden 2xl:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-emerald-950/70 border border-emerald-700/60 text-[11px] font-medium text-emerald-300 shrink-0"
             title="Los assets del editor se leen desde carpetas locales de este ordenador y nunca se suben a Supabase ni a la Biblioteca del juego"
           >
             <HardDrive className="w-3.5 h-3.5 shrink-0" />
@@ -903,14 +950,14 @@ export const MapEditorApp: React.FC = () => {
               aria-label="Nombre del mapa actual"
               value={mapDoc.name}
               onChange={(e) => handleRenameMap(e.target.value)}
-              className="w-36 sm:w-48 bg-slate-950/90 border border-slate-700 rounded-md px-2 py-1 text-xs font-semibold text-white focus:outline-none focus:border-sky-500"
+              className="w-32 sm:w-40 xl:w-48 bg-slate-950/90 border border-slate-700 rounded-md px-2 py-1 text-xs font-semibold text-white focus:outline-none focus:border-sky-500 min-w-0"
             />
           )}
 
           <button
             type="button"
             onClick={() => setNewMapModalOpen(true)}
-            className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
+            className="px-2 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer shrink-0"
           >
             <FilePlus2 className="w-3.5 h-3.5" />
             <span>Nuevo mapa</span>
@@ -922,7 +969,7 @@ export const MapEditorApp: React.FC = () => {
               refreshSavedMapsList();
               setMyMapsModalOpen(true);
             }}
-            className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
+            className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1 cursor-pointer shrink-0"
           >
             <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
             <span>Mis mapas ({savedMaps.length})</span>
@@ -930,15 +977,15 @@ export const MapEditorApp: React.FC = () => {
         </div>
 
         {/* Imán + Líneas de visión + Deshacer/Rehacer + autoguardado + Volver al tablero */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
           {mapDoc && (
-            <div className="flex items-center gap-1 mr-1">
+            <div className="flex items-center gap-1 mr-0.5">
               <button
                 type="button"
                 onClick={handleToggleSnap}
                 title="Imán a la cuadrícula y vértices (tecla S)"
                 aria-pressed={snapActive}
-                className={`px-2 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                className={`px-2 py-1 rounded-lg border text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
                   snapActive
                     ? 'bg-emerald-600/30 border-emerald-400/80 text-emerald-200'
                     : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-white'
@@ -953,7 +1000,7 @@ export const MapEditorApp: React.FC = () => {
                 onClick={handleToggleLineOfSight}
                 title="Vista Líneas de visión: paredes en rojo, puertas en azul, ventanas en verde (tecla V)"
                 aria-pressed={losActive}
-                className={`px-2 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                className={`px-2 py-1 rounded-lg border text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
                   losActive
                     ? 'bg-rose-600/35 border-rose-400 text-rose-100'
                     : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
@@ -965,7 +1012,7 @@ export const MapEditorApp: React.FC = () => {
             </div>
           )}
 
-          <div className="flex items-center gap-1 mr-1">
+          <div className="flex items-center gap-1 mr-0.5">
             <button
               type="button"
               disabled={!canUndo}
@@ -988,7 +1035,7 @@ export const MapEditorApp: React.FC = () => {
             </button>
           </div>
 
-          <span className="hidden lg:inline-flex items-center gap-1 text-[11px] text-slate-400 px-1.5">
+          <span className="hidden xl:inline-flex items-center gap-1 text-[11px] text-slate-400 px-1">
             {saveState === 'saving' ? (
               <>
                 <Loader2 className="w-3 h-3 animate-spin text-sky-400" />
@@ -1009,27 +1056,35 @@ export const MapEditorApp: React.FC = () => {
               setMapEditorOpen(false);
             }}
             title="Volver al tablero (si hay un indexado activo, continuará en segundo plano)"
-            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-semibold text-white flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-semibold text-white flex items-center gap-1 transition-colors cursor-pointer shrink-0"
           >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Volver al tablero</span>
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Volver</span>
           </button>
         </div>
       </header>
 
       {/* Aviso breve flotante */}
       {notice && (
-        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-[75] px-3 py-1.5 rounded-lg bg-slate-900/95 border border-sky-500/60 text-xs text-sky-100 shadow-xl pointer-events-none">
+        <div
+          role="status"
+          className="fixed top-14 left-1/2 -translate-x-1/2 z-[75] px-3 py-1.5 rounded-lg bg-slate-900/95 border border-sky-500/60 text-xs text-sky-100 shadow-xl pointer-events-none"
+        >
           {notice}
         </div>
       )}
 
-      {/* Área principal: Explorador local + Lienzo PixiJS + Panel de herramientas */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
+      {/* Área principal: Explorador local (plegable) + Lienzo PixiJS + Panel de herramientas (plegable) */}
+      <div
+        style={{ overflowX: 'clip', overscrollBehavior: 'none' }}
+        className="flex-1 min-h-0 min-w-0 w-full flex overflow-hidden"
+      >
         <LocalAssetExplorer
           onFolderHandlesChange={setFolderHandles}
           onActivateAssetForTool={handleActivateAssetForTool}
           activateButtonLabel={activateButtonLabel}
+          collapsed={leftPanelCollapsed}
+          onToggleCollapse={() => setLeftPanelCollapsed((c) => !c)}
         />
 
         {mapDoc ? (
@@ -1069,6 +1124,8 @@ export const MapEditorApp: React.FC = () => {
             onToggleGrid={handleToggleGrid}
             onToggleSnap={handleToggleSnap}
             onToggleLineOfSight={handleToggleLineOfSight}
+            wheelMode={wheelMode}
+            onChangeWheelMode={handleChangeWheelMode}
             onNotice={showNotice}
           />
         ) : (
@@ -1131,6 +1188,8 @@ export const MapEditorApp: React.FC = () => {
             onSelectPortal={setSelectedPortalId}
             onUpdateSelectedPortal={handleUpdateSelectedPortal}
             onDeletePortal={handleDeletePortal}
+            collapsed={rightPanelCollapsed}
+            onToggleCollapse={() => setRightPanelCollapsed((c) => !c)}
           />
         )}
       </div>

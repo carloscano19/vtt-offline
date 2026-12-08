@@ -713,3 +713,59 @@ export function computeMapLineOfSightOverlay(doc: Pick<EditorMapRecord, 'walls' 
 
   return { solidSegments, doors, windows };
 }
+
+export interface PortalSpriteLayout {
+  x: number;
+  y: number;
+  rotationRad: number;
+  width: number;
+  height: number;
+  alpha: number;
+  rotated90ForVerticalTexture: boolean;
+}
+
+/**
+ * Calcula la orientación y dimensiones del Sprite de textura de una puerta o ventana
+ * dentro del hueco cortado de su pared anfitriona:
+ * - Si la textura es horizontal o cuadrada (`texW >= texH`), su ancho se escala exactamente a `portal.widthPx`
+ *   orientada según `portal.angleRad` (+ 180° si `flipped180`).
+ * - Si la textura es vertical (`texH > texW * 1.35`), se rota 90° para alinearse con la pared y su lado largo
+ *   se escala a `portal.widthPx`.
+ */
+export function computePortalSpriteLayout(
+  portal: Pick<EditorPortalShape, 'x' | 'y' | 'angleRad' | 'widthPx' | 'isOpen' | 'flipped180'>,
+  textureWidth: number,
+  textureHeight: number,
+  hostWallThicknessPx = DEFAULT_WALL_THICKNESS_PX
+): PortalSpriteLayout {
+  const tw = Math.max(1, Number.isFinite(textureWidth) ? textureWidth : 256);
+  const th = Math.max(1, Number.isFinite(textureHeight) ? textureHeight : 96);
+  const targetSpan = Math.max(32, portal.widthPx || DEFAULT_PORTAL_WIDTH_PX);
+  const minCrossThickness = Math.max(28, (hostWallThicknessPx || DEFAULT_WALL_THICKNESS_PX) * 0.9);
+  const baseRotation = (portal.angleRad || 0) + (portal.flipped180 ? Math.PI : 0);
+
+  if (th > tw * 1.35) {
+    // Textura vertical: rotamos 90° para alinear su eje largo con la pared
+    const aspect = tw / th;
+    return {
+      x: portal.x,
+      y: portal.y,
+      rotationRad: baseRotation + Math.PI / 2,
+      width: Math.max(minCrossThickness, targetSpan * aspect),
+      height: targetSpan,
+      alpha: portal.isOpen ? 0.68 : 1,
+      rotated90ForVerticalTexture: true
+    };
+  }
+
+  const aspect = th / tw;
+  return {
+    x: portal.x,
+    y: portal.y,
+    rotationRad: baseRotation,
+    width: targetSpan,
+    height: Math.max(minCrossThickness, targetSpan * aspect),
+    alpha: portal.isOpen ? 0.68 : 1,
+    rotated90ForVerticalTexture: false
+  };
+}

@@ -1,6 +1,8 @@
 import React from 'react';
 import {
   BrickWall,
+  ChevronsLeft,
+  ChevronsRight,
   DoorClosed,
   DoorOpen,
   Eraser,
@@ -81,6 +83,8 @@ export interface MapEditorToolsPanelProps {
   onSelectPortal: (id: string | null) => void;
   onUpdateSelectedPortal: (patch: Partial<EditorPortalShape>) => void;
   onDeletePortal: (id: string) => void;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
 }
 
 type ToolGroupId = 'terrain' | 'pattern' | 'path' | 'wall' | 'cave' | 'portal';
@@ -125,7 +129,9 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
   selectedPortalId,
   onSelectPortal,
   onUpdateSelectedPortal,
-  onDeletePortal
+  onDeletePortal,
+  collapsed = false,
+  onToggleCollapse
 }) => {
   const toolGroup: ToolGroupId = activeTool.startsWith('terrain_')
     ? 'terrain'
@@ -221,13 +227,58 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
         selectedWallVertexIndex > 0 &&
         selectedWallVertexIndex < selectedWall.points.length - 1));
 
+  if (collapsed) {
+    return (
+      <aside
+        aria-label="Herramientas del editor de mapas (plegado)"
+        style={{ overflowX: 'clip', overscrollBehavior: 'none' }}
+        className="w-9 h-full bg-slate-900 border-l border-slate-800 flex flex-col items-center py-2.5 gap-3 shrink-0 select-none overflow-hidden"
+      >
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          title="Desplegar panel de herramientas («)"
+          aria-label="Desplegar panel de herramientas"
+          className="w-7 h-7 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 flex items-center justify-center cursor-pointer"
+        >
+          <ChevronsLeft className="w-4 h-4" />
+        </button>
+        <span
+          className="text-[11px] font-semibold tracking-wider text-slate-400 uppercase"
+          style={{ writingMode: 'vertical-rl' }}
+        >
+          Herramientas
+        </span>
+      </aside>
+    );
+  }
+
   return (
     <aside
       aria-label="Herramientas del editor de mapas"
-      className="w-[300px] max-w-[34vw] min-w-[260px] h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden shrink-0 text-xs text-slate-200 select-none"
+      style={{ overflowX: 'clip', overscrollBehavior: 'none' }}
+      className="w-[248px] xl:w-[264px] 2xl:w-[296px] max-w-[32vw] min-w-[220px] h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden shrink-0 text-xs text-slate-200 select-none"
     >
+      {/* Cabecera compacta con botón de plegar (») */}
+      {onToggleCollapse && (
+        <div className="px-2.5 py-1.5 bg-slate-950 border-b border-slate-800/80 flex items-center justify-between gap-2 shrink-0">
+          <span className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
+            Herramientas
+          </span>
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            title="Plegar panel de herramientas (»)"
+            aria-label="Plegar panel de herramientas"
+            className="p-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white cursor-pointer"
+          >
+            <ChevronsRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Selector de sección principal (2 filas × 3 columnas): Terreno, Patrones, Caminos, Paredes, Cuevas, Puertas */}
-      <div className="p-2 bg-slate-950/90 border-b border-slate-800 grid grid-cols-3 gap-1">
+      <div className="p-2 bg-slate-950/90 border-b border-slate-800 grid grid-cols-3 gap-1 shrink-0">
         <button
           type="button"
           onClick={() => {
@@ -314,7 +365,10 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
         </button>
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-4">
+      <div
+        style={{ overflowX: 'clip', overscrollBehavior: 'contain' }}
+        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain p-3 space-y-4"
+      >
         {toolGroup === 'terrain' ? (
           <>
             {/* Modos de herramienta de terreno */}

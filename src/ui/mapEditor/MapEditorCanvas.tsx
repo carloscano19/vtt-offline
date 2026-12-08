@@ -64,6 +64,7 @@ import {
 import {
   buildWallRibbonMeshes,
   computeMapLineOfSightOverlay,
+  computePortalSpriteLayout,
   createEditorPortalShape,
   createEditorWallShape,
   DEFAULT_PORTAL_WIDTH_PX,
@@ -75,6 +76,10 @@ import {
   translateEditorWall,
   updateEditorWallPoint
 } from '../../modules/mapEditor/wallAndPortalEngine';
+import {
+  applyWheelGestureToCamera,
+  EditorWheelMode
+} from '../../modules/mapEditor/canvasWheelNavigation';
 import {
   applyCaveBrushStamp,
   applyCaveBrushStroke,
@@ -178,6 +183,8 @@ export interface MapEditorCanvasProps {
   onToggleGrid: () => void;
   onToggleSnap: () => void;
   onToggleLineOfSight: () => void;
+  wheelMode: EditorWheelMode;
+  onChangeWheelMode: (mode: EditorWheelMode) => void;
   onNotice?: (message: string) => void;
 }
 
@@ -288,6 +295,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   onToggleGrid,
   onToggleSnap,
   onToggleLineOfSight,
+  wheelMode,
+  onChangeWheelMode,
   onNotice
 }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
@@ -328,6 +337,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const pathSettingsRef = useRef(pathSettings);
   pathSettingsRef.current = pathSettings;
   const wallSettingsRef = useRef(wallSettings);
+  const wheelModeRef = useRef<EditorWheelMode>(wheelMode);
+  wheelModeRef.current = wheelMode;
   wallSettingsRef.current = wallSettings;
   const caveSettingsRef = useRef(caveSettings);
   caveSettingsRef.current = caveSettings;
@@ -816,17 +827,33 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       }
     }
 
-    // 1b. Portal seleccionado
+    // 1b. Portal seleccionado (marco exterior discreto sin tapar la textura del portal)
     if (selectedPortalIdRef.current) {
       const selPortal = (doc.portals || []).find((p) => p.id === selectedPortalIdRef.current);
       if (selPortal) {
         const [b0, b1] = selPortal.bounds;
-        g.moveTo(b0.x, b0.y);
-        g.lineTo(b1.x, b1.y);
-        g.stroke({ color: 0x38bdf8, width: invStroke * 2.4, alpha: 0.95 });
-        g.circle(selPortal.x, selPortal.y, Math.max(8, 9 / zoom));
-        g.fill({ color: 0x38bdf8, alpha: 0.9 });
-        g.stroke({ color: 0x0f172a, width: invStroke });
+        const halfW = Math.max(16, selPortal.widthPx / 2);
+        const hostWall = (doc.walls || []).find((w) => w.id === selPortal.wallId);
+        const halfH = Math.max(24, (hostWall?.thicknessPx || DEFAULT_WALL_THICKNESS_PX) * 0.65);
+        const cos = Math.cos(selPortal.angleRad);
+        const sin = Math.sin(selPortal.angleRad);
+        const corners = [
+          { x: selPortal.x - cos * halfW - sin * halfH, y: selPortal.y - sin * halfW + cos * halfH },
+          { x: selPortal.x + cos * halfW - sin * halfH, y: selPortal.y + sin * halfW + cos * halfH },
+          { x: selPortal.x + cos * halfW + sin * halfH, y: selPortal.y + sin * halfW - cos * halfH },
+          { x: selPortal.x - cos * halfW + sin * halfH, y: selPortal.y - sin * halfW - cos * halfH }
+        ];
+        g.moveTo(corners[0].x, corners[0].y);
+        for (let i = 1; i < corners.length; i++) g.lineTo(corners[i].x, corners[i].y);
+        g.closePath();
+        g.stroke({ color: 0x38bdf8, width: invStroke * 1.4, alpha: 0.92 });
+        const endR = Math.max(5, 6 / zoom);
+        g.circle(b0.x, b0.y, endR);
+        g.fill({ color: 0x38bdf8, alpha: 0.95 });
+        g.stroke({ color: 0x0f172a, width: invStroke * 0.8 });
+        g.circle(b1.x, b1.y, endR);
+        g.fill({ color: 0x38bdf8, alpha: 0.95 });
+        g.stroke({ color: 0x0f172a, width: invStroke * 0.8 });
       }
     }
 
@@ -894,16 +921,27 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       });
     }
 
-    // 3d. Vista previa de portal ajustado a pared
+    // 3d. Vista previa de portal ajustado a pared (contorno hueco limpio para no ocultar la textura)
     if (activeToolRef.current === 'portal_place' && portalHoverSnapRef.current) {
       const sn = portalHoverSnapRef.current;
-      const [b0, b1] = sn.bounds;
       const col = portalSettingsRef.current.kind === 'window' ? 0x4ade80 : 0x38bdf8;
-      g.moveTo(b0.x, b0.y);
-      g.lineTo(b1.x, b1.y);
-      g.stroke({ color: col, width: Math.max(invStroke * 3, 28), alpha: 0.72, cap: 'round' });
-      g.circle(sn.x, sn.y, Math.max(7, 8 / zoom));
-      g.fill({ color: col, alpha: 0.95 });
+      const halfW = Math.max(16, (portalSettingsRef.current.widthPx || DEFAULT_PORTAL_WIDTH_PX) / 2);
+      const halfH = Math.max(22, DEFAULT_WALL_THICKNESS_PX * 0.6);
+      const cos = Math.cos(sn.angleRad);
+      const sin = Math.sin(sn.angleRad);
+      const corners = [
+        { x: sn.x - cos * halfW - sin * halfH, y: sn.y - sin * halfW + cos * halfH },
+        { x: sn.x + cos * halfW - sin * halfH, y: sn.y + sin * halfW + cos * halfH },
+        { x: sn.x + cos * halfW + sin * halfH, y: sn.y + sin * halfW - cos * halfH },
+        { x: sn.x - cos * halfW + sin * halfH, y: sn.y - sin * halfW - cos * halfH }
+      ];
+      g.moveTo(corners[0].x, corners[0].y);
+      for (let i = 1; i < corners.length; i++) g.lineTo(corners[i].x, corners[i].y);
+      g.closePath();
+      g.fill({ color: col, alpha: 0.18 });
+      g.stroke({ color: col, width: invStroke * 1.5, alpha: 0.92 });
+      g.circle(sn.x, sn.y, Math.max(5, 6 / zoom));
+      g.fill({ color: col, alpha: 0.9 });
     }
 
     // 4. Cursores de pincel (terreno o cueva)
@@ -1056,29 +1094,44 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     };
   }, [disposeSlotGrids, fitMapToView]);
 
-  // Listener nativo `wheel` con `{ passive: false }` para evitar el aviso de consola
+  const triggerFitMapToView = useCallback(() => {
+    fitMapToView();
+    redrawLineOfSightOverlay();
+    redrawOverlay();
+  }, [fitMapToView, redrawLineOfSightOverlay, redrawOverlay]);
+
+  // Listener nativo `wheel` con `{ passive: false }`: trackpad pellizco/pan y ratón proporcional acotado
   useEffect(() => {
     const el = wrapperRef.current;
     if (!el) return;
 
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      e.stopPropagation();
       const rect = el.getBoundingClientRect();
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
 
-      const oldZoom = cameraRef.current.zoom;
-      const factor = e.deltaY < 0 ? 1.14 : 1 / 1.14;
-      const newZoom = Math.max(0.05, Math.min(2.5, oldZoom * factor));
-      const worldX = (sx - cameraRef.current.x) / oldZoom;
-      const worldY = (sy - cameraRef.current.y) / oldZoom;
+      const res = applyWheelGestureToCamera(
+        cameraRef.current,
+        {
+          deltaX: e.deltaX,
+          deltaY: e.deltaY,
+          deltaMode: e.deltaMode,
+          ctrlKey: e.ctrlKey,
+          metaKey: e.metaKey
+        },
+        sx,
+        sy,
+        wheelModeRef.current
+      );
 
-      cameraRef.current.zoom = newZoom;
-      cameraRef.current.x = sx - worldX * newZoom;
-      cameraRef.current.y = sy - worldY * newZoom;
+      cameraRef.current = res.camera;
       applyCameraTransform();
-      redrawLineOfSightOverlay();
-      redrawOverlay();
+      if (res.kind !== 'trackpad_pan') {
+        redrawLineOfSightOverlay();
+        redrawOverlay();
+      }
     };
 
     el.addEventListener('wheel', onWheel, { passive: false });
@@ -1087,7 +1140,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     };
   }, [applyCameraTransform, redrawLineOfSightOverlay, redrawOverlay]);
 
-  // Reencuadrar al cambiar de mapa o dimensiones
+  // Reencuadrar automáticamente al abrir, crear o cambiar dimensiones de un mapa
   useEffect(() => {
     if (!pixiReady) return;
     disposeSlotGrids();
@@ -1095,26 +1148,51 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       baseTerrainSpriteRef.current.destroy();
       baseTerrainSpriteRef.current = null;
     }
-    fitMapToView();
-  }, [pixiReady, mapDoc.id, mapDoc.cols, mapDoc.rows, mapDoc.pixelsPerGrid, disposeSlotGrids, fitMapToView]);
+    triggerFitMapToView();
+    const rafId = requestAnimationFrame(() => {
+      triggerFitMapToView();
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [
+    pixiReady,
+    mapDoc.id,
+    mapDoc.cols,
+    mapDoc.rows,
+    mapDoc.pixelsPerGrid,
+    disposeSlotGrids,
+    triggerFitMapToView
+  ]);
 
-  // Fondo y cuadrícula
+  // Fondo (gris neutro claro + borde marcado si no hay textura base) y cuadrícula
+  const baseSlotPath = mapDoc.terrain.slots[0]?.assetRef?.relativePath || '';
   useEffect(() => {
     if (!pixiReady || !mapBgRef.current || !gridGfxRef.current) return;
     const mapW = mapDoc.cols * mapDoc.pixelsPerGrid;
     const mapH = mapDoc.rows * mapDoc.pixelsPerGrid;
+    const hasBaseTexture = Boolean(baseSlotPath);
 
     const bg = mapBgRef.current;
     bg.clear();
-    bg.rect(18, 18, mapW, mapH);
-    bg.fill({ color: 0x020617, alpha: 0.65 });
+    // Sombra proyectada fuera del lienzo del mapa
+    bg.rect(28, 28, mapW, mapH);
+    bg.fill({ color: 0x020617, alpha: 0.72 });
+    // Superficie del mapa: gris neutro claro si la ranura base no tiene textura
     bg.rect(0, 0, mapW, mapH);
-    bg.fill({ color: 0x1e293b, alpha: 1 });
-    bg.stroke({ color: 0x475569, width: 6, alpha: 0.9 });
+    bg.fill({ color: hasBaseTexture ? 0x1e293b : 0xd1d5db, alpha: 1 });
+    // Borde marcado alrededor del mapa para distinguir claramente dónde empieza y acaba
+    const borderW = Math.max(12, Math.round(mapDoc.pixelsPerGrid * 0.08));
+    bg.rect(-borderW / 2, -borderW / 2, mapW + borderW, mapH + borderW);
+    bg.stroke({ color: 0x0f172a, width: borderW * 1.6, alpha: 0.95 });
+    bg.rect(0, 0, mapW, mapH);
+    bg.stroke({ color: hasBaseTexture ? 0x94a3b8 : 0x334155, width: borderW, alpha: 0.95 });
 
     const grid = gridGfxRef.current;
     grid.clear();
     grid.visible = mapDoc.showGrid;
+    const majorColor = hasBaseTexture ? 0xe2e8f0 : 0x334155;
+    const minorColor = hasBaseTexture ? 0x94a3b8 : 0x64748b;
+    const majorAlpha = hasBaseTexture ? 0.36 : 0.42;
+    const minorAlpha = hasBaseTexture ? 0.22 : 0.26;
     if (mapDoc.showGrid) {
       const step = mapDoc.pixelsPerGrid;
       for (let c = 1; c < mapDoc.cols; c++) {
@@ -1122,9 +1200,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         grid.moveTo(x, 0);
         grid.lineTo(x, mapH);
         grid.stroke({
-          color: c % 5 === 0 ? 0xe2e8f0 : 0x94a3b8,
-          width: c % 5 === 0 ? 3 : 1.5,
-          alpha: c % 5 === 0 ? 0.35 : 0.2
+          color: c % 5 === 0 ? majorColor : minorColor,
+          width: c % 5 === 0 ? 3.5 : 1.8,
+          alpha: c % 5 === 0 ? majorAlpha : minorAlpha
         });
       }
       for (let r = 1; r < mapDoc.rows; r++) {
@@ -1132,13 +1210,20 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         grid.moveTo(0, y);
         grid.lineTo(mapW, y);
         grid.stroke({
-          color: r % 5 === 0 ? 0xe2e8f0 : 0x94a3b8,
-          width: r % 5 === 0 ? 3 : 1.5,
-          alpha: r % 5 === 0 ? 0.35 : 0.2
+          color: r % 5 === 0 ? majorColor : minorColor,
+          width: r % 5 === 0 ? 3.5 : 1.8,
+          alpha: r % 5 === 0 ? majorAlpha : minorAlpha
         });
       }
     }
-  }, [pixiReady, mapDoc.cols, mapDoc.rows, mapDoc.pixelsPerGrid, mapDoc.showGrid]);
+    // Borde exterior sobre la capa de cuadrícula para que nunca quede tapado por el terreno
+    grid.rect(0, 0, mapW, mapH);
+    grid.stroke({
+      color: hasBaseTexture ? 0xcbd5e1 : 0x1e293b,
+      width: Math.max(10, Math.round(mapDoc.pixelsPerGrid * 0.06)),
+      alpha: 0.92
+    });
+  }, [pixiReady, mapDoc.cols, mapDoc.rows, mapDoc.pixelsPerGrid, mapDoc.showGrid, baseSlotPath, terrainRevision]);
 
   // Sincronizar Terreno
   useEffect(() => {
@@ -1545,59 +1630,87 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     };
   }, [pixiReady, mapDoc.walls, mapDoc.portals, folderHandles, redrawLineOfSightOverlay, redrawOverlay]);
 
-  // Sincronizar Puertas y Ventanas (portals)
+  // Sincronizar Puertas y Ventanas (portals): precarga todas las texturas antes de reemplazar hijos
   useEffect(() => {
     if (!pixiReady || !portalsLayerRef.current) return;
     let cancelled = false;
 
     const rebuildPortals = async () => {
+      const portalsList = mapDoc.portals || [];
+      const wallsList = mapDoc.walls || [];
+
+      const loadedTextures = await Promise.all(
+        portalsList.map((portal) =>
+          portal.assetRef?.folderId && portal.assetRef?.relativePath
+            ? localEditorTextureLoader.loadPortalTexture(portal.assetRef, folderHandlesRef.current)
+            : Promise.resolve(null)
+        )
+      );
+      if (cancelled || !portalsLayerRef.current) return;
+
       const layer = portalsLayerRef.current;
-      if (!layer) return;
       layer.removeChildren().forEach((child) => child.destroy({ children: true }));
 
-      for (const portal of mapDoc.portals || []) {
-        const tex = await localEditorTextureLoader.loadSeamlessTexture(
-          portal.assetRef,
-          folderHandlesRef.current
-        );
-        if (cancelled || !portalsLayerRef.current) return;
+      portalsList.forEach((portal, idx) => {
+        const tex = loadedTextures[idx];
+        const hostWall = wallsList.find((w) => w.id === portal.wallId);
+        const hostThickness = hostWall?.thicknessPx || DEFAULT_WALL_THICKNESS_PX;
 
         const container = new Container();
         container.position.set(portal.x, portal.y);
-        container.rotation = portal.angleRad + (portal.flipped180 ? Math.PI : 0);
 
         if (tex) {
+          const layout = computePortalSpriteLayout(portal, tex.width, tex.height, hostThickness);
           const spr = new Sprite(tex);
           spr.anchor.set(0.5);
-          const aspect = (tex.height || 64) / Math.max(1, tex.width || 256);
-          spr.width = portal.widthPx;
-          spr.height = Math.max(24, portal.widthPx * aspect);
-          spr.alpha = portal.isOpen ? 0.55 : 1;
+          spr.rotation = layout.rotationRad;
+          spr.width = layout.width;
+          spr.height = layout.height;
+          spr.alpha = layout.alpha;
           container.addChild(spr);
         } else {
+          // Dibujo arquitectónico de respaldo si aún no hay textura o carpeta reconectada
+          const fallback = new Container();
+          fallback.rotation = portal.angleRad + (portal.flipped180 ? Math.PI : 0);
           const g = new Graphics();
           const halfW = portal.widthPx / 2;
-          const halfH = portal.kind === 'window' ? 14 : 22;
+          const halfH = Math.max(18, hostThickness * 0.45);
           g.rect(-halfW, -halfH, portal.widthPx, halfH * 2);
           g.fill({
-            color: portal.kind === 'window' ? 0x22c55e : 0x92400e,
-            alpha: portal.isOpen ? 0.4 : 0.9
+            color: portal.kind === 'window' ? 0x38bdf8 : 0x92400e,
+            alpha: portal.kind === 'window' ? 0.55 : portal.isOpen ? 0.45 : 0.94
           });
-          g.stroke({ color: 0xf8fafc, width: 3 });
-          container.addChild(g);
+          g.stroke({ color: portal.kind === 'window' ? 0xe0f2fe : 0x451a03, width: 4 });
+          if (portal.kind === 'window') {
+            g.moveTo(0, -halfH);
+            g.lineTo(0, halfH);
+            g.moveTo(-halfW, 0);
+            g.lineTo(halfW, 0);
+            g.stroke({ color: 0xe0f2fe, width: 3, alpha: 0.9 });
+          } else {
+            g.circle(halfW * 0.65, 0, Math.max(4, halfH * 0.25));
+            g.fill({ color: 0xfbbf24, alpha: 0.95 });
+          }
+          fallback.addChild(g);
+          container.addChild(fallback);
         }
 
-        // Si está abierta, dibujar arco discreto de hoja abierta
+        // Si es puerta abierta, añadir arco sutil de hoja abierta sin tapar la textura
         if (portal.isOpen && portal.kind === 'door') {
+          const swingContainer = new Container();
+          swingContainer.rotation = portal.angleRad + (portal.flipped180 ? Math.PI : 0);
           const openGfx = new Graphics();
           openGfx.moveTo(-portal.widthPx / 2, 0);
-          openGfx.lineTo(-portal.widthPx / 2, portal.widthPx * 0.72);
-          openGfx.stroke({ color: 0x60a5fa, width: 6, alpha: 0.85 });
-          container.addChild(openGfx);
+          openGfx.lineTo(-portal.widthPx / 2, portal.widthPx * 0.68);
+          openGfx.stroke({ color: 0x93c5fd, width: 5, alpha: 0.78 });
+          openGfx.arc(-portal.widthPx / 2, 0, portal.widthPx * 0.68, 0, Math.PI / 2);
+          openGfx.stroke({ color: 0x93c5fd, width: 3, alpha: 0.45 });
+          swingContainer.addChild(openGfx);
+          container.addChild(swingContainer);
         }
 
-        portalsLayerRef.current.addChild(container);
-      }
+        layer.addChild(container);
+      });
 
       redrawLineOfSightOverlay();
       redrawOverlay();
@@ -1607,7 +1720,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [pixiReady, mapDoc.portals, folderHandles, redrawLineOfSightOverlay, redrawOverlay]);
+  }, [pixiReady, mapDoc.portals, mapDoc.walls, folderHandles, redrawLineOfSightOverlay, redrawOverlay]);
 
   useEffect(() => {
     redrawLineOfSightOverlay();
@@ -1663,6 +1776,12 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
       if ((e.key === 'v' || e.key === 'V') && !e.ctrlKey && !e.metaKey) {
         onToggleLineOfSight();
+        return;
+      }
+
+      if ((e.key === 'f' || e.key === 'F') && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        triggerFitMapToView();
         return;
       }
 
@@ -1812,6 +1931,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     onToggleGrid,
     onToggleSnap,
     onToggleLineOfSight,
+    triggerFitMapToView,
     redrawLivePathPreview,
     redrawOverlay
   ]);
@@ -2913,6 +3033,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   return (
     <div
       ref={wrapperRef}
+      style={{ overflowX: 'clip', overscrollBehavior: 'none', touchAction: 'none' }}
       className={`flex-1 min-w-0 h-full relative overflow-hidden bg-slate-950 select-none ${cursorClass}`}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
@@ -2933,12 +3054,12 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       <div
         ref={hostRef}
         aria-label="Lienzo PixiJS del editor de mapas"
-        className="w-full h-full"
+        className="w-full h-full overflow-hidden"
       />
 
       {/* Info discreta superior */}
-      <div className="absolute top-3 left-1/2 -translate-x-1/2 pointer-events-none px-3 py-1 rounded-full bg-slate-900/85 border border-slate-700/80 text-[11px] text-slate-300 shadow">
-        {mapDoc.cols}×{mapDoc.rows} casillas · {mapDoc.pixelsPerGrid} px/casilla · S imán · Shift 0/45/90° · V visión
+      <div className="absolute top-3 left-1/2 -translate-x-1/2 pointer-events-none px-3 py-1 rounded-full bg-slate-900/85 border border-slate-700/80 text-[11px] text-slate-300 shadow whitespace-nowrap max-w-[92%] truncate">
+        {mapDoc.cols}×{mapDoc.rows} casillas · {mapDoc.pixelsPerGrid} px/casilla · S imán · F encajar · V visión
       </div>
 
       {/* Leyenda cuando "Líneas de visión" está activo */}
@@ -2956,83 +3077,125 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         </div>
       )}
 
-      {/* Controles inferiores: Imán (S), Líneas de visión (V), Cuadrícula (G) y Zoom */}
+      {/* Controles inferiores: Imán, Líneas de visión, Cuadrícula, Rueda/2 dedos, Zoom y Encajar mapa */}
       <div
-        className="absolute bottom-4 right-4 flex items-center gap-1.5 bg-slate-900/90 border border-slate-700 rounded-lg px-2 py-1.5 shadow-xl text-xs text-slate-200"
-        onPointerDown={(e) => e.stopPropagation()}
+        className="absolute bottom-3 right-3 left-3 flex flex-wrap items-center justify-end gap-1.5 pointer-events-none"
       >
-        <button
-          type="button"
-          onClick={onToggleSnap}
-          className={`px-2 py-1 rounded flex items-center gap-1 text-[11px] font-medium cursor-pointer transition-colors ${
-            mapDoc.snapToGrid
-              ? 'bg-cyan-600/35 text-cyan-200 border border-cyan-400/70'
-              : 'hover:bg-slate-800 text-slate-400 border border-transparent'
-          }`}
-          title="Imán a la cuadrícula y vértices (S)"
+        <div
+          className="pointer-events-auto flex flex-wrap items-center gap-1 bg-slate-900/92 border border-slate-700 rounded-lg px-2 py-1.5 shadow-xl text-xs text-slate-200"
+          onPointerDown={(e) => e.stopPropagation()}
         >
-          <Magnet className="w-3.5 h-3.5" />
-          <span>Imán</span>
-        </button>
+          <button
+            type="button"
+            onClick={onToggleSnap}
+            className={`px-2 py-1 rounded flex items-center gap-1 text-[11px] font-medium cursor-pointer transition-colors ${
+              mapDoc.snapToGrid
+                ? 'bg-cyan-600/35 text-cyan-200 border border-cyan-400/70'
+                : 'hover:bg-slate-800 text-slate-400 border border-transparent'
+            }`}
+            title="Imán a la cuadrícula y vértices (S)"
+          >
+            <Magnet className="w-3.5 h-3.5" />
+            <span>Imán</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={onToggleLineOfSight}
-          className={`px-2 py-1 rounded flex items-center gap-1 text-[11px] font-medium cursor-pointer transition-colors ${
-            mapDoc.showLineOfSight
-              ? 'bg-rose-600/35 text-rose-200 border border-rose-400/70'
-              : 'hover:bg-slate-800 text-slate-400 border border-transparent'
-          }`}
-          title="Vista Líneas de visión: rojo sólido, azul puertas, verde ventanas (V)"
-        >
-          <Eye className="w-3.5 h-3.5" />
-          <span>Líneas de visión</span>
-        </button>
+          <button
+            type="button"
+            onClick={onToggleLineOfSight}
+            className={`px-2 py-1 rounded flex items-center gap-1 text-[11px] font-medium cursor-pointer transition-colors ${
+              mapDoc.showLineOfSight
+                ? 'bg-rose-600/35 text-rose-200 border border-rose-400/70'
+                : 'hover:bg-slate-800 text-slate-400 border border-transparent'
+            }`}
+            title="Vista Líneas de visión: rojo sólido, azul puertas, verde ventanas (V)"
+          >
+            <Eye className="w-3.5 h-3.5" />
+            <span>Visión</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={onToggleGrid}
-          className={`px-2 py-1 rounded flex items-center gap-1 text-[11px] font-medium cursor-pointer transition-colors ${
-            mapDoc.showGrid
-              ? 'bg-sky-600/30 text-sky-200 border border-sky-500/60'
-              : 'hover:bg-slate-800 text-slate-400 border border-transparent'
-          }`}
-          title="Mostrar u ocultar cuadrícula (G)"
-        >
-          <GridIcon className="w-3.5 h-3.5" />
-          <span>Cuadrícula</span>
-        </button>
+          <button
+            type="button"
+            onClick={onToggleGrid}
+            className={`px-2 py-1 rounded flex items-center gap-1 text-[11px] font-medium cursor-pointer transition-colors ${
+              mapDoc.showGrid
+                ? 'bg-sky-600/30 text-sky-200 border border-sky-500/60'
+                : 'hover:bg-slate-800 text-slate-400 border border-transparent'
+            }`}
+            title="Mostrar u ocultar cuadrícula (G)"
+          >
+            <GridIcon className="w-3.5 h-3.5" />
+            <span>Cuadrícula</span>
+          </button>
 
-        <div className="w-[1px] h-4 bg-slate-700 mx-0.5" />
-        <button
-          type="button"
-          onClick={() => adjustZoomBy(1 / 1.25)}
-          className="p-1 rounded hover:bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
-          title="Alejar"
-          aria-label="Alejar lienzo"
-        >
-          <ZoomOut className="w-3.5 h-3.5" />
-        </button>
-        <span className="font-mono text-[11px] min-w-[44px] text-center">{zoomPercent}%</span>
-        <button
-          type="button"
-          onClick={() => adjustZoomBy(1.25)}
-          className="p-1 rounded hover:bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
-          title="Acercar"
-          aria-label="Acercar lienzo"
-        >
-          <ZoomIn className="w-3.5 h-3.5" />
-        </button>
-        <div className="w-[1px] h-4 bg-slate-700 mx-0.5" />
-        <button
-          type="button"
-          onClick={fitMapToView}
-          className="p-1 rounded hover:bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
-          title="Ajustar mapa a la pantalla"
-          aria-label="Ajustar mapa a la pantalla"
-        >
-          <Crosshair className="w-3.5 h-3.5" />
-        </button>
+          <div className="w-[1px] h-4 bg-slate-700 mx-0.5" />
+
+          {/* Ajuste Rueda / dos dedos: Desplazar | Zoom */}
+          <div
+            className="flex items-center gap-0.5 bg-slate-950/80 border border-slate-700/80 rounded px-1 py-0.5 text-[10px]"
+            title="Comportamiento del gesto con dos dedos en trackpad (pellizcar siempre hace zoom)"
+          >
+            <span className="text-slate-400 px-1 hidden xl:inline">Rueda / dos dedos:</span>
+            <button
+              type="button"
+              onClick={() => onChangeWheelMode('pan')}
+              aria-pressed={wheelMode === 'pan'}
+              className={`px-1.5 py-0.5 rounded font-semibold cursor-pointer transition-colors ${
+                wheelMode === 'pan'
+                  ? 'bg-sky-600 text-white'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Desplazar
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeWheelMode('zoom')}
+              aria-pressed={wheelMode === 'zoom'}
+              className={`px-1.5 py-0.5 rounded font-semibold cursor-pointer transition-colors ${
+                wheelMode === 'zoom'
+                  ? 'bg-sky-600 text-white'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Zoom
+            </button>
+          </div>
+
+          <div className="w-[1px] h-4 bg-slate-700 mx-0.5" />
+
+          <button
+            type="button"
+            onClick={() => adjustZoomBy(1 / 1.25)}
+            className="p-1 rounded hover:bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+            title="Alejar"
+            aria-label="Alejar lienzo"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+          <span className="font-mono text-[11px] min-w-[40px] text-center">{zoomPercent}%</span>
+          <button
+            type="button"
+            onClick={() => adjustZoomBy(1.25)}
+            className="p-1 rounded hover:bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
+            title="Acercar"
+            aria-label="Acercar lienzo"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+
+          <div className="w-[1px] h-4 bg-slate-700 mx-0.5" />
+
+          <button
+            type="button"
+            onClick={triggerFitMapToView}
+            className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+            title="Encajar mapa en la pantalla (atajo F)"
+            aria-label="Encajar mapa"
+          >
+            <Crosshair className="w-3.5 h-3.5 text-sky-400" />
+            <span>Encajar mapa</span>
+          </button>
+        </div>
       </div>
     </div>
   );

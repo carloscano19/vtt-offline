@@ -205,7 +205,8 @@ export const VirtualizedAssetGrid: React.FC<VirtualizedAssetGridProps> = ({
       ref={containerRef}
       onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
       data-virtualized-grid="true"
-      className="flex-1 min-h-0 overflow-y-auto px-2 py-2"
+      style={{ overflowX: 'clip', overscrollBehavior: 'contain' }}
+      className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain px-2 py-2"
     >
       <div style={{ height: `${totalHeight}px`, position: 'relative' }}>
         <div

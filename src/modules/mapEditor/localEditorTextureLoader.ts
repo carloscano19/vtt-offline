@@ -22,13 +22,13 @@ class LocalEditorTextureLoader {
   private cache = new Map<string, CachedTextureEntry>();
   private inFlight = new Map<string, Promise<Texture | null>>();
 
-  public makeKey(ref: EditorAssetRef, variant: 'tile' | 'path' = 'tile'): string {
+  public makeKey(ref: EditorAssetRef, variant: 'tile' | 'path' | 'sprite' = 'tile'): string {
     return `${variant}::${ref.folderId}::${ref.relativePath}`;
   }
 
   public getCachedTextureSync(
     ref: EditorAssetRef | null | undefined,
-    variant: 'tile' | 'path' = 'tile'
+    variant: 'tile' | 'path' | 'sprite' = 'tile'
   ): Texture | null {
     if (!ref) return null;
     const key = this.makeKey(ref, variant);
@@ -47,10 +47,17 @@ class LocalEditorTextureLoader {
     return this.loadSeamlessTexture(ref, folderHandles, 'path');
   }
 
+  public async loadPortalTexture(
+    ref: EditorAssetRef | null | undefined,
+    folderHandles: Record<string, EditorDirectoryHandleLike | undefined>
+  ): Promise<Texture | null> {
+    return this.loadSeamlessTexture(ref, folderHandles, 'sprite');
+  }
+
   public async loadSeamlessTexture(
     ref: EditorAssetRef | null | undefined,
     folderHandles: Record<string, EditorDirectoryHandleLike | undefined>,
-    variant: 'tile' | 'path' = 'tile'
+    variant: 'tile' | 'path' | 'sprite' = 'tile'
   ): Promise<Texture | null> {
     if (!ref || !ref.folderId || !ref.relativePath) return null;
 
@@ -96,11 +103,14 @@ class LocalEditorTextureLoader {
 
         if (!tex) return null;
 
-        // Para terreno/patrones: repeat en ambos ejes; para caminos: repeat en U (largo) y clamp en V (bordes limpios)
+        // Terreno/patrones: repeat en ambos ejes; caminos/paredes: repeat en U y clamp en V; sprites (portales): clamp en ambos ejes
         try {
           if (tex.source && tex.source.style) {
             if (variant === 'path') {
               tex.source.style.addressModeU = 'repeat';
+              tex.source.style.addressModeV = 'clamp-to-edge';
+            } else if (variant === 'sprite') {
+              tex.source.style.addressModeU = 'clamp-to-edge';
               tex.source.style.addressModeV = 'clamp-to-edge';
             } else {
               tex.source.style.addressMode = 'repeat';

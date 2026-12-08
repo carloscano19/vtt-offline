@@ -1,0 +1,294 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  applyWheelGestureToCamera,
+  EDITOR_MAX_ZOOM,
+  EDITOR_MIN_ZOOM,
+  EditorCameraState,
+  isClassicMouseWheelEvent
+} from '../src/modules/mapEditor/canvasWheelNavigation';
+import {
+  inferPortalKindFromAssetName,
+  resolveAssetActivationAction
+} from '../src/modules/mapEditor/editorAssetActivation';
+import {
+  computePortalSpriteLayout,
+  createEditorPortalShape,
+  createEditorWallShape,
+  snapPortalToNearestWall
+} from '../src/modules/mapEditor/wallAndPortalEngine';
+
+describe('Editor de Mapas — Usabilidad (trackpad/ratón, sin scroll lateral, encuadre, paneles, assets y texturas de puertas)', () => {
+  it('1. Trackpad pellizco vs dos dedos pan vs rueda de ratón: zoom proporcional, acotado y centrado en el cursor', () => {
+    const startCam: EditorCameraState = { x: 100, y: 80, zoom: 0.5 };
+    const cursorX = 500;
+    const cursorY = 360;
+    const worldBeforeX = (cursorX - startCam.x) / startCam.zoom;
+    const worldBeforeY = (cursorY - startCam.y) / startCam.zoom;
+
+    // A) Pellizco en trackpad (ctrlKey = true) con deltaY suave -> zoom proporcional pequeño hacia el cursor
+    const pinchSmall = applyWheelGestureToCamera(
+      startCam,
+      { deltaX: 0, deltaY: -4, deltaMode: 0, ctrlKey: true },
+      cursorX,
+      cursorY,
+      'pan'
+    );
+    expect(pinchSmall.kind).toBe('pinch_zoom');
+    expect(pinchSmall.zoomFactor).toBeGreaterThan(1.01);
+    expect(pinchSmall.zoomFactor).toBeLessThan(1.06); // suave, nunca un salto brusco de 1.14 por evento
+    expect(pinchSmall.camera.zoom).toBeCloseTo(startCam.zoom * pinchSmall.zoomFactor, 5);
+    // El punto bajo el cursor permanece fijo en el mundo
+    expect((cursorX - pinchSmall.camera.x) / pinchSmall.camera.zoom).toBeCloseTo(worldBeforeX, 3);
+    expect((cursorY - pinchSmall.camera.y) / pinchSmall.camera.zoom).toBeCloseTo(worldBeforeY, 3);
+
+    // Un pico extremo de deltaY queda acotado por evento (jamás dispara el zoom ×1000)
+    const pinchSpike = applyWheelGestureToCamera(
+      startCam,
+      { deltaX: 0, deltaY: -5000, deltaMode: 0, ctrlKey: true },
+      cursorX,
+      cursorY,
+      'pan'
+    );
+    expect(pinchSpike.zoomFactor).toBeLessThan(1.5);
+    expect(pinchSpike.camera.zoom).toBeLessThanOrEqual(EDITOR_MAX_ZOOM);
+
+    // Ráfaga realista de 20 eventos pequeños de pellizco (deltaY = -2) -> zoom suave y progresivo (~1.38x)
+    let camBurst = { ...startCam };
+    for (let i = 0; i < 20; i++) {
+      camBurst = applyWheelGestureToCamera(
+        camBurst,
+        { deltaX: 0, deltaY: -2, deltaMode: 0, ctrlKey: true },
+        cursorX,
+        cursorY,
+        'pan'
+      ).camera;
+    }
+    expect(camBurst.zoom).toBeGreaterThan(startCam.zoom * 1.25);
+    expect(camBurst.zoom).toBeLessThan(startCam.zoom * 1.6);
+
+    // B) Dos dedos en trackpad (sin ctrlKey, deltas continuos) en modo por defecto ('pan') -> desplaza X e Y sin cambiar zoom
+    const twoFingerPan = applyWheelGestureToCamera(
+      startCam,
+      { deltaX: 18, deltaY: -12, deltaMode: 0, ctrlKey: false },
+      cursorX,
+      cursorY,
+      'pan'
+    );
+    expect(twoFingerPan.kind).toBe('trackpad_pan');
+    expect(twoFingerPan.camera.zoom).toBe(startCam.zoom);
+    expect(twoFingerPan.camera.x).toBe(startCam.x - 18);
+    expect(twoFingerPan.camera.y).toBe(startCam.y + 12);
+
+    // En modo alternativo ('zoom'), dos dedos hace zoom proporcional suave (no salta 1.14 por evento)
+    const twoFingerZoom = applyWheelGestureToCamera(
+      startCam,
+      { deltaX: 0, deltaY: -8, deltaMode: 0, ctrlKey: false },
+      cursorX,
+      cursorY,
+      'zoom'
+    );
+    expect(twoFingerZoom.kind).toBe('trackpad_zoom');
+    expect(twoFingerZoom.zoomFactor).toBeGreaterThan(1.01);
+    expect(twoFingerZoom.zoomFactor).toBeLessThan(1.04);
+
+    // C) Rueda de ratón clásica (deltaMode = 1 líneas o salto entero ±120 sin deltaX) -> zoom por pasos
+    expect(isClassicMouseWheelEvent({ deltaX: 0, deltaY: -3, deltaMode: 1, ctrlKey: false })).toBe(true);
+    expect(isClassicMouseWheelEvent({ deltaX: 0, deltaY: -120, deltaMode: 0, ctrlKey: false })).toBe(true);
+    expect(isClassicMouseWheelEvent({ deltaX: 12, deltaY: -12, deltaMode: 0, ctrlKey: false })).toBe(false);
+    expect(isClassicMouseWheelEvent({ deltaX: 0, deltaY: -7, deltaMode: 0, ctrlKey: false })).toBe(false);
+
+    const mouseStep = applyWheelGestureToCamera(
+      startCam,
+      { deltaX: 0, deltaY: -120, deltaMode: 0, ctrlKey: false },
+      cursorX,
+      cursorY,
+      'pan'
+    );
+    expect(mouseStep.kind).toBe('mouse_wheel_zoom');
+    expect(mouseStep.zoomFactor).toBeGreaterThan(1.1);
+    expect(mouseStep.zoomFactor).toBeLessThan(1.2);
+
+    // Zoom nunca sale de [EDITOR_MIN_ZOOM, EDITOR_MAX_ZOOM]
+    let tinyCam: EditorCameraState = { x: 0, y: 0, zoom: EDITOR_MIN_ZOOM };
+    tinyCam = applyWheelGestureToCamera(
+      tinyCam,
+      { deltaX: 0, deltaY: 120, deltaMode: 0, ctrlKey: true },
+      0,
+      0,
+      'pan'
+    ).camera;
+    expect(tinyCam.zoom).toBe(EDITOR_MIN_ZOOM);
+  });
+
+  it('2. El diseño bloquea desplazamiento horizontal (overflow-x: clip + overscroll-behavior: none) y paneles plegables para 1280 px', () => {
+    const root = process.cwd();
+    const appSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/MapEditorApp.tsx'), 'utf8');
+    const canvasSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/MapEditorCanvas.tsx'), 'utf8');
+    const explorerSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/LocalAssetExplorer.tsx'), 'utf8');
+    const toolsSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/MapEditorToolsPanel.tsx'), 'utf8');
+    const gridSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/VirtualizedAssetGrid.tsx'), 'utf8');
+
+    // Bloqueo en html/body mientras el editor está abierto + en raíz y columnas
+    expect(appSrc).toContain("html.style.overflowX = 'clip'");
+    expect(appSrc).toContain("html.style.overscrollBehavior = 'none'");
+    expect(appSrc).toContain("body.style.overflowX = 'clip'");
+    expect(appSrc).toContain("body.style.overscrollBehavior = 'none'");
+    expect(appSrc).toContain("overflowX: 'clip'");
+    expect(appSrc).toContain("overscrollBehavior: 'none'");
+
+    expect(canvasSrc).toContain("overflowX: 'clip'");
+    expect(canvasSrc).toContain("overscrollBehavior: 'none'");
+    expect(explorerSrc).toContain("overflowX: 'clip'");
+    expect(toolsSrc).toContain("overflowX: 'clip'");
+    expect(gridSrc).toContain("overscrollBehavior: 'contain'");
+
+    // Paneles laterales plegables (« / ») y anchos aptos para 1280 px
+    expect(explorerSrc).toContain('Plegar panel de assets');
+    expect(explorerSrc).toContain('Desplegar explorador de assets');
+    expect(toolsSrc).toContain('Plegar panel de herramientas');
+    expect(toolsSrc).toContain('Desplegar panel de herramientas');
+    expect(appSrc).toContain('leftPanelCollapsed');
+    expect(appSrc).toContain('rightPanelCollapsed');
+  });
+
+  it('3. Encuadre automático al abrir/crear, botón visible "Encajar mapa" + atajo F, ajuste Rueda/2 dedos y fondo gris neutro claro sin textura', () => {
+    const root = process.cwd();
+    const canvasSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/MapEditorCanvas.tsx'), 'utf8');
+
+    // Auto-encuadre al abrir/crear mapa (con rAF para esperar medidas reales del layout)
+    expect(canvasSrc).toContain('triggerFitMapToView()');
+    expect(canvasSrc).toContain('requestAnimationFrame');
+
+    // Botón visible con texto "Encajar mapa" y atajo F
+    expect(canvasSrc).toContain('<span>Encajar mapa</span>');
+    expect(canvasSrc).toMatch(/e\.key === 'f' \|\| e\.key === 'F'/);
+
+    // Ajuste "Rueda / dos dedos: Desplazar | Zoom"
+    expect(canvasSrc).toContain('Rueda / dos dedos:');
+    expect(canvasSrc).toContain('Desplazar');
+    expect(canvasSrc).toContain('Zoom');
+
+    // Fondo gris neutro claro cuando no hay textura base + borde marcado
+    expect(canvasSrc).toContain('0xd1d5db');
+    expect(canvasSrc).toContain('hasBaseTexture');
+  });
+
+  it('4. Clic en un asset cambia automáticamente a la herramienta de su tipo o muestra aviso claro para Objetos/Losetas', () => {
+    // Terreno -> Terreno (mantiene subherramienta si ya está en Terreno)
+    expect(resolveAssetActivationAction('terrain', 'wall_draw')).toEqual({
+      supported: true,
+      action: 'terrain',
+      nextTool: 'terrain_brush'
+    });
+    expect(resolveAssetActivationAction('terrain', 'terrain_fill').nextTool).toBe('terrain_fill');
+
+    // Patrón -> Patrones (incluso si veníamos de Terreno)
+    expect(resolveAssetActivationAction('pattern', 'terrain_brush')).toEqual({
+      supported: true,
+      action: 'pattern',
+      nextTool: 'pattern_rect'
+    });
+
+    // Camino -> Caminos
+    expect(resolveAssetActivationAction('path', 'terrain_brush')).toEqual({
+      supported: true,
+      action: 'path',
+      nextTool: 'path_draw'
+    });
+
+    // Pared -> Paredes (mantiene wall_rect si ya estaba en sala)
+    expect(resolveAssetActivationAction('wall', 'terrain_brush').nextTool).toBe('wall_draw');
+    expect(resolveAssetActivationAction('wall', 'wall_rect').nextTool).toBe('wall_rect');
+
+    // Puerta/Ventana -> Puertas
+    expect(resolveAssetActivationAction('portal', 'terrain_brush')).toEqual({
+      supported: true,
+      action: 'portal',
+      nextTool: 'portal_place'
+    });
+
+    // Tipos aún sin herramienta en Fase 2 -> aviso claro en vez de no hacer nada
+    const objDecision = resolveAssetActivationAction('object', 'terrain_brush');
+    expect(objDecision.supported).toBe(false);
+    expect(objDecision.nextTool).toBeNull();
+    expect(objDecision.notice).toContain('Los objetos llegan en la próxima fase');
+
+    const tilesetDecision = resolveAssetActivationAction('tileset', 'terrain_brush');
+    expect(tilesetDecision.supported).toBe(false);
+    expect(tilesetDecision.notice).toContain('Las losetas llegan en la próxima fase');
+
+    // Deducción de puerta vs ventana según nombre/ruta
+    expect(inferPortalKindFromAssetName('Oak Door 01', 'textures/portals/Oak_Door_01.png')).toBe('door');
+    expect(inferPortalKindFromAssetName('Arched Window 02', 'textures/portals/Arched_Window_02.png')).toBe('window');
+  });
+
+  it('5. Puertas y ventanas dibujan su textura orientada con la pared y escalada al ancho del portal (sin taparla con una línea azul)', () => {
+    // Pared en diagonal de 45°
+    const diagWall = createEditorWallShape({
+      points: [
+        { x: 0, y: 0 },
+        { x: 1000, y: 1000 }
+      ],
+      closed: false,
+      assetRef: { folderId: 'f1', relativePath: 'textures/walls/stone.webp' },
+      thicknessPx: 48
+    });
+
+    const snap = snapPortalToNearestWall([diagWall], 500, 500, 256, 120)!;
+    expect(snap).not.toBeNull();
+    expect(snap.angleRad).toBeCloseTo(Math.PI / 4, 3);
+
+    const door = createEditorPortalShape({
+      snap,
+      assetRef: { folderId: 'f1', relativePath: 'textures/portals/Wooden_Door.png', name: 'Wooden Door' },
+      widthPx: 256,
+      kind: 'door',
+      isOpen: false,
+      flipped180: false
+    });
+
+    // Textura horizontal estándar (256×96): orientada a 45° y escalada al ancho exacto (256 px)
+    const horizLayout = computePortalSpriteLayout(door, 256, 96, 48);
+    expect(horizLayout.rotated90ForVerticalTexture).toBe(false);
+    expect(horizLayout.rotationRad).toBeCloseTo(Math.PI / 4, 4);
+    expect(horizLayout.width).toBe(256);
+    expect(horizLayout.height).toBeCloseTo(96, 1);
+    expect(horizLayout.alpha).toBe(1);
+
+    // Textura vertical (64×256): rotada +90° para alinearse con la pared y lado largo = 256 px
+    const vertLayout = computePortalSpriteLayout(door, 64, 256, 48);
+    expect(vertLayout.rotated90ForVerticalTexture).toBe(true);
+    expect(vertLayout.rotationRad).toBeCloseTo(Math.PI / 4 + Math.PI / 2, 4);
+    expect(vertLayout.height).toBe(256);
+    expect(vertLayout.width).toBeGreaterThanOrEqual(43);
+
+    // Puerta girada 180° suma π a la rotación
+    const flippedLayout = computePortalSpriteLayout({ ...door, flipped180: true }, 256, 96, 48);
+    expect(flippedLayout.rotationRad).toBeCloseTo(Math.PI / 4 + Math.PI, 4);
+
+    // Verificación en MapEditorCanvas y localEditorTextureLoader:
+    // usa loadPortalTexture (clamp-to-edge), precarga todas antes de limpiar la capa y dibuja Sprite real
+    const root = process.cwd();
+    const canvasSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/MapEditorCanvas.tsx'), 'utf8');
+    const loaderSrc = fs.readFileSync(
+      path.join(root, 'src/modules/mapEditor/localEditorTextureLoader.ts'),
+      'utf8'
+    );
+    expect(loaderSrc).toContain('loadPortalTexture');
+    expect(loaderSrc).toContain("variant === 'sprite'");
+    expect(canvasSrc).toContain('localEditorTextureLoader.loadPortalTexture');
+    expect(canvasSrc).toContain('computePortalSpriteLayout');
+    expect(canvasSrc).toContain('new Sprite(tex)');
+
+    // Aislamiento estricto en los nuevos módulos de usabilidad (sin Supabase ni Biblioteca del juego)
+    for (const rel of [
+      'src/modules/mapEditor/canvasWheelNavigation.ts',
+      'src/modules/mapEditor/editorAssetActivation.ts'
+    ]) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      expect(src).not.toMatch(/supabaseClient|from\s+['"].*cloudSync|from\s+['"].*cloudGameSync|db\.assets\b/);
+    }
+  });
+});

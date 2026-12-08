@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   Clock,
   FolderOpen,
   FolderPlus,
@@ -68,12 +70,17 @@ export interface LocalAssetExplorerProps {
   onActivateAssetForTool?: (asset: EditorAssetRecord) => void;
   /** Etiqueta contextual del botón rápido de uso (ej. "Asignar a Ranura 1" o "Usar como Patrón"). */
   activateButtonLabel?: string | null;
+  /** Permite plegar el explorador en pantallas de portátil (1280 px). */
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
 }
 
 export const LocalAssetExplorer: React.FC<LocalAssetExplorerProps> = ({
   onFolderHandlesChange,
   onActivateAssetForTool,
-  activateButtonLabel
+  activateButtonLabel,
+  collapsed = false,
+  onToggleCollapse
 }) => {
   const fsSupported = isFileSystemAccessSupported();
 
@@ -406,21 +413,63 @@ export const LocalAssetExplorer: React.FC<LocalAssetExplorerProps> = ({
     ? localThumbnailService.getCachedThumbnailSync(selectedAsset.id)
     : null;
 
+  if (collapsed) {
+    return (
+      <aside
+        aria-label="Explorador de assets locales (plegado)"
+        style={{ overflowX: 'clip', overscrollBehavior: 'none' }}
+        className="w-9 h-full bg-slate-900 border-r border-slate-800 flex flex-col items-center py-2.5 gap-3 shrink-0 select-none overflow-hidden"
+      >
+        <button
+          type="button"
+          onClick={onToggleCollapse}
+          title="Desplegar explorador de assets (»)"
+          aria-label="Desplegar explorador de assets"
+          className="w-7 h-7 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 flex items-center justify-center cursor-pointer"
+        >
+          <ChevronsRight className="w-4 h-4" />
+        </button>
+        <span
+          className="text-[11px] font-semibold tracking-wider text-slate-400 uppercase"
+          style={{ writingMode: 'vertical-rl', transform: 'rotate(180deg)' }}
+        >
+          Assets ({assets.length})
+        </span>
+      </aside>
+    );
+  }
+
   return (
     <aside
       aria-label="Explorador de assets locales"
-      className="w-[420px] max-w-[46vw] min-w-[320px] h-full bg-slate-900 border-r border-slate-800 flex flex-col overflow-hidden shrink-0"
+      style={{ overflowX: 'clip', overscrollBehavior: 'none' }}
+      className="w-[272px] xl:w-[292px] 2xl:w-[340px] max-w-[34vw] min-w-[230px] h-full bg-slate-900 border-r border-slate-800 flex flex-col overflow-hidden shrink-0"
     >
       {/* Cabecera de almacenamiento estrictamente local */}
-      <div className="px-3 py-2.5 bg-slate-950/90 border-b border-slate-800 space-y-2 shrink-0">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-300">
+      <div className="px-2.5 py-2 bg-slate-950/90 border-b border-slate-800 space-y-2 shrink-0">
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300 min-w-0">
             <HardDrive className="w-3.5 h-3.5 shrink-0" />
-            <span>Assets locales de este ordenador</span>
+            <span className="truncate" title="Assets locales de este ordenador">
+              Assets locales de este ordenador
+            </span>
           </div>
-          <span className="text-[10px] font-mono text-slate-400">
-            {assets.length.toLocaleString('es-ES')} archivos
-          </span>
+          <div className="flex items-center gap-1 shrink-0">
+            <span className="text-[10px] font-mono text-slate-400">
+              {assets.length.toLocaleString('es-ES')}
+            </span>
+            {onToggleCollapse && (
+              <button
+                type="button"
+                onClick={onToggleCollapse}
+                title="Plegar panel de assets («)"
+                aria-label="Plegar panel de assets"
+                className="p-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white cursor-pointer"
+              >
+                <ChevronsLeft className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
 
         <p className="text-[10px] text-slate-400 leading-snug">
