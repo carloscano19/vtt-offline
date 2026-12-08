@@ -160,6 +160,8 @@ export interface GameState {
   statusAnimationsEnabled?: boolean;
   /** Intensidad de partículas de las animaciones de estado (default 'medium'). */
   statusAnimationsIntensity?: StatusAnimationIntensity;
+  /** Activar animaciones de ataque con sonido (default true). */
+  attackAnimationsEnabled?: boolean;
   /** Contador de frecuencia de uso por nombre de estado en esta partida (para fila de frecuentes). */
   statusUsageCounts?: Record<string, number>;
   createdAt: number;

@@ -15,7 +15,12 @@ export type DeathParticleTextureKey =
   | 'poisonBubble'
   | 'frostCrystal'
   | 'frostRim'
-  | 'flameTongue';
+  | 'flameTongue'
+  | 'slashArc'
+  | 'impactLines'
+  | 'arrowShaft'
+  | 'maceHead'
+  | 'groundCrack';
 
 const textureCache = new Map<DeathParticleTextureKey, Texture>();
 
@@ -531,6 +536,198 @@ function buildFlameTongueTexture(): Texture {
   return Texture.from(canvas);
 }
 
+function buildSlashArcTexture(): Texture {
+  const pair = createCanvas(96, 96);
+  if (!pair) return Texture.WHITE;
+  const { canvas, ctx } = pair;
+  ctx.save();
+  // Arco de tajo curvo con bordes suaves y núcleo brillante ahusado en los extremos
+  ctx.beginPath();
+  ctx.arc(44, 52, 36, -Math.PI * 0.78, Math.PI * 0.22, false);
+  ctx.arc(38, 56, 25, Math.PI * 0.22, -Math.PI * 0.78, true);
+  ctx.closePath();
+  const grad = ctx.createRadialGradient(54, 38, 4, 48, 48, 42);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.45, 'rgba(255,250,235,0.92)');
+  grad.addColorStop(0.8, 'rgba(220,235,255,0.45)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.shadowColor = 'rgba(255,255,255,0.75)';
+  ctx.shadowBlur = 7;
+  ctx.fillStyle = grad;
+  ctx.fill();
+  ctx.restore();
+  return Texture.from(canvas);
+}
+
+function buildImpactLinesTexture(): Texture {
+  const pair = createCanvas(96, 96);
+  if (!pair) return Texture.WHITE;
+  const { canvas, ctx } = pair;
+  const cx = 48;
+  const cy = 48;
+  ctx.save();
+  // Halo cinético central difuminado
+  const core = ctx.createRadialGradient(cx, cy, 1, cx, cy, 22);
+  core.addColorStop(0, 'rgba(255,255,255,0.92)');
+  core.addColorStop(0.45, 'rgba(255,255,255,0.35)');
+  core.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = core;
+  ctx.fillRect(0, 0, 96, 96);
+
+  // Líneas cinéticas radiales asimétricas con puntas afiladas
+  const rays = 10;
+  for (let i = 0; i < rays; i++) {
+    const a = (i / rays) * Math.PI * 2 + (i % 2 === 0 ? 0.08 : -0.06);
+    const inner = 11 + (i % 3) * 3;
+    const outer = 34 + (i % 2) * 10;
+    const perp = a + Math.PI / 2;
+    const halfW = i % 2 === 0 ? 2.6 : 1.7;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * inner, cy + Math.sin(a) * inner);
+    ctx.lineTo(
+      cx + Math.cos(a) * (inner + (outer - inner) * 0.45) + Math.cos(perp) * halfW,
+      cy + Math.sin(a) * (inner + (outer - inner) * 0.45) + Math.sin(perp) * halfW
+    );
+    ctx.lineTo(cx + Math.cos(a) * outer, cy + Math.sin(a) * outer);
+    ctx.lineTo(
+      cx + Math.cos(a) * (inner + (outer - inner) * 0.45) - Math.cos(perp) * halfW,
+      cy + Math.sin(a) * (inner + (outer - inner) * 0.45) - Math.sin(perp) * halfW
+    );
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(255,255,255,0.92)';
+    ctx.fill();
+  }
+  ctx.restore();
+  return Texture.from(canvas);
+}
+
+function buildArrowShaftTexture(): Texture {
+  const pair = createCanvas(96, 24);
+  if (!pair) return Texture.WHITE;
+  const { canvas, ctx } = pair;
+  ctx.save();
+  // Emplumado trasero suave
+  ctx.fillStyle = 'rgba(235,225,205,0.92)';
+  ctx.beginPath();
+  ctx.moveTo(6, 12);
+  ctx.lineTo(22, 4);
+  ctx.lineTo(28, 11);
+  ctx.lineTo(6, 12);
+  ctx.lineTo(22, 20);
+  ctx.lineTo(28, 13);
+  ctx.closePath();
+  ctx.fill();
+
+  // Astil de madera con brillo suave
+  const shaftGrad = ctx.createLinearGradient(10, 10, 76, 14);
+  shaftGrad.addColorStop(0, 'rgba(185,140,85,0.95)');
+  shaftGrad.addColorStop(0.5, 'rgba(220,175,115,0.98)');
+  shaftGrad.addColorStop(1, 'rgba(170,125,75,0.95)');
+  ctx.fillStyle = shaftGrad;
+  ctx.fillRect(10, 10.5, 64, 3);
+
+  // Punta metálica brillante
+  const tipGrad = ctx.createLinearGradient(70, 6, 94, 12);
+  tipGrad.addColorStop(0, 'rgba(210,220,235,0.96)');
+  tipGrad.addColorStop(0.6, 'rgba(255,255,255,1)');
+  tipGrad.addColorStop(1, 'rgba(235,245,255,0.95)');
+  ctx.beginPath();
+  ctx.moveTo(94, 12);
+  ctx.lineTo(72, 6);
+  ctx.lineTo(76, 12);
+  ctx.lineTo(72, 18);
+  ctx.closePath();
+  ctx.fillStyle = tipGrad;
+  ctx.fill();
+  ctx.restore();
+  return Texture.from(canvas);
+}
+
+function buildMaceHeadTexture(): Texture {
+  const pair = createCanvas(64, 96);
+  if (!pair) return Texture.WHITE;
+  const { canvas, ctx } = pair;
+  ctx.save();
+  // Mango robusto vertical
+  const handleGrad = ctx.createLinearGradient(28, 36, 36, 90);
+  handleGrad.addColorStop(0, 'rgba(155,112,72,0.96)');
+  handleGrad.addColorStop(0.6, 'rgba(120,82,48,0.96)');
+  handleGrad.addColorStop(1, 'rgba(88,56,32,0.92)');
+  ctx.fillStyle = handleGrad;
+  ctx.fillRect(29, 34, 6, 56);
+
+  // Cabeza de mazo/martillo de guerra con brillo metálico y sombras suaves
+  ctx.shadowColor = 'rgba(15,15,20,0.65)';
+  ctx.shadowBlur = 5;
+  const headGrad = ctx.createLinearGradient(10, 12, 54, 42);
+  headGrad.addColorStop(0, 'rgba(145,155,170,0.95)');
+  headGrad.addColorStop(0.45, 'rgba(235,242,250,0.99)');
+  headGrad.addColorStop(0.85, 'rgba(110,120,136,0.96)');
+  headGrad.addColorStop(1, 'rgba(75,85,100,0.95)');
+  ctx.fillStyle = headGrad;
+  ctx.beginPath();
+  ctx.moveTo(14, 14);
+  ctx.lineTo(50, 14);
+  ctx.lineTo(54, 26);
+  ctx.lineTo(50, 38);
+  ctx.lineTo(14, 38);
+  ctx.lineTo(10, 26);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+  return Texture.from(canvas);
+}
+
+function buildGroundCrackTexture(): Texture {
+  const pair = createCanvas(96, 96);
+  if (!pair) return Texture.WHITE;
+  const { canvas, ctx } = pair;
+  const cx = 48;
+  const cy = 48;
+  ctx.save();
+  // Cráter de sombra suave en el centro
+  const crater = ctx.createRadialGradient(cx, cy, 2, cx, cy, 26);
+  crater.addColorStop(0, 'rgba(255,255,255,0.72)');
+  crater.addColorStop(0.55, 'rgba(255,255,255,0.28)');
+  crater.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = crater;
+  ctx.fillRect(0, 0, 96, 96);
+
+  // Grietas irregulares ramificadas
+  ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const branches = [
+    [0.2, 38],
+    [1.15, 34],
+    [2.1, 40],
+    [3.05, 35],
+    [4.05, 38],
+    [5.1, 33]
+  ];
+  for (const [ang, len] of branches) {
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    const midX = cx + Math.cos(ang + 0.14) * (len * 0.52);
+    const midY = cy + Math.sin(ang + 0.14) * (len * 0.52);
+    const endX = cx + Math.cos(ang - 0.08) * len;
+    const endY = cy + Math.sin(ang - 0.08) * len;
+    ctx.lineTo(midX, midY);
+    ctx.lineTo(endX, endY);
+    ctx.stroke();
+
+    // Ramificación fina secundaria
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(midX, midY);
+    ctx.lineTo(midX + Math.cos(ang + 0.65) * 12, midY + Math.sin(ang + 0.65) * 12);
+    ctx.stroke();
+  }
+  ctx.restore();
+  return Texture.from(canvas);
+}
+
 export function getDeathParticleTexture(key: DeathParticleTextureKey): Texture {
   const cached = textureCache.get(key);
   if (cached) return cached;
@@ -581,6 +778,21 @@ export function getDeathParticleTexture(key: DeathParticleTextureKey): Texture {
       break;
     case 'flameTongue':
       tex = buildFlameTongueTexture();
+      break;
+    case 'slashArc':
+      tex = buildSlashArcTexture();
+      break;
+    case 'impactLines':
+      tex = buildImpactLinesTexture();
+      break;
+    case 'arrowShaft':
+      tex = buildArrowShaftTexture();
+      break;
+    case 'maceHead':
+      tex = buildMaceHeadTexture();
+      break;
+    case 'groundCrack':
+      tex = buildGroundCrackTexture();
       break;
   }
 

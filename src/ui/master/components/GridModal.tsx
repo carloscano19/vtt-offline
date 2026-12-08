@@ -27,6 +27,8 @@ export const GridModal: React.FC<GridModalProps> = ({ isOpen, onClose }) => {
   const setStatusAnimationsEnabled = useGameStore((s) => s.setStatusAnimationsEnabled);
   const statusAnimationsIntensity = useGameStore((s) => s.game.statusAnimationsIntensity ?? 'medium');
   const setStatusAnimationsIntensity = useGameStore((s) => s.setStatusAnimationsIntensity);
+  const attackAnimationsEnabled = useGameStore((s) => s.game.attackAnimationsEnabled !== false);
+  const setAttackAnimationsEnabled = useGameStore((s) => s.setAttackAnimationsEnabled);
   const [zoomSensitivity, setZoomSensState] = useState(() => getZoomSensitivity());
   const [spotlightRotation, setSpotlightRotationState] = useState<SpotlightRotation>(() =>
     getMasterSpotlightDefaultRotation()
@@ -253,6 +255,21 @@ export const GridModal: React.FC<GridModalProps> = ({ isOpen, onClose }) => {
               <option value="high">Alta</option>
             </select>
           </div>
+          <label className="flex items-center justify-between text-xs cursor-pointer p-1.5 rounded hover:bg-slate-800/40">
+            <div>
+              <span className="text-slate-300 font-medium block">Animaciones de ataque</span>
+              <span className="text-[10px] text-slate-500 block">
+                Efectos visuales con sonido (espada, mazo, puño, flecha y hechizo) al pulsar Animar ataque.
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              aria-label="Animaciones de ataque"
+              checked={attackAnimationsEnabled}
+              onChange={(e) => setAttackAnimationsEnabled(e.target.checked)}
+              className="w-4 h-4 accent-sky-500 cursor-pointer ml-3 shrink-0"
+            />
+          </label>
         </div>
 
         {/* Estado del grupo en TV y jugadores remotos */}

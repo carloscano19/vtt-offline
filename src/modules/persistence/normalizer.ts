@@ -600,6 +600,7 @@ export function normalizeGameState(game: GameState): GameState {
         game.statusAnimationsIntensity === 'low' || game.statusAnimationsIntensity === 'high'
           ? game.statusAnimationsIntensity
           : 'medium',
+      attackAnimationsEnabled: game.attackAnimationsEnabled !== false,
       statusUsageCounts: (() => {
         const raw = (game as any).statusUsageCounts;
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};

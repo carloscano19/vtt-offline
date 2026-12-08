@@ -20,6 +20,8 @@ export interface AssetManifestEntry {
   expiresAt: number;
 }
 
+import type { AttackAnimationEvent } from '../combat/attackAnimations';
+
 export interface SfxPlayRoomPayload {
   soundId: string;
   volume: number;
@@ -42,7 +44,8 @@ export type RoomMessage =
   | { type: 'MOVE_STEP_REJECTED'; payload: any }
   | { type: 'MOVE_UNDO_REQUEST'; payload: any }
   | { type: 'END_TURN_REQUEST'; payload: { playerName: string } }
-  | { type: 'SFX_PLAY'; payload: SfxPlayRoomPayload };
+  | { type: 'SFX_PLAY'; payload: SfxPlayRoomPayload }
+  | { type: 'ATTACK_ANIMATION'; payload: AttackAnimationEvent };
 
 /**
  * Genera un código de sala criptográficamente seguro de 18 caracteres.
@@ -165,6 +168,7 @@ class OnlineRoomManager {
   private stateListeners = new Set<(state: GameState) => void>();
   private entityPosListeners = new Set<(pos: { id: string; x: number; y: number }) => void>();
   private sfxPlayListeners = new Set<(payload: SfxPlayRoomPayload) => void>();
+  private attackAnimationListeners = new Set<(event: AttackAnimationEvent) => void>();
   private messageListeners = new Set<(msg: RoomMessage) => void>();
   private warningListeners = new Set<(msg: string) => void>();
   private connectionStatusListeners = new Set<(status: 'connected' | 'connecting' | 'disconnected') => void>();
@@ -212,6 +216,11 @@ class OnlineRoomManager {
   public onSfxPlay(cb: (payload: SfxPlayRoomPayload) => void): () => void {
     this.sfxPlayListeners.add(cb);
     return () => this.sfxPlayListeners.delete(cb);
+  }
+
+  public onAttackAnimation(cb: (event: AttackAnimationEvent) => void): () => void {
+    this.attackAnimationListeners.add(cb);
+    return () => this.attackAnimationListeners.delete(cb);
   }
 
   public onMessage(cb: (msg: RoomMessage) => void): () => void {
@@ -665,6 +674,18 @@ class OnlineRoomManager {
     });
   }
 
+  /**
+   * Envía un evento efímero `ATTACK_ANIMATION` a todos los jugadores remotos conectados
+   * (sin guardarlo jamás en la partida).
+   */
+  public async broadcastAttackAnimation(event: AttackAnimationEvent): Promise<void> {
+    if (!this.channel || !this.isMaster || !event) return;
+    await this.sendBroadcastMessage({
+      type: 'ATTACK_ANIMATION',
+      payload: event
+    });
+  }
+
   // -------------------------------------------------------------
   // MENSAJES Y COMUNICACIÓN BROADCAST
   // -------------------------------------------------------------
@@ -722,6 +743,12 @@ class OnlineRoomManager {
       case 'SFX_PLAY':
         if (!this.isMaster && msg.payload?.soundId) {
           this.sfxPlayListeners.forEach((cb) => cb(msg.payload));
+        }
+        break;
+
+      case 'ATTACK_ANIMATION':
+        if (!this.isMaster && msg.payload?.id) {
+          this.attackAnimationListeners.forEach((cb) => cb(msg.payload));
         }
         break;
 

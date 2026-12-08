@@ -5,6 +5,7 @@ import { CanvasErrorBoundary } from '../common/CanvasErrorBoundary';
 import { onlineRoomManager } from '../../modules/online/onlineRoomManager';
 import { audioManager } from '../../modules/audio/audioManager';
 import { sfxManager } from '../../modules/audio/sfxManager';
+import { attackAnimationBus } from '../../modules/combat/attackAnimations';
 import { movementManager } from '../../modules/movement/movementManager';
 import { movementSound } from '../../modules/movement/movementSound';
 import { DicePanel } from '../dice/DicePanel';
@@ -221,12 +222,17 @@ export const RemotePlayerApp: React.FC<RemotePlayerAppProps> = ({ roomCode, init
       sfxManager.playFromRemoteEvent(payload).catch(() => {});
     });
 
+    const cleanupAttackAnim = onlineRoomManager.onAttackAnimation((event) => {
+      attackAnimationBus.emit(event);
+    });
+
     return () => {
       cleanupStatus();
       cleanupWarning();
       cleanupState();
       cleanupPos();
       cleanupSfx();
+      cleanupAttackAnim();
       onlineRoomManager.closeRoom();
     };
   }, [isJoined, savedName, pmSnapshot.playerName, roomCode, messagesOnly, personalSecret, setGame, setPlayerCamera]);

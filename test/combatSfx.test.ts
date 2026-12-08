@@ -277,7 +277,7 @@ describe('Efectos de sonido en combate (SFX)', () => {
       'utf8'
     );
     const critBadgeIdx = calcSrc.indexOf('⚡ Crítico {attackResult.crit}');
-    const sfxBarIdx = calcSrc.indexOf('<CombatSfxBar attackResult={attackResult}');
+    const sfxBarIdx = calcSrc.indexOf('<CombatSfxBar', critBadgeIdx);
     const inlineCritTableIdx = calcSrc.indexOf('/* CRÍTICO INLINE');
     expect(critBadgeIdx).toBeGreaterThan(-1);
     expect(sfxBarIdx).toBeGreaterThan(critBadgeIdx);

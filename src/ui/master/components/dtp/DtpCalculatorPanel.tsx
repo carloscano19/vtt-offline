@@ -1700,7 +1700,13 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
                 <p className="text-center text-[11px] text-slate-400 py-1">
                   Teclea la tirada física para ver el resultado al instante
                 </p>
-                <CombatSfxBar attackResult={null} largeMode={largeMode} />
+                <CombatSfxBar
+                  attackResult={null}
+                  largeMode={largeMode}
+                  attacker={attacker}
+                  defender={defender}
+                  tableKey={tableKey}
+                />
               </>
             ) : (
               <>
@@ -1742,8 +1748,14 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
                   )}
                 </div>
 
-                {/* Efectos de sonido de combate (justo debajo de las etiquetas del resultado, encima de la tabla de críticos) */}
-                <CombatSfxBar attackResult={attackResult} largeMode={largeMode} />
+                {/* Efectos de sonido y animación de ataque (justo debajo de las etiquetas del resultado, encima de la tabla de críticos) */}
+                <CombatSfxBar
+                  attackResult={attackResult}
+                  largeMode={largeMode}
+                  attacker={attacker}
+                  defender={defender}
+                  tableKey={tableKey}
+                />
 
                 {/* CRÍTICO INLINE (tabla completa con fila resaltada y override del máster) */}
                 {attackResult.crit && (

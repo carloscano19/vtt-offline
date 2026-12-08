@@ -1,7 +1,21 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, Play, Search, Volume2, VolumeX } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, Play, Search, Swords, Volume2, VolumeX } from 'lucide-react';
 import { getAllAssets } from '../../../../db/dexie';
+import type { Entity } from '../../../../types/entity';
+import type { DtpAttackTableKey } from '../../../../modules/dtp/dtpTables';
 import type { ResolveAttackOutput } from '../../../../modules/dtp/dtpCalculator';
+import { useGameStore } from '../../../../stores/useGameStore';
+import { useUIStore } from '../../../../stores/useUIStore';
+import {
+  ATTACK_ANIMATION_TYPES,
+  ATTACK_SPELL_VARIANTS,
+  AttackAnimationType,
+  AttackSpellVariant,
+  inferAttackAnimationFromTable,
+  inferAttackOutcomeFromResult,
+  inferSpellVariantFromHint
+} from '../../../../modules/combat/attackAnimations';
+import { triggerAttackAnimation } from '../../../../modules/combat/attackAnimationDispatcher';
 import {
   BUILTIN_SFX_LIST,
   SFX_CATEGORIES,
@@ -18,9 +32,18 @@ import { sfxManager } from '../../../../modules/audio/sfxManager';
 interface CombatSfxBarProps {
   attackResult: ResolveAttackOutput | null;
   largeMode?: boolean;
+  attacker?: Entity | null;
+  defender?: Entity | null;
+  tableKey?: DtpAttackTableKey;
 }
 
-export const CombatSfxBar: React.FC<CombatSfxBarProps> = ({ attackResult, largeMode = false }) => {
+export const CombatSfxBar: React.FC<CombatSfxBarProps> = ({
+  attackResult,
+  largeMode = false,
+  attacker = null,
+  defender = null,
+  tableKey
+}) => {
   const [customEntries, setCustomEntries] = useState<SfxEntry[]>([]);
   const [volume, setVolume] = useState<number>(() => sfxManager.getVolume());
   const [recentIds, setRecentIds] = useState<string[]>(() => sfxManager.getRecentIds());
@@ -29,7 +52,93 @@ export const CombatSfxBar: React.FC<CombatSfxBarProps> = ({ attackResult, largeM
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<SfxCategoryId | 'all'>('all');
   const [lastPlayedId, setLastPlayedId] = useState<string | null>(null);
+  const [attackAnimType, setAttackAnimType] = useState<AttackAnimationType>(() =>
+    inferAttackAnimationFromTable(tableKey, attackResult?.isMagic)
+  );
+  const [spellVariant, setSpellVariant] = useState<AttackSpellVariant>(() =>
+    inferSpellVariantFromHint(attackResult?.critTypeLabel)
+  );
+  const [isAnimatingPulse, setIsAnimatingPulse] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
+
+  const attackAnimationsEnabled = useGameStore((s) => s.game.attackAnimationsEnabled !== false);
+  const dtpCalculatorModalOpen = useUIStore((s) => s.dtpCalculatorModalOpen);
+  const temporarilyHideDtpCalculatorModal = useUIStore((s) => s.temporarilyHideDtpCalculatorModal);
+
+  // Sincronizar automáticamente el tipo de arma al cambiar la tabla de ataque (siempre editable a mano)
+  useEffect(() => {
+    setAttackAnimType(inferAttackAnimationFromTable(tableKey, attackResult?.isMagic));
+  }, [tableKey, attackResult?.isMagic]);
+
+  useEffect(() => {
+    if (attackResult?.isMagic && attackResult?.critTypeLabel) {
+      setSpellVariant(inferSpellVariantFromHint(attackResult.critTypeLabel));
+    }
+  }, [attackResult?.isMagic, attackResult?.critTypeLabel]);
+
+  const canAnimateAttack = Boolean(
+    attackAnimationsEnabled &&
+      attacker &&
+      defender &&
+      attacker.id !== defender.id &&
+      attackResult
+  );
+
+  const handleAnimateAttack = useCallback(() => {
+    if (!canAnimateAttack || !attacker || !defender || !attackResult) return;
+    const outcome = inferAttackOutcomeFromResult(attackResult);
+    const ev = triggerAttackAnimation({
+      attackerId: attacker.id,
+      targetId: defender.id,
+      type: attackAnimType,
+      outcome,
+      spellVariant: attackAnimType === 'spell' ? spellVariant : undefined
+    });
+    if (!ev) return;
+
+    setIsAnimatingPulse(true);
+    window.setTimeout(() => setIsAnimatingPulse(false), Math.min(ev.durationMs, 1500));
+
+    // En la calculadora ampliada, ocultarla con fundido suave durante la animación y restaurarla intacta
+    if (largeMode) {
+      temporarilyHideDtpCalculatorModal(ev.durationMs + 160);
+    }
+  }, [
+    canAnimateAttack,
+    attacker,
+    defender,
+    attackResult,
+    attackAnimType,
+    spellVariant,
+    largeMode,
+    temporarilyHideDtpCalculatorModal
+  ]);
+
+  // Atajo de teclado A (solo cuando no se está escribiendo en un input/textarea/select)
+  useEffect(() => {
+    if (!canAnimateAttack) return;
+    // Si la calculadora ampliada está abierta, evita disparar dos veces desde la barra lateral
+    if (!largeMode && dtpCalculatorModalOpen) return;
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key !== 'a' && e.key !== 'A') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      handleAnimateAttack();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [canAnimateAttack, largeMode, dtpCalculatorModalOpen, handleAnimateAttack]);
 
   const loadCustomSfx = async () => {
     try {
@@ -127,6 +236,66 @@ export const CombatSfxBar: React.FC<CombatSfxBarProps> = ({ attackResult, largeM
       data-combat-sfx-bar="true"
       className="pt-2 mt-1.5 border-t border-slate-800/90 space-y-1.5"
     >
+      {/* Botón grande "⚔️ Animar ataque" (atajo A) + selector de tipo de animación (y color si Hechizo) */}
+      {canAnimateAttack && (
+        <div
+          className="flex flex-wrap items-center gap-1.5 pb-1.5 border-b border-slate-800/80"
+          data-attack-anim-controls="true"
+        >
+          <button
+            type="button"
+            onClick={handleAnimateAttack}
+            data-testid="animate-attack-btn"
+            className={`flex-1 min-w-[140px] ${
+              largeMode ? 'py-2 px-3 text-xs' : 'py-1.5 px-2.5 text-[11px]'
+            } rounded-lg font-bold flex items-center justify-center gap-1.5 shadow-lg transition-all cursor-pointer border ${
+              isAnimatingPulse
+                ? 'bg-amber-400 border-amber-200 text-slate-950 scale-[0.98]'
+                : 'bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 border-amber-300/80 text-slate-950'
+            }`}
+            title="Lanzar animación de ataque con sonido sincronizado (Atajo: A)"
+          >
+            <Swords className={largeMode ? 'w-4 h-4 shrink-0' : 'w-3.5 h-3.5 shrink-0'} />
+            <span>⚔️ Animar ataque</span>
+            <kbd className="px-1 py-0.5 rounded bg-slate-950/25 text-[9px] font-mono leading-none">
+              A
+            </kbd>
+          </button>
+
+          <select
+            aria-label="Tipo de animación de ataque"
+            value={attackAnimType}
+            onChange={(e) => setAttackAnimType(e.target.value as AttackAnimationType)}
+            className={`bg-slate-900 border border-slate-700 hover:border-amber-500/60 rounded-lg px-2 ${
+              largeMode ? 'py-2 text-xs' : 'py-1.5 text-[11px]'
+            } text-slate-100 focus:outline-none focus:border-amber-500 cursor-pointer`}
+          >
+            {ATTACK_ANIMATION_TYPES.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.emoji} {t.label}
+              </option>
+            ))}
+          </select>
+
+          {attackAnimType === 'spell' && (
+            <select
+              aria-label="Color del hechizo"
+              value={spellVariant}
+              onChange={(e) => setSpellVariant(e.target.value as AttackSpellVariant)}
+              className={`bg-slate-900 border border-purple-500/60 hover:border-purple-400 rounded-lg px-2 ${
+                largeMode ? 'py-2 text-xs' : 'py-1.5 text-[11px]'
+              } text-purple-100 focus:outline-none focus:border-purple-400 cursor-pointer`}
+            >
+              {ATTACK_SPELL_VARIANTS.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.emoji} {v.label}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      )}
+
       {/* Cabecera: 🔊 Sonido + volumen independiente de efectos */}
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <span className="text-[10px] font-bold uppercase tracking-wide text-sky-300 flex items-center gap-1">

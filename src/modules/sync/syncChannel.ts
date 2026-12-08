@@ -1,5 +1,6 @@
 import { GameState, RulerState, CameraState } from '../../types/game';
 import { DiceRollResult } from '../../types/dice';
+import type { AttackAnimationEvent } from '../combat/attackAnimations';
 import { onlineRoomManager } from '../online/onlineRoomManager';
 import { buildPartyStatusSummary } from '../combat/partyStatus';
 
@@ -16,6 +17,7 @@ export type SyncMessage =
   | { type: 'ASSET_DOWNLOADED'; assetId: string }
   | { type: 'APP_RELOAD_REQUEST'; version?: string }
   | { type: 'DICE_ROLL_SYNC'; roll: DiceRollResult }
+  | { type: 'ATTACK_ANIMATION'; event: AttackAnimationEvent }
   | { type: 'TURN_ENDED_NOTICE'; message: string }
   | { type: 'TV_PERF_REPORT'; currentFps: number; avgFps: number; timestamp: number }
   | { type: 'MASTER_HELLO'; id: string }
@@ -65,6 +67,7 @@ class SyncManager {
   private appReloadListeners: Set<() => void> = new Set();
   private playerVersionListeners: Set<(info: { appVersion: string; appBuildTime: number }) => void> = new Set();
   private diceRollListeners: Set<(roll: DiceRollResult) => void> = new Set();
+  private attackAnimationListeners: Set<(event: AttackAnimationEvent) => void> = new Set();
   private turnEndedNoticeListeners: Set<(message: string) => void> = new Set();
   private tvPerfListeners: Set<(report: { currentFps: number; avgFps: number; timestamp: number }) => void> = new Set();
   private isDraggingActive = false;
@@ -159,6 +162,11 @@ class SyncManager {
             break;
           case 'DICE_ROLL_SYNC':
             this.diceRollListeners.forEach((listener) => listener(msg.roll));
+            break;
+          case 'ATTACK_ANIMATION':
+            if (msg.event) {
+              this.attackAnimationListeners.forEach((listener) => listener(msg.event));
+            }
             break;
           case 'TURN_ENDED_NOTICE':
             this.turnEndedNoticeListeners.forEach((listener) => listener(msg.message));
@@ -481,6 +489,23 @@ class SyncManager {
   public onDiceRoll(callback: (roll: DiceRollResult) => void): () => void {
     this.diceRollListeners.add(callback);
     return () => this.diceRollListeners.delete(callback);
+  }
+
+  /**
+   * Envía un evento efímero `ATTACK_ANIMATION` a la TV (y a los jugadores remotos si hay sala abierta).
+   * Nunca se guarda en GameState ni en la partida.
+   */
+  public sendAttackAnimation(event: AttackAnimationEvent) {
+    if (!this.canEmit) return;
+    this.post({ type: 'ATTACK_ANIMATION', event });
+    if (onlineRoomManager.isRoomActive()) {
+      onlineRoomManager.broadcastAttackAnimation(event).catch(() => {});
+    }
+  }
+
+  public onAttackAnimation(callback: (event: AttackAnimationEvent) => void): () => void {
+    this.attackAnimationListeners.add(callback);
+    return () => this.attackAnimationListeners.delete(callback);
   }
 
   public sendTurnEndedNotice(message: string) {

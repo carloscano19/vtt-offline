@@ -101,6 +101,7 @@ export class TokensLayer extends Container {
   private tokenStatusPosition: TokenStatusPosition = 'center';
   private deathFadeMap = new Map<string, number>();
   private statusTintMap = new Map<string, number>();
+  private attackRecoilMap = new Map<string, { x: number; y: number }>();
   private hoveredEntityId: string | null = null;
   private lastEntityMap = new Map<string, Entity>();
   private lastSelectedIdSet = new Set<string>();
@@ -189,6 +190,31 @@ export class TokensLayer extends Container {
       if (typeof baseAlpha === 'number') {
         container.alpha = baseAlpha;
       }
+      this.syncStatusOverlayTransform(entityId, container);
+    }
+  }
+
+  /**
+   * Aplica o limpia un pequeño desplazamiento de retroceso visual cuando un token recibe un ataque.
+   */
+  public applyAttackRecoil(entityId: string, offsetX: number, offsetY: number) {
+    const container = this.containerMap.get(entityId);
+    const entity = this.lastEntityMap.get(entityId);
+    if (Math.abs(offsetX) < 0.05 && Math.abs(offsetY) < 0.05) {
+      this.attackRecoilMap.delete(entityId);
+      if (container && !container.destroyed && entity) {
+        container.x = entity.x;
+        container.y = entity.y;
+        this.syncStatusOverlayTransform(entityId, container);
+      }
+      return;
+    }
+    this.attackRecoilMap.set(entityId, { x: offsetX, y: offsetY });
+    if (container && !container.destroyed) {
+      const baseX = entity ? entity.x : ((container as any)._baseX ?? container.x);
+      const baseY = entity ? entity.y : ((container as any)._baseY ?? container.y);
+      container.x = baseX + offsetX;
+      container.y = baseY + offsetY;
       this.syncStatusOverlayTransform(entityId, container);
     }
   }
@@ -611,6 +637,7 @@ export class TokensLayer extends Container {
         container.destroy({ children: true });
         this.containerMap.delete(id);
         this.statusTintMap.delete(id);
+        this.attackRecoilMap.delete(id);
         this.destroyStatusOverlay(id);
         this.fadeMap.delete(id);
         this.showAnimCtrl.stop(id);
@@ -1122,8 +1149,9 @@ export class TokensLayer extends Container {
         pivot
       );
 
-      container.x = transformed.x + offsetX;
-      container.y = transformed.y + offsetY;
+      const recoil = this.attackRecoilMap.get(id);
+      container.x = transformed.x + offsetX + (recoil?.x ?? 0);
+      container.y = transformed.y + offsetY + (recoil?.y ?? 0);
       container.rotation = transformed.rotation;
 
       const showT = this.showAnimCtrl.getTransform(container.label);

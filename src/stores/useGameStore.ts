@@ -151,6 +151,7 @@ function createDefaultGame(): GameState {
     showPartyStatusToPlayers: true,
     statusAnimationsEnabled: true,
     statusAnimationsIntensity: 'medium',
+    attackAnimationsEnabled: true,
     statusUsageCounts: {},
     cloudSavedId: null,
     cloudSavedName: null,
@@ -200,6 +201,7 @@ interface GameStoreState {
   setShowPartyStatusToPlayers: (show: boolean) => void;
   setStatusAnimationsEnabled: (enabled: boolean) => void;
   setStatusAnimationsIntensity: (intensity: StatusAnimationIntensity) => void;
+  setAttackAnimationsEnabled: (enabled: boolean) => void;
 
   // Entidades
   addEntity: (entity: Entity) => void;
@@ -438,6 +440,16 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       game: {
         ...state.game,
         statusAnimationsIntensity: intensity,
+        updatedAt: Date.now()
+      }
+    }));
+  },
+
+  setAttackAnimationsEnabled: (enabled) => {
+    set((state) => ({
+      game: {
+        ...state.game,
+        attackAnimationsEnabled: enabled,
         updatedAt: Date.now()
       }
     }));
