@@ -4,6 +4,7 @@ import { PixiCanvas } from '../../pixi/PixiCanvas';
 import { CanvasErrorBoundary } from '../common/CanvasErrorBoundary';
 import { onlineRoomManager } from '../../modules/online/onlineRoomManager';
 import { audioManager } from '../../modules/audio/audioManager';
+import { sfxManager } from '../../modules/audio/sfxManager';
 import { movementManager } from '../../modules/movement/movementManager';
 import { movementSound } from '../../modules/movement/movementSound';
 import { DicePanel } from '../dice/DicePanel';
@@ -216,11 +217,16 @@ export const RemotePlayerApp: React.FC<RemotePlayerAppProps> = ({ roomCode, init
       useGameStore.getState().updateEntity(id, { x, y }, false);
     });
 
+    const cleanupSfx = onlineRoomManager.onSfxPlay((payload) => {
+      sfxManager.playFromRemoteEvent(payload).catch(() => {});
+    });
+
     return () => {
       cleanupStatus();
       cleanupWarning();
       cleanupState();
       cleanupPos();
+      cleanupSfx();
       onlineRoomManager.closeRoom();
     };
   }, [isJoined, savedName, pmSnapshot.playerName, roomCode, messagesOnly, personalSecret, setGame, setPlayerCamera]);

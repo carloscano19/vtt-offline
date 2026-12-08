@@ -63,3 +63,7 @@ export async function deleteAsset(id: string): Promise<void> {
 export async function updateAssetName(id: string, name: string): Promise<void> {
   await db.assets.update(id, { name });
 }
+
+export async function updateAssetTags(id: string, tags: string[]): Promise<void> {
+  await db.assets.update(id, { tags });
+}

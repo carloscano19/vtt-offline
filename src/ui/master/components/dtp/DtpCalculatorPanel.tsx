@@ -66,6 +66,7 @@ import { getAllAssets } from '../../../../db/dexie';
 import { DeathCinematicPopover } from '../DeathCinematicPopover';
 import { DtpTokenSheetEditor } from './DtpTokenSheetEditor';
 import { DtpInteractiveTable } from './DtpInteractiveTable';
+import { CombatSfxBar } from './CombatSfxBar';
 import type { Entity } from '../../../../types/entity';
 
 const ARMOR_KEYS: DtpArmorKey[] = ['sa', 'cuero', 'cueroEnd', 'cmalla', 'coraza', 'pdur'];
@@ -2057,6 +2058,9 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
                 )}
               </>
             )}
+
+            {/* Efectos de sonido de combate (sugeridos según resultado + buscador + recientes + volumen independiente) */}
+            <CombatSfxBar attackResult={attackResult} largeMode={largeMode} />
           </div>
         </div>
         );

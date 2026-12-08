@@ -2,7 +2,7 @@ import React, { useEffect, useState, useRef } from 'react';
 import { getAllAssets, searchAssets, updateAssetName, saveAsset } from '../../../db/dexie';
 import { AssetItem } from '../../../types/game';
 import { useGameStore } from '../../../stores/useGameStore';
-import { Search, Upload, Trash2, Edit2, Check, Plus, Image as ImageIcon, Film, Cloud, CloudOff, RefreshCw, AlertTriangle, KeyRound } from 'lucide-react';
+import { Search, Upload, Trash2, Edit2, Check, Plus, Film, Cloud, CloudOff, RefreshCw, AlertTriangle, KeyRound, Volume2, Play } from 'lucide-react';
 import { parseUVTT } from '../../../modules/import/uvttParser';
 import { Entity } from '../../../types/entity';
 import { parseColor, colorToHex } from '../../../utils/color';
@@ -16,6 +16,14 @@ import { cleanTokenName } from '../../../utils/tokenName';
 import { findBestiaryMatchForTokenName, loadBestiary } from '../../../modules/dtp/bestiaryService';
 import { useUIStore } from '../../../stores/useUIStore';
 import { shouldTrimAsset, trimTokenImage } from '../../../utils/tokenImageTrimmer';
+import {
+  SFX_CATEGORIES,
+  SfxCategoryId,
+  extractSfxCategoryFromTags,
+  isCustomSfxAsset
+} from '../../../modules/audio/sfxCatalog';
+import { sfxManager } from '../../../modules/audio/sfxManager';
+import { setCustomSfxAssetCategory, uploadCustomSfxAsset } from '../../../modules/audio/sfxUpload';
 
 export const LibraryTab: React.FC = () => {
   const [assets, setAssets] = useState<AssetItem[]>([]);
@@ -29,6 +37,9 @@ export const LibraryTab: React.FC = () => {
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [assetToDelete, setAssetToDelete] = useState<AssetItem | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [newSfxCategory, setNewSfxCategory] = useState<SfxCategoryId>('impactos');
+  const sfxFileInputRef = useRef<HTMLInputElement>(null);
 
   const game = useGameStore((s) => s.game);
   const addEntity = useGameStore((s) => s.addEntity);
@@ -278,6 +289,7 @@ export const LibraryTab: React.FC = () => {
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
+    setUploadError(null);
 
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
@@ -285,7 +297,18 @@ export const LibraryTab: React.FC = () => {
       const lower = name.toLowerCase();
 
       try {
-        if (lower.endsWith('.uvtt') || lower.endsWith('.dd2vtt') || lower.endsWith('.df2vtt')) {
+        if (
+          file.type.startsWith('audio/') ||
+          lower.endsWith('.mp3') ||
+          lower.endsWith('.ogg') ||
+          lower.endsWith('.wav') ||
+          lower.endsWith('.m4a')
+        ) {
+          const res = await uploadCustomSfxAsset(file, newSfxCategory, name);
+          if (!res.ok && res.error) {
+            setUploadError(res.error);
+          }
+        } else if (lower.endsWith('.uvtt') || lower.endsWith('.dd2vtt') || lower.endsWith('.df2vtt')) {
           const text = await file.text();
           const parsed = parseUVTT(text);
           const asset: AssetItem = {
@@ -358,6 +381,12 @@ export const LibraryTab: React.FC = () => {
 
     await loadAssets();
     if (fileInputRef.current) fileInputRef.current.value = '';
+    if (sfxFileInputRef.current) sfxFileInputRef.current.value = '';
+  };
+
+  const handleChangeSfxCategory = async (assetId: string, cat: SfxCategoryId) => {
+    await setCustomSfxAssetCategory(assetId, cat);
+    await loadAssets();
   };
 
   return (
@@ -366,7 +395,15 @@ export const LibraryTab: React.FC = () => {
         ref={fileInputRef}
         type="file"
         multiple
-        accept=".uvtt,.dd2vtt,.df2vtt,.png,.jpg,.jpeg,.webp,.gif,.mp4,.webm"
+        accept=".uvtt,.dd2vtt,.df2vtt,.png,.jpg,.jpeg,.webp,.gif,.mp4,.webm,.mp3,.ogg,.wav,.m4a"
+        className="hidden"
+        onChange={handleFileUpload}
+      />
+      <input
+        ref={sfxFileInputRef}
+        type="file"
+        multiple
+        accept="audio/*,.mp3,.ogg,.wav,.m4a"
         className="hidden"
         onChange={handleFileUpload}
       />
@@ -435,11 +472,57 @@ export const LibraryTab: React.FC = () => {
         </div>
         <button
           onClick={() => fileInputRef.current?.click()}
-          className="p-1.5 bg-sky-700 hover:bg-sky-600 text-white rounded border border-sky-500 shadow-sm"
-          title="Añadir archivos a la biblioteca"
+          className="p-1.5 bg-sky-700 hover:bg-sky-600 text-white rounded border border-sky-500 shadow-sm cursor-pointer"
+          title="Añadir imágenes, mapas, vídeos o sonidos a la biblioteca"
         >
           <Upload className="w-4 h-4" />
         </button>
+      </div>
+
+      {/* Subida rápida de efectos de sonido propios (límite 2 MB) con categoría */}
+      <div className="p-2 rounded-lg bg-slate-800/70 border border-slate-700/80 space-y-1.5">
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="text-[10px] font-semibold text-sky-300 flex items-center gap-1">
+            <Volume2 className="w-3.5 h-3.5" />
+            <span>Sonido propio (máx. 2 MB)</span>
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <select
+            aria-label="Categoría para nuevos efectos de sonido"
+            value={newSfxCategory}
+            onChange={(e) => setNewSfxCategory(e.target.value as SfxCategoryId)}
+            className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-[11px] text-slate-200 focus:outline-none focus:border-sky-500 cursor-pointer"
+          >
+            {SFX_CATEGORIES.map((cat) => (
+              <option key={cat.id} value={cat.id}>
+                {cat.emoji} {cat.label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            onClick={() => sfxFileInputRef.current?.click()}
+            className="px-2 py-1 rounded bg-indigo-700 hover:bg-indigo-600 border border-indigo-500/70 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+            title="Subir efecto de sonido (.mp3, .ogg, .wav, máx. 2 MB)"
+          >
+            <Upload className="w-3 h-3" />
+            <span>Subir SFX</span>
+          </button>
+        </div>
+        {uploadError && (
+          <div className="text-[10px] text-rose-300 bg-rose-950/70 border border-rose-500/50 rounded px-2 py-1 flex items-center justify-between gap-1.5">
+            <span>{uploadError}</span>
+            <button
+              type="button"
+              onClick={() => setUploadError(null)}
+              className="text-rose-200 hover:text-white font-bold cursor-pointer"
+              aria-label="Cerrar aviso"
+            >
+              ×
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Cuadrícula de assets con miniaturas */}
@@ -451,14 +534,17 @@ export const LibraryTab: React.FC = () => {
       ) : (
         <div className="grid grid-cols-2 gap-2">
           {assets.map((asset) => {
-            const objectUrl = URL.createObjectURL(asset.blob);
+            const isAudio = asset.type === 'audio';
+            const isSfx = isCustomSfxAsset(asset);
+            const objectUrl = !isAudio && asset.type !== 'video' ? URL.createObjectURL(asset.blob) : '';
             const isEditing = editingId === asset.id;
 
             return (
               <div
                 key={asset.id}
-                draggable
+                draggable={!isAudio}
                 onDragStart={(e) => {
+                  if (isAudio) return;
                   e.dataTransfer.setData(
                     'application/vtt-asset',
                     JSON.stringify({
@@ -471,11 +557,41 @@ export const LibraryTab: React.FC = () => {
                     })
                   );
                 }}
-                className="group relative bg-slate-800/90 hover:bg-slate-750 border border-slate-700 rounded overflow-hidden flex flex-col cursor-grab active:cursor-grabbing transition-all hover:border-sky-500/80 shadow"
+                className={`group relative bg-slate-800/90 hover:bg-slate-750 border border-slate-700 rounded overflow-hidden flex flex-col transition-all hover:border-sky-500/80 shadow ${
+                  isAudio ? '' : 'cursor-grab active:cursor-grabbing'
+                }`}
               >
                 {/* Miniatura */}
                 <div className="w-full h-24 bg-slate-900/80 flex items-center justify-center overflow-hidden relative">
-                  {asset.type === 'video' ? (
+                  {isAudio ? (
+                    <div className="flex flex-col items-center justify-center gap-1.5 px-2 w-full">
+                      <button
+                        type="button"
+                        onClick={() => sfxManager.playLocal(asset.id)}
+                        className="w-9 h-9 rounded-full bg-indigo-600/90 hover:bg-indigo-500 text-white flex items-center justify-center shadow cursor-pointer transition-transform active:scale-95"
+                        title={`Escuchar "${asset.name}"`}
+                      >
+                        <Play className="w-4 h-4 fill-current ml-0.5" />
+                      </button>
+                      {isSfx && (
+                        <select
+                          aria-label={`Categoría de ${asset.name}`}
+                          value={extractSfxCategoryFromTags(asset.tags)}
+                          onChange={(e) =>
+                            handleChangeSfxCategory(asset.id, e.target.value as SfxCategoryId)
+                          }
+                          onClick={(e) => e.stopPropagation()}
+                          className="w-full bg-slate-950/90 border border-slate-700 rounded px-1 py-0.5 text-[10px] text-slate-200 cursor-pointer"
+                        >
+                          {SFX_CATEGORIES.map((cat) => (
+                            <option key={cat.id} value={cat.id}>
+                              {cat.emoji} {cat.label}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+                  ) : asset.type === 'video' ? (
                     <div className="flex flex-col items-center text-slate-400">
                       <Film className="w-8 h-8 opacity-60" />
                       <span className="text-[10px] mt-1">Vídeo</span>
@@ -491,20 +607,22 @@ export const LibraryTab: React.FC = () => {
 
                   {/* Badge de tipo */}
                   <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase bg-slate-900/80 text-sky-300 border border-slate-700">
-                    {asset.type}
+                    {isSfx ? 'SFX' : asset.type}
                   </span>
 
-                  {/* Botón rápido Añadir */}
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleAddToBoard(asset);
-                    }}
-                    className="absolute bottom-1 right-1 p-1 bg-sky-600 hover:bg-sky-500 text-white rounded shadow opacity-0 group-hover:opacity-100 transition-opacity"
-                    title="Añadir al tablero"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
+                  {/* Botón rápido Añadir (solo imágenes/mapas/vídeos) */}
+                  {!isAudio && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleAddToBoard(asset);
+                      }}
+                      className="absolute bottom-1 right-1 p-1 bg-sky-600 hover:bg-sky-500 text-white rounded shadow opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                      title="Añadir al tablero"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
 
                 {/* Pie con nombre y acciones */}
