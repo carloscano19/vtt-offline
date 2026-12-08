@@ -1,20 +1,24 @@
 import React from 'react';
 import {
   Eraser,
+  FlipVertical2,
   Layers,
   MousePointer2,
   PaintBucket,
   Paintbrush,
   Pentagon,
   Pipette,
+  Route,
+  Spline,
   Square,
   Trash2,
   X
 } from 'lucide-react';
-import type { EditorMapRecord, FloorPatternShape } from '../../types/mapEditor';
+import type { EditorMapRecord, EditorPathShape, FloorPatternShape } from '../../types/mapEditor';
 import type {
   FloorPatternDraftSettings,
   MapEditorToolId,
+  PathDraftSettings,
   TerrainBrushSettings
 } from './MapEditorCanvas';
 
@@ -33,6 +37,12 @@ export interface MapEditorToolsPanelProps {
   onSelectPattern: (id: string | null) => void;
   onUpdateSelectedPattern: (patch: Partial<FloorPatternShape>) => void;
   onDeletePattern: (id: string) => void;
+  pathSettings: PathDraftSettings;
+  onChangePathSettings: (patch: Partial<PathDraftSettings>) => void;
+  selectedPathId: string | null;
+  onSelectPath: (id: string | null) => void;
+  onUpdateSelectedPath: (patch: Partial<EditorPathShape>) => void;
+  onDeletePath: (id: string) => void;
 }
 
 export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
@@ -49,11 +59,26 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
   selectedPatternId,
   onSelectPattern,
   onUpdateSelectedPattern,
-  onDeletePattern
+  onDeletePattern,
+  pathSettings,
+  onChangePathSettings,
+  selectedPathId,
+  onSelectPath,
+  onUpdateSelectedPath,
+  onDeletePath
 }) => {
-  const isTerrainGroup = activeTool.startsWith('terrain_');
+  const toolGroup: 'terrain' | 'pattern' | 'path' = activeTool.startsWith('terrain_')
+    ? 'terrain'
+    : activeTool.startsWith('path_')
+    ? 'path'
+    : 'pattern';
+
   const selectedPattern = selectedPatternId
     ? mapDoc.floorPatterns.find((p) => p.id === selectedPatternId) || null
+    : null;
+  const pathsList = mapDoc.paths || [];
+  const selectedPath = selectedPathId
+    ? pathsList.find((p) => p.id === selectedPathId) || null
     : null;
 
   const activeRotation = selectedPattern ? selectedPattern.rotationDeg : patternSettings.rotationDeg;
@@ -61,6 +86,12 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
   const activeOpacity = selectedPattern ? selectedPattern.opacity : patternSettings.opacity;
   const activeSoftEdge = selectedPattern ? selectedPattern.softEdge : patternSettings.softEdge;
   const activeSoftEdgePx = selectedPattern ? selectedPattern.softEdgePx : patternSettings.softEdgePx;
+
+  const activePathWidth = selectedPath ? selectedPath.widthPx : pathSettings.widthPx;
+  const activePathScale = selectedPath ? selectedPath.scale : pathSettings.scale;
+  const activePathFlipSide = selectedPath ? selectedPath.flipSide : pathSettings.flipSide;
+  const activePathClosed = selectedPath ? selectedPath.closed : pathSettings.closed;
+  const activePathOpacity = selectedPath ? selectedPath.opacity : pathSettings.opacity;
 
   const updatePatternControl = (patch: Partial<FloorPatternDraftSettings>) => {
     if (selectedPattern) {
@@ -70,45 +101,67 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
     }
   };
 
+  const updatePathControl = (patch: Partial<PathDraftSettings>) => {
+    if (selectedPath) {
+      onUpdateSelectedPath(patch as Partial<EditorPathShape>);
+    } else {
+      onChangePathSettings(patch);
+    }
+  };
+
   return (
     <aside
       aria-label="Herramientas del editor de mapas"
       className="w-[290px] max-w-[34vw] min-w-[250px] h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden shrink-0 text-xs text-slate-200 select-none"
     >
-      {/* Selector de sección principal: Terreno / Patrones de suelo */}
-      <div className="p-2.5 bg-slate-950/90 border-b border-slate-800 grid grid-cols-2 gap-1.5">
+      {/* Selector de sección principal: Terreno / Patrones / Caminos */}
+      <div className="p-2 bg-slate-950/90 border-b border-slate-800 grid grid-cols-3 gap-1">
         <button
           type="button"
           onClick={() => {
-            if (!isTerrainGroup) onSelectTool('terrain_brush');
+            if (toolGroup !== 'terrain') onSelectTool('terrain_brush');
           }}
-          className={`py-1.5 px-2 rounded-lg font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-            isTerrainGroup
+          className={`py-1.5 px-1.5 rounded-lg font-semibold flex items-center justify-center gap-1 text-[11px] cursor-pointer transition-colors ${
+            toolGroup === 'terrain'
               ? 'bg-sky-600 text-white shadow'
               : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
           }`}
         >
-          <Paintbrush className="w-3.5 h-3.5" />
+          <Paintbrush className="w-3.5 h-3.5 shrink-0" />
           <span>Terreno</span>
         </button>
         <button
           type="button"
           onClick={() => {
-            if (isTerrainGroup) onSelectTool('pattern_rect');
+            if (toolGroup !== 'pattern') onSelectTool('pattern_rect');
           }}
-          className={`py-1.5 px-2 rounded-lg font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-            !isTerrainGroup
+          className={`py-1.5 px-1.5 rounded-lg font-semibold flex items-center justify-center gap-1 text-[11px] cursor-pointer transition-colors ${
+            toolGroup === 'pattern'
               ? 'bg-indigo-600 text-white shadow'
               : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
           }`}
         >
-          <Layers className="w-3.5 h-3.5" />
+          <Layers className="w-3.5 h-3.5 shrink-0" />
           <span>Patrones</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            if (toolGroup !== 'path') onSelectTool('path_draw');
+          }}
+          className={`py-1.5 px-1.5 rounded-lg font-semibold flex items-center justify-center gap-1 text-[11px] cursor-pointer transition-colors ${
+            toolGroup === 'path'
+              ? 'bg-amber-600 text-white shadow'
+              : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+          }`}
+        >
+          <Route className="w-3.5 h-3.5 shrink-0" />
+          <span>Caminos</span>
         </button>
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-4">
-        {isTerrainGroup ? (
+        {toolGroup === 'terrain' ? (
           <>
             {/* Modos de herramienta de terreno */}
             <div className="space-y-1.5">
@@ -309,7 +362,7 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
               </div>
             </div>
           </>
-        ) : (
+        ) : toolGroup === 'pattern' ? (
           <>
             {/* Modos de Patrones de suelo */}
             <div className="space-y-1.5">
@@ -500,6 +553,206 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                           }}
                           className="p-1 rounded hover:bg-rose-900/70 text-slate-400 hover:text-rose-200 cursor-pointer shrink-0"
                           title="Borrar patrón"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </>
+        ) : (
+          <>
+            {/* Modos de herramienta de Caminos */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">
+                Herramienta de caminos
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {(
+                  [
+                    { id: 'path_draw', label: 'Arrastrar', icon: Route },
+                    { id: 'path_points', label: 'Puntos', icon: Spline },
+                    { id: 'path_select', label: 'Editar', icon: MousePointer2 }
+                  ] as const
+                ).map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTool === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onSelectTool(item.id)}
+                      className={`py-1.5 px-1 rounded-lg border flex flex-col items-center gap-0.5 text-[10px] font-semibold cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-amber-600/35 border-amber-400 text-white'
+                          : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[10px] text-slate-400 leading-snug">
+                {activeTool === 'path_draw'
+                  ? 'Mantén pulsado y arrastra para dibujar un camino suavizado. Al soltar queda editable.'
+                  : activeTool === 'path_points'
+                  ? 'Haz clic punto a punto; cierra con doble clic o Enter (Esc cancela).'
+                  : 'Haz clic en un camino para seleccionarlo, arrastrar sus puntos de control o moverlo.'}
+              </p>
+            </div>
+
+            {/* Textura de camino activa */}
+            <div className="rounded-lg bg-slate-950/75 border border-slate-800 p-2.5 space-y-1">
+              <div className="text-[10px] font-semibold text-slate-400">Textura de camino activa</div>
+              <div className="text-xs font-semibold text-amber-200 truncate">
+                {selectedPath?.assetRef?.name ||
+                  pathSettings.assetRef?.name ||
+                  'Ninguna · Elige un asset de Caminos a la izquierda'}
+              </div>
+            </div>
+
+            {/* Propiedades del camino (seleccionado o nuevo) */}
+            <div className="space-y-2.5 rounded-lg bg-slate-950/70 border border-slate-800 p-2.5">
+              <div className="text-[10px] font-bold text-amber-300 uppercase">
+                {selectedPath ? 'Editando camino seleccionado' : 'Ajustes de nuevo camino'}
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-slate-300">Ancho base</span>
+                  <span className="font-mono text-amber-300">{Math.round(activePathWidth)} px</span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Ancho del camino"
+                  min={32}
+                  max={1024}
+                  step={8}
+                  value={activePathWidth}
+                  onChange={(e) => updatePathControl({ widthPx: Number(e.target.value) })}
+                  className="w-full accent-amber-500"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-slate-300">Escala</span>
+                  <span className="font-mono text-amber-300">
+                    {activePathScale.toFixed(2)}× ({Math.round(activePathWidth * activePathScale)} px)
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Escala del camino"
+                  min={0.25}
+                  max={4}
+                  step={0.05}
+                  value={activePathScale}
+                  onChange={(e) => updatePathControl({ scale: Number(e.target.value) })}
+                  className="w-full accent-amber-500"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-slate-300">Opacidad</span>
+                  <span className="font-mono text-amber-300">{Math.round(activePathOpacity * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Opacidad del camino"
+                  min={0.1}
+                  max={1}
+                  step={0.05}
+                  value={activePathOpacity}
+                  onChange={(e) => updatePathControl({ opacity: Number(e.target.value) })}
+                  className="w-full accent-amber-500"
+                />
+              </div>
+
+              <div className="flex items-center gap-1.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => updatePathControl({ flipSide: !activePathFlipSide })}
+                  className={`flex-1 py-1.5 px-2 rounded-lg border text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                    activePathFlipSide
+                      ? 'bg-amber-600/35 border-amber-400 text-amber-100'
+                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                  }`}
+                >
+                  <FlipVertical2 className="w-3.5 h-3.5" />
+                  <span>Invertir lado</span>
+                </button>
+              </div>
+
+              <label className="flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={activePathClosed}
+                  onChange={(e) => updatePathControl({ closed: e.target.checked })}
+                  className="accent-amber-500 w-3.5 h-3.5"
+                />
+                <span>Cerrar en bucle</span>
+              </label>
+
+              {selectedPath && (
+                <button
+                  type="button"
+                  onClick={() => onDeletePath(selectedPath.id)}
+                  className="w-full py-1.5 px-2 rounded-lg bg-rose-900/70 hover:bg-rose-800 border border-rose-600/60 text-rose-100 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Borrar camino seleccionado</span>
+                </button>
+              )}
+            </div>
+
+            {/* Lista de caminos colocados */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">
+                Caminos colocados ({pathsList.length})
+              </div>
+              {pathsList.length === 0 ? (
+                <p className="text-[10px] text-slate-500">Aún no hay caminos dibujados en este mapa.</p>
+              ) : (
+                <div className="space-y-1">
+                  {pathsList.map((p, idx) => {
+                    const isSel = p.id === selectedPathId;
+                    return (
+                      <div
+                        key={p.id}
+                        onClick={() => {
+                          onSelectTool('path_select');
+                          onSelectPath(p.id);
+                        }}
+                        className={`px-2 py-1.5 rounded-lg border flex items-center justify-between gap-2 cursor-pointer ${
+                          isSel
+                            ? 'bg-amber-950/60 border-amber-400 text-white'
+                            : 'bg-slate-950/75 border-slate-800 text-slate-300 hover:border-slate-600'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-semibold truncate">
+                            {idx + 1}. {p.assetRef.name || p.assetRef.relativePath.split('/').pop()}
+                          </div>
+                          <div className="text-[9px] text-slate-400">
+                            {p.points.length} pts · {Math.round(p.widthPx * p.scale)} px
+                            {p.flipSide ? ' · Invertido' : ''}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeletePath(p.id);
+                          }}
+                          className="p-1 rounded hover:bg-rose-900/70 text-slate-400 hover:text-rose-200 cursor-pointer shrink-0"
+                          title="Borrar camino"
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>

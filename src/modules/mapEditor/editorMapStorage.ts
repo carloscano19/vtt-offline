@@ -11,6 +11,7 @@ import { db, EditorMapRecord } from '../../db/dexie';
 import type {
   EditorAssetRef,
   EditorMapTerrainData,
+  EditorPathShape,
   EditorTerrainSlot,
   FloorPatternShape
 } from '../../types/mapEditor';
@@ -106,6 +107,20 @@ export function cloneFloorPatterns(patterns: readonly FloorPatternShape[]): Floo
   }));
 }
 
+export function cloneEditorPaths(paths: readonly EditorPathShape[] | undefined): EditorPathShape[] {
+  return (paths || []).map((p) => ({
+    id: p.id,
+    points: (p.points || []).map((pt) => ({ x: Number(pt.x) || 0, y: Number(pt.y) || 0 })),
+    assetRef: sanitizeAssetRef(p.assetRef) || { folderId: '', relativePath: '' },
+    widthPx: Number.isFinite(p.widthPx) && p.widthPx > 0 ? p.widthPx : DEFAULT_PIXELS_PER_GRID,
+    scale: Number.isFinite(p.scale) && p.scale > 0 ? p.scale : 1,
+    flipSide: Boolean(p.flipSide),
+    closed: Boolean(p.closed),
+    opacity: Number.isFinite(p.opacity) ? Math.max(0.05, Math.min(1, p.opacity)) : 1,
+    zIndex: Number.isFinite(p.zIndex) ? p.zIndex : 0
+  }));
+}
+
 export function cloneEditorMapDocument(doc: EditorMapRecord): EditorMapRecord {
   return {
     id: doc.id,
@@ -116,6 +131,7 @@ export function cloneEditorMapDocument(doc: EditorMapRecord): EditorMapRecord {
     showGrid: doc.showGrid,
     terrain: cloneTerrainData(doc.terrain),
     floorPatterns: cloneFloorPatterns(doc.floorPatterns),
+    paths: cloneEditorPaths(doc.paths),
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt
   };
@@ -153,6 +169,7 @@ export function createEditorMapDocument(options: CreateEditorMapOptions = {}): E
       blendMaps: {}
     },
     floorPatterns: [],
+    paths: [],
     createdAt: now,
     updatedAt: now
   };

@@ -22,13 +22,16 @@ class LocalEditorTextureLoader {
   private cache = new Map<string, CachedTextureEntry>();
   private inFlight = new Map<string, Promise<Texture | null>>();
 
-  public makeKey(ref: EditorAssetRef): string {
-    return `${ref.folderId}::${ref.relativePath}`;
+  public makeKey(ref: EditorAssetRef, variant: 'tile' | 'path' = 'tile'): string {
+    return `${variant}::${ref.folderId}::${ref.relativePath}`;
   }
 
-  public getCachedTextureSync(ref: EditorAssetRef | null | undefined): Texture | null {
+  public getCachedTextureSync(
+    ref: EditorAssetRef | null | undefined,
+    variant: 'tile' | 'path' = 'tile'
+  ): Texture | null {
     if (!ref) return null;
-    const key = this.makeKey(ref);
+    const key = this.makeKey(ref, variant);
     const existing = this.cache.get(key);
     if (!existing) return null;
     // Refrescar LRU
@@ -37,16 +40,24 @@ class LocalEditorTextureLoader {
     return existing.texture;
   }
 
-  public async loadSeamlessTexture(
+  public async loadPathTexture(
     ref: EditorAssetRef | null | undefined,
     folderHandles: Record<string, EditorDirectoryHandleLike | undefined>
   ): Promise<Texture | null> {
+    return this.loadSeamlessTexture(ref, folderHandles, 'path');
+  }
+
+  public async loadSeamlessTexture(
+    ref: EditorAssetRef | null | undefined,
+    folderHandles: Record<string, EditorDirectoryHandleLike | undefined>,
+    variant: 'tile' | 'path' = 'tile'
+  ): Promise<Texture | null> {
     if (!ref || !ref.folderId || !ref.relativePath) return null;
 
-    const cached = this.getCachedTextureSync(ref);
+    const cached = this.getCachedTextureSync(ref, variant);
     if (cached) return cached;
 
-    const key = this.makeKey(ref);
+    const key = this.makeKey(ref, variant);
     const pending = this.inFlight.get(key);
     if (pending) return pending;
 
@@ -85,10 +96,15 @@ class LocalEditorTextureLoader {
 
         if (!tex) return null;
 
-        // Habilitar repetición sin costuras en mosaico para TilingSprite
+        // Para terreno/patrones: repeat en ambos ejes; para caminos: repeat en U (largo) y clamp en V (bordes limpios)
         try {
           if (tex.source && tex.source.style) {
-            tex.source.style.addressMode = 'repeat';
+            if (variant === 'path') {
+              tex.source.style.addressModeU = 'repeat';
+              tex.source.style.addressModeV = 'clamp-to-edge';
+            } else {
+              tex.source.style.addressMode = 'repeat';
+            }
             tex.source.style.scaleMode = 'linear';
           }
         } catch {

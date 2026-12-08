@@ -3,18 +3,28 @@
  * para el Editor de Mapas (terreno + patrones de suelo).
  */
 
-import type { EditorMapTerrainData, FloorPatternShape } from '../../types/mapEditor';
-import { cloneFloorPatterns, cloneTerrainData } from './editorMapStorage';
+import type {
+  EditorMapTerrainData,
+  EditorPathShape,
+  FloorPatternShape
+} from '../../types/mapEditor';
+import {
+  cloneEditorPaths,
+  cloneFloorPatterns,
+  cloneTerrainData
+} from './editorMapStorage';
 
 export interface EditorDocumentSnapshot {
   terrain: EditorMapTerrainData;
   floorPatterns: FloorPatternShape[];
+  paths?: EditorPathShape[];
 }
 
 export function cloneEditorSnapshot(snap: EditorDocumentSnapshot): EditorDocumentSnapshot {
   return {
     terrain: cloneTerrainData(snap.terrain),
-    floorPatterns: cloneFloorPatterns(snap.floorPatterns)
+    floorPatterns: cloneFloorPatterns(snap.floorPatterns),
+    paths: cloneEditorPaths(snap.paths)
   };
 }
 

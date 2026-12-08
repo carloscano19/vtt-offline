@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { useUIStore } from '../../stores/useUIStore';
 import type { EditorAssetRecord } from '../../db/dexie';
-import type { EditorMapRecord, FloorPatternShape } from '../../types/mapEditor';
+import type { EditorMapRecord, EditorPathShape, FloorPatternShape } from '../../types/mapEditor';
 import type { EditorDirectoryHandleLike } from '../../modules/mapEditor/localAssetIndexer';
 import { getEffectiveAssetToolType } from '../../modules/mapEditor/editorAssetSearch';
 import {
@@ -26,11 +26,14 @@ import {
 } from '../../modules/mapEditor/editorMapStorage';
 import { EditorHistoryStack } from '../../modules/mapEditor/editorHistory';
 import { fillTerrainMap } from '../../modules/mapEditor/terrainBrushEngine';
+import { DEFAULT_PATH_WIDTH_PX } from '../../modules/mapEditor/pathSplineEngine';
+import { localEditorTextureLoader } from '../../modules/mapEditor/localEditorTextureLoader';
 import { LocalAssetExplorer } from './LocalAssetExplorer';
 import {
   FloorPatternDraftSettings,
   MapEditorCanvas,
   MapEditorToolId,
+  PathDraftSettings,
   TerrainBrushSettings
 } from './MapEditorCanvas';
 import { MapEditorToolsPanel } from './MapEditorToolsPanel';
@@ -77,7 +80,16 @@ export const MapEditorApp: React.FC = () => {
     softEdgePx: 24,
     opacity: 1
   });
+  const [pathSettings, setPathSettings] = useState<PathDraftSettings>({
+    assetRef: null,
+    widthPx: DEFAULT_PATH_WIDTH_PX,
+    scale: 1,
+    flipSide: false,
+    closed: false,
+    opacity: 1
+  });
   const [selectedPatternId, setSelectedPatternId] = useState<string | null>(null);
+  const [selectedPathId, setSelectedPathId] = useState<string | null>(null);
 
   const historyRef = useRef<EditorHistoryStack>(new EditorHistoryStack(40));
   const [historyVersion, setHistoryVersion] = useState(0);
@@ -169,7 +181,8 @@ export const MapEditorApp: React.FC = () => {
     if (!curr) return;
     historyRef.current.push({
       terrain: curr.terrain,
-      floorPatterns: curr.floorPatterns
+      floorPatterns: curr.floorPatterns,
+      paths: curr.paths || []
     });
     setHistoryVersion((v) => v + 1);
   }, []);
@@ -179,13 +192,15 @@ export const MapEditorApp: React.FC = () => {
     if (!curr || !historyRef.current.canUndo()) return;
     const restored = historyRef.current.undo({
       terrain: curr.terrain,
-      floorPatterns: curr.floorPatterns
+      floorPatterns: curr.floorPatterns,
+      paths: curr.paths || []
     });
     if (!restored) return;
     const nextDoc: EditorMapRecord = {
       ...curr,
       terrain: restored.terrain,
-      floorPatterns: restored.floorPatterns
+      floorPatterns: restored.floorPatterns,
+      paths: restored.paths || []
     };
     setMapDoc(nextDoc);
     setTerrainRevision((r) => r + 1);
@@ -198,13 +213,15 @@ export const MapEditorApp: React.FC = () => {
     if (!curr || !historyRef.current.canRedo()) return;
     const restored = historyRef.current.redo({
       terrain: curr.terrain,
-      floorPatterns: curr.floorPatterns
+      floorPatterns: curr.floorPatterns,
+      paths: curr.paths || []
     });
     if (!restored) return;
     const nextDoc: EditorMapRecord = {
       ...curr,
       terrain: restored.terrain,
-      floorPatterns: restored.floorPatterns
+      floorPatterns: restored.floorPatterns,
+      paths: restored.paths || []
     };
     setMapDoc(nextDoc);
     setTerrainRevision((r) => r + 1);
@@ -248,6 +265,7 @@ export const MapEditorApp: React.FC = () => {
     historyRef.current.clear();
     setHistoryVersion((v) => v + 1);
     setSelectedPatternId(null);
+    setSelectedPathId(null);
     setMapDoc(created);
     setTerrainRevision((r) => r + 1);
     setNewMapModalOpen(false);
@@ -262,6 +280,7 @@ export const MapEditorApp: React.FC = () => {
     historyRef.current.clear();
     setHistoryVersion((v) => v + 1);
     setSelectedPatternId(null);
+    setSelectedPathId(null);
     setMapDoc(loaded);
     setTerrainRevision((r) => r + 1);
   };
@@ -281,6 +300,7 @@ export const MapEditorApp: React.FC = () => {
       historyRef.current.clear();
       setHistoryVersion((v) => v + 1);
       setSelectedPatternId(null);
+      setSelectedPathId(null);
       if (remaining.length > 0) {
         setMapDoc(cloneEditorMapDocument(remaining[0]));
       } else {
@@ -400,7 +420,45 @@ export const MapEditorApp: React.FC = () => {
     scheduleAutosave(nextDoc);
   };
 
-  // Asignación rápida de assets del explorador local a la ranura de terreno o al patrón de suelo
+  const handlePathsChange = useCallback(
+    (nextPaths: EditorPathShape[], recordUndo = true) => {
+      const curr = mapDocRef.current;
+      if (!curr) return;
+      if (recordUndo) {
+        pushUndoSnapshot();
+      }
+      const nextDoc: EditorMapRecord = {
+        ...curr,
+        paths: nextPaths
+      };
+      setMapDoc(nextDoc);
+      scheduleAutosave(nextDoc);
+    },
+    [pushUndoSnapshot, scheduleAutosave]
+  );
+
+  const handleUpdateSelectedPath = (patch: Partial<EditorPathShape>) => {
+    if (!mapDoc || !selectedPathId) return;
+    pushUndoSnapshot();
+    const nextPaths = (mapDoc.paths || []).map((p) =>
+      p.id === selectedPathId ? { ...p, ...patch } : p
+    );
+    const nextDoc: EditorMapRecord = { ...mapDoc, paths: nextPaths };
+    setMapDoc(nextDoc);
+    scheduleAutosave(nextDoc);
+  };
+
+  const handleDeletePath = (id: string) => {
+    if (!mapDoc) return;
+    pushUndoSnapshot();
+    const nextPaths = (mapDoc.paths || []).filter((p) => p.id !== id);
+    if (selectedPathId === id) setSelectedPathId(null);
+    const nextDoc: EditorMapRecord = { ...mapDoc, paths: nextPaths };
+    setMapDoc(nextDoc);
+    scheduleAutosave(nextDoc);
+  };
+
+  // Asignación rápida de assets del explorador local a Terreno, Patrones de suelo o Caminos
   const handleActivateAssetForTool = useCallback(
     (asset: EditorAssetRecord) => {
       const curr = mapDocRef.current;
@@ -411,6 +469,39 @@ export const MapEditorApp: React.FC = () => {
         relativePath: asset.relativePath,
         name: asset.cleanName
       };
+
+      if (toolType === 'path') {
+        const naturalWidth = asset.height && asset.height > 0 ? asset.height : DEFAULT_PATH_WIDTH_PX;
+        setPathSettings((prev) => ({ ...prev, assetRef, widthPx: naturalWidth }));
+        // Precargar textura y ajustar widthPx a su alto real si aún no estaba indexada la altura
+        localEditorTextureLoader
+          .loadPathTexture(assetRef, folderHandles)
+          .then((tex) => {
+            if (tex && tex.height > 0 && !asset.height) {
+              setPathSettings((prev) =>
+                prev.assetRef?.relativePath === assetRef.relativePath
+                  ? { ...prev, widthPx: tex.height }
+                  : prev
+              );
+            }
+          })
+          .catch(() => {});
+
+        if (selectedPathId) {
+          pushUndoSnapshot();
+          const nextPaths = (curr.paths || []).map((p) =>
+            p.id === selectedPathId ? { ...p, assetRef } : p
+          );
+          const nextDoc = { ...curr, paths: nextPaths };
+          setMapDoc(nextDoc);
+          scheduleAutosave(nextDoc);
+        }
+        if (!activeTool.startsWith('path_')) {
+          setActiveTool('path_draw');
+        }
+        showNotice(`Camino «${asset.cleanName}» seleccionado.`);
+        return;
+      }
 
       if (toolType === 'terrain' || (activeTool.startsWith('terrain_') && toolType === 'pattern')) {
         const slotIndex = brushSettings.activeSlotIndex;
@@ -443,7 +534,7 @@ export const MapEditorApp: React.FC = () => {
           setMapDoc(nextDoc);
           scheduleAutosave(nextDoc);
         }
-        if (activeTool.startsWith('terrain_')) {
+        if (!activeTool.startsWith('pattern_')) {
           setActiveTool('pattern_rect');
         }
         showNotice(`Patrón «${asset.cleanName}» seleccionado.`);
@@ -452,7 +543,9 @@ export const MapEditorApp: React.FC = () => {
     [
       activeTool,
       brushSettings.activeSlotIndex,
+      folderHandles,
       selectedPatternId,
+      selectedPathId,
       pushUndoSnapshot,
       scheduleAutosave,
       showNotice
@@ -465,6 +558,8 @@ export const MapEditorApp: React.FC = () => {
 
   const activateButtonLabel = activeTool.startsWith('terrain_')
     ? `Asignar a Ranura ${brushSettings.activeSlotIndex + 1}`
+    : activeTool.startsWith('path_')
+    ? 'Usar como textura de camino'
     : 'Usar como textura de patrón';
 
   return (
@@ -599,8 +694,11 @@ export const MapEditorApp: React.FC = () => {
             activeTool={activeTool}
             brushSettings={brushSettings}
             patternSettings={patternSettings}
+            pathSettings={pathSettings}
             selectedPatternId={selectedPatternId}
+            selectedPathId={selectedPathId}
             onSelectPattern={setSelectedPatternId}
+            onSelectPath={setSelectedPathId}
             onPickTerrainSlot={(slotIndex) => {
               setBrushSettings((prev) => ({ ...prev, activeSlotIndex: slotIndex }));
               setActiveTool('terrain_brush');
@@ -609,6 +707,7 @@ export const MapEditorApp: React.FC = () => {
             onBeforeMutate={pushUndoSnapshot}
             onTerrainMutated={handleTerrainMutated}
             onFloorPatternsChange={handleFloorPatternsChange}
+            onPathsChange={handlePathsChange}
             onToggleGrid={handleToggleGrid}
             onNotice={showNotice}
           />
@@ -638,6 +737,14 @@ export const MapEditorApp: React.FC = () => {
             onSelectPattern={setSelectedPatternId}
             onUpdateSelectedPattern={handleUpdateSelectedPattern}
             onDeletePattern={handleDeletePattern}
+            pathSettings={pathSettings}
+            onChangePathSettings={(patch) =>
+              setPathSettings((prev) => ({ ...prev, ...patch }))
+            }
+            selectedPathId={selectedPathId}
+            onSelectPath={setSelectedPathId}
+            onUpdateSelectedPath={handleUpdateSelectedPath}
+            onDeletePath={handleDeletePath}
           />
         )}
       </div>

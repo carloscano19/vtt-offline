@@ -44,6 +44,23 @@ export interface FloorPatternShape {
   zIndex: number;
 }
 
+export interface EditorPathShape {
+  id: string;
+  /** Puntos de control de la spline en coordenadas del mundo (px). */
+  points: EditorPoint2D[];
+  assetRef: EditorAssetRef;
+  /** Ancho base del camino en px del mundo (por defecto = alto natural de la textura). */
+  widthPx: number;
+  /** Escala multiplicadora del ancho y repetición longitudinal (0.25..4, por defecto 1). */
+  scale: number;
+  /** Invierte los lados de la textura a lo ancho (V: 0 <-> 1, útil para bordes asimétricos). */
+  flipSide: boolean;
+  /** Si es true, la curva cierra en bucle. */
+  closed: boolean;
+  opacity: number;
+  zIndex: number;
+}
+
 export interface EditorMapTerrainData {
   slots: EditorTerrainSlot[]; // Exactamente 8 ranuras (0..7)
   maskWidth: number;
@@ -64,6 +81,7 @@ export interface EditorMapRecord {
   showGrid: boolean;
   terrain: EditorMapTerrainData;
   floorPatterns: FloorPatternShape[];
+  paths?: EditorPathShape[];
   createdAt: number;
   updatedAt: number;
 }
