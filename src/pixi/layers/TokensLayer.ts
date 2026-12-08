@@ -42,6 +42,7 @@ const STATUS_ABBREVIATIONS: Record<string, string> = {
   Congelado: 'Cong',
   Quemado: 'Quem',
   Sangrando: 'Sangr',
+  Dormido: 'Dorm',
   Bendecido: 'Bend',
   Acelerado: 'Acel'
 };
@@ -65,6 +66,7 @@ export const STATUS_COLORS: Record<string, number> = {
   Agarrado: 0x9a3412,
   Agotamiento: 0x7f1d1d,
   Congelado: 0x0284c7,
+  Dormido: 0x6366f1,
   Hechizado: 0x7c3aed,
   Invisible: 0x4f46e5,
   Bendecido: 0xca8a04,
@@ -96,6 +98,7 @@ export class TokensLayer extends Container {
   private tokenNameVisibility: TokenNameVisibility = 'master_only';
   private tokenStatusPosition: TokenStatusPosition = 'center';
   private deathFadeMap = new Map<string, number>();
+  private statusTintMap = new Map<string, number>();
   private hoveredEntityId: string | null = null;
   private lastEntityMap = new Map<string, Entity>();
   private lastSelectedIdSet = new Set<string>();
@@ -153,7 +156,7 @@ export class TokensLayer extends Container {
         container.scale.set(entity.scaleX, entity.scaleY);
       }
       if (sprite) {
-        sprite.tint = 0xffffff;
+        sprite.tint = this.statusTintMap.get(entityId) ?? 0xffffff;
       }
       return;
     }
@@ -182,6 +185,44 @@ export class TokensLayer extends Container {
         container.alpha = baseAlpha;
       }
     }
+  }
+
+  /**
+   * Aplica o retira un tinte de estado persistente sobre el sprite del token (p. ej. Congelado o Envenenado).
+   */
+  public applyStatusTint(entityId: string, tintColor: number | null) {
+    if (tintColor === null) {
+      this.statusTintMap.delete(entityId);
+    } else {
+      this.statusTintMap.set(entityId, tintColor);
+    }
+    const container = this.containerMap.get(entityId);
+    if (!container || container.destroyed) return;
+    const sprite = container.getChildByLabel('sprite') as Sprite | null;
+    if (sprite) {
+      sprite.tint = tintColor ?? 0xffffff;
+    }
+  }
+
+  /**
+   * Devuelve posición y radio en coordenadas del mundo del token actualmente renderizado
+   * para que StatusEffectsLayer lo siga suavemente al moverlo y escale con su tamaño.
+   */
+  public getTokenLiveBounds(entityId: string): { x: number; y: number; radius: number; visible: boolean } | null {
+    const container = this.containerMap.get(entityId);
+    if (!container || container.destroyed) return null;
+    const sprite = container.getChildByLabel('sprite') as Sprite | null;
+    const entity = this.lastEntityMap.get(entityId);
+    const sx = Math.max(0.001, Math.abs(container.scale?.x || entity?.scaleX || 1));
+    const sy = Math.max(0.001, Math.abs(container.scale?.y || entity?.scaleY || 1));
+    const avgScale = (sx + sy) * 0.5;
+    const baseRadius = sprite ? Math.max(25, (sprite.width || 50) / 2) : this.gridSize * 0.5;
+    return {
+      x: container.x,
+      y: container.y,
+      radius: Math.max(16, baseRadius * avgScale),
+      visible: container.visible !== false && container.alpha > 0.01
+    };
   }
 
   public setTokenNameVisibility(visibility: TokenNameVisibility) {
@@ -244,6 +285,7 @@ export class TokensLayer extends Container {
             }
             container.destroy({ children: true });
             this.containerMap.delete(id);
+            this.statusTintMap.delete(id);
           }
           this.fadeMap.delete(id);
         }
@@ -498,6 +540,7 @@ export class TokensLayer extends Container {
         }
         container.destroy({ children: true });
         this.containerMap.delete(id);
+        this.statusTintMap.delete(id);
         this.fadeMap.delete(id);
         this.showAnimCtrl.stop(id);
       }
@@ -525,6 +568,13 @@ export class TokensLayer extends Container {
     ring.clear();
     const radius = Math.max(25, (sprite.width || 50) / 2);
     const worldRadius = radius * sx;
+
+    if (sprite) {
+      const activeStatusTint = this.statusTintMap.get(entity.id);
+      if (activeStatusTint !== undefined) {
+        sprite.tint = activeStatusTint;
+      }
+    }
 
     // 1. Filtros visuales (Tono, saturación y brillo)
     if (entity.filters) {

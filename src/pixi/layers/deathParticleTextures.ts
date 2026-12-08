@@ -9,7 +9,11 @@ export type DeathParticleTextureKey =
   | 'smokePuff'
   | 'sparkStreak'
   | 'acidBlob'
-  | 'irregularStain';
+  | 'irregularStain'
+  | 'sleepZ'
+  | 'stunStar'
+  | 'poisonBubble'
+  | 'frostCrystal';
 
 const textureCache = new Map<DeathParticleTextureKey, Texture>();
 
@@ -269,6 +273,127 @@ function buildIrregularStainTexture(): Texture {
   return Texture.from(canvas);
 }
 
+function buildSleepZTexture(): Texture {
+  const pair = createCanvas(48, 48);
+  if (!pair) return Texture.WHITE;
+  const { canvas, ctx } = pair;
+  ctx.save();
+  ctx.shadowColor = 'rgba(255,255,255,0.65)';
+  ctx.shadowBlur = 6;
+  ctx.fillStyle = 'rgba(255,255,255,0.96)';
+  ctx.font = 'bold 30px ui-sans-serif, system-ui, -apple-system, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('Z', 24, 25);
+  ctx.restore();
+  return Texture.from(canvas);
+}
+
+function buildStunStarTexture(): Texture {
+  const pair = createCanvas(48, 48);
+  if (!pair) return Texture.WHITE;
+  const { canvas, ctx } = pair;
+  const cx = 24;
+  const cy = 24;
+
+  // Halo suave de fondo sin borde duro
+  const halo = ctx.createRadialGradient(cx, cy, 1, cx, cy, 20);
+  halo.addColorStop(0, 'rgba(255,255,255,0.65)');
+  halo.addColorStop(0.55, 'rgba(255,255,255,0.18)');
+  halo.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = halo;
+  ctx.fillRect(0, 0, 48, 48);
+
+  // Estrella de 5 puntas ligeramente redondeada
+  ctx.beginPath();
+  const spikes = 5;
+  const outerR = 14;
+  const innerR = 6;
+  for (let i = 0; i < spikes * 2; i++) {
+    const rad = i % 2 === 0 ? outerR : innerR;
+    const ang = (i * Math.PI) / spikes - Math.PI / 2;
+    const x = cx + Math.cos(ang) * rad;
+    const y = cy + Math.sin(ang) * rad;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(255,255,255,0.96)';
+  ctx.fill();
+  return Texture.from(canvas);
+}
+
+function buildPoisonBubbleTexture(): Texture {
+  const pair = createCanvas(48, 48);
+  if (!pair) return Texture.WHITE;
+  const { canvas, ctx } = pair;
+  const cx = 24;
+  const cy = 24;
+
+  // Burbuja translúcida con borde suave difuminado (sin línea geométrica dura)
+  const grad = ctx.createRadialGradient(cx - 3, cy - 3, 2, cx, cy, 18);
+  grad.addColorStop(0, 'rgba(255,255,255,0.22)');
+  grad.addColorStop(0.55, 'rgba(255,255,255,0.34)');
+  grad.addColorStop(0.8, 'rgba(255,255,255,0.82)');
+  grad.addColorStop(0.94, 'rgba(255,255,255,0.3)');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 18, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Reflejo especular suave en esquina superior izquierda
+  const spec = ctx.createRadialGradient(18, 17, 0.5, 18, 17, 5);
+  spec.addColorStop(0, 'rgba(255,255,255,0.95)');
+  spec.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = spec;
+  ctx.beginPath();
+  ctx.arc(18, 17, 5, 0, Math.PI * 2);
+  ctx.fill();
+
+  return Texture.from(canvas);
+}
+
+function buildFrostCrystalTexture(): Texture {
+  const pair = createCanvas(48, 48);
+  if (!pair) return Texture.WHITE;
+  const { canvas, ctx } = pair;
+  const cx = 24;
+  const cy = 24;
+
+  // Resplandor central helado suave
+  const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, 18);
+  glow.addColorStop(0, 'rgba(255,255,255,0.85)');
+  glow.addColorStop(0.45, 'rgba(255,255,255,0.28)');
+  glow.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, 48, 48);
+
+  // 6 puntas cristalinas finas con pequeñas ramificaciones
+  ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const len = 15;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(a) * len, cy + Math.sin(a) * len);
+    ctx.stroke();
+
+    const midX = cx + Math.cos(a) * 9;
+    const midY = cy + Math.sin(a) * 9;
+    ctx.lineWidth = 1.2;
+    for (const side of [-0.65, 0.65]) {
+      ctx.beginPath();
+      ctx.moveTo(midX, midY);
+      ctx.lineTo(midX + Math.cos(a + side) * 4.5, midY + Math.sin(a + side) * 4.5);
+      ctx.stroke();
+    }
+  }
+  return Texture.from(canvas);
+}
+
 export function getDeathParticleTexture(key: DeathParticleTextureKey): Texture {
   const cached = textureCache.get(key);
   if (cached) return cached;
@@ -301,6 +426,18 @@ export function getDeathParticleTexture(key: DeathParticleTextureKey): Texture {
       break;
     case 'irregularStain':
       tex = buildIrregularStainTexture();
+      break;
+    case 'sleepZ':
+      tex = buildSleepZTexture();
+      break;
+    case 'stunStar':
+      tex = buildStunStarTexture();
+      break;
+    case 'poisonBubble':
+      tex = buildPoisonBubbleTexture();
+      break;
+    case 'frostCrystal':
+      tex = buildFrostCrystalTexture();
       break;
   }
 

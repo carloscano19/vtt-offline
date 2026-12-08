@@ -595,6 +595,11 @@ export function normalizeGameState(game: GameState): GameState {
         : 'master_only',
       tokenStatusPosition: game.tokenStatusPosition === 'above' ? 'above' : 'center',
       showPartyStatusToPlayers: game.showPartyStatusToPlayers !== false,
+      statusAnimationsEnabled: game.statusAnimationsEnabled !== false,
+      statusAnimationsIntensity:
+        game.statusAnimationsIntensity === 'low' || game.statusAnimationsIntensity === 'high'
+          ? game.statusAnimationsIntensity
+          : 'medium',
       partyStatus: normalizePartyStatus(game.partyStatus),
       cloudSavedId: game.cloudSavedId ?? null,
       cloudSavedName: game.cloudSavedName ?? null,

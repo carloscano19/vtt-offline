@@ -80,6 +80,7 @@ export interface PlayerViewport {
 
 export type TokenNameVisibility = 'all' | 'master_only' | 'none';
 export type TokenStatusPosition = 'center' | 'above';
+export type StatusAnimationIntensity = 'low' | 'medium' | 'high';
 
 export interface TokenSpotlightState {
   entityId: string;
@@ -155,6 +156,10 @@ export interface GameState {
   tokenStatusPosition?: TokenStatusPosition;
   /** Mostrar el panel compacto de estado del grupo (PV/PP de PJs visibles) en TV y jugadores remotos (default true). */
   showPartyStatusToPlayers?: boolean;
+  /** Activar animaciones visuales en bucle sobre tokens con estados (default true). */
+  statusAnimationsEnabled?: boolean;
+  /** Intensidad de partículas de las animaciones de estado (default 'medium'). */
+  statusAnimationsIntensity?: StatusAnimationIntensity;
   createdAt: number;
   updatedAt: number;
   appVersion?: string;

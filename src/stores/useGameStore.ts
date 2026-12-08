@@ -13,6 +13,7 @@ import {
   WeatherConfig,
   TokenNameVisibility,
   TokenStatusPosition,
+  StatusAnimationIntensity,
   DeathCinematicType,
   DeathAnimationEvent
 } from '../types/game';
@@ -148,6 +149,8 @@ function createDefaultGame(): GameState {
     tokenNameVisibility: 'master_only',
     tokenStatusPosition: 'center',
     showPartyStatusToPlayers: true,
+    statusAnimationsEnabled: true,
+    statusAnimationsIntensity: 'medium',
     cloudSavedId: null,
     cloudSavedName: null,
     cloudSavedOwner: null,
@@ -194,6 +197,8 @@ interface GameStoreState {
   setTokenNameVisibility: (visibility: TokenNameVisibility) => void;
   setTokenStatusPosition: (position: TokenStatusPosition) => void;
   setShowPartyStatusToPlayers: (show: boolean) => void;
+  setStatusAnimationsEnabled: (enabled: boolean) => void;
+  setStatusAnimationsIntensity: (intensity: StatusAnimationIntensity) => void;
 
   // Entidades
   addEntity: (entity: Entity) => void;
@@ -412,6 +417,26 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       game: {
         ...state.game,
         showPartyStatusToPlayers: show,
+        updatedAt: Date.now()
+      }
+    }));
+  },
+
+  setStatusAnimationsEnabled: (enabled) => {
+    set((state) => ({
+      game: {
+        ...state.game,
+        statusAnimationsEnabled: enabled,
+        updatedAt: Date.now()
+      }
+    }));
+  },
+
+  setStatusAnimationsIntensity: (intensity) => {
+    set((state) => ({
+      game: {
+        ...state.game,
+        statusAnimationsIntensity: intensity,
         updatedAt: Date.now()
       }
     }));

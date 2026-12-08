@@ -23,6 +23,10 @@ export const GridModal: React.FC<GridModalProps> = ({ isOpen, onClose }) => {
   const setTokenStatusPosition = useGameStore((s) => s.setTokenStatusPosition);
   const showPartyStatusToPlayers = useGameStore((s) => s.game.showPartyStatusToPlayers !== false);
   const setShowPartyStatusToPlayers = useGameStore((s) => s.setShowPartyStatusToPlayers);
+  const statusAnimationsEnabled = useGameStore((s) => s.game.statusAnimationsEnabled !== false);
+  const setStatusAnimationsEnabled = useGameStore((s) => s.setStatusAnimationsEnabled);
+  const statusAnimationsIntensity = useGameStore((s) => s.game.statusAnimationsIntensity ?? 'medium');
+  const setStatusAnimationsIntensity = useGameStore((s) => s.setStatusAnimationsIntensity);
   const [zoomSensitivity, setZoomSensState] = useState(() => getZoomSensitivity());
   const [spotlightRotation, setSpotlightRotationState] = useState<SpotlightRotation>(() =>
     getMasterSpotlightDefaultRotation()
@@ -210,6 +214,45 @@ export const GridModal: React.FC<GridModalProps> = ({ isOpen, onClose }) => {
           <p className="text-[10px] text-slate-500">
             Muestra los estados grandes en el centro del token para verlos bien en pantalla o TV, o arriba del borde.
           </p>
+        </div>
+
+        {/* Animaciones de estado sobre tokens */}
+        <div className="pt-2 border-t border-slate-700/80 space-y-2">
+          <label className="flex items-center justify-between text-xs cursor-pointer p-1.5 rounded hover:bg-slate-800/40">
+            <div>
+              <span className="text-slate-300 font-medium block">Animaciones de estado</span>
+              <span className="text-[10px] text-slate-500 block">
+                Efectos visuales en bucle sobre tokens (Dormido, Aturdido, Congelado, Envenenado, Quemado, Sangrando).
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              aria-label="Animaciones de estado"
+              checked={statusAnimationsEnabled}
+              onChange={(e) => setStatusAnimationsEnabled(e.target.checked)}
+              className="w-4 h-4 accent-sky-500 cursor-pointer ml-3 shrink-0"
+            />
+          </label>
+          <div className="space-y-1 px-1.5">
+            <label
+              htmlFor="status-animations-intensity"
+              className="text-[11px] text-slate-400 block"
+            >
+              Intensidad de animaciones de estado
+            </label>
+            <select
+              id="status-animations-intensity"
+              aria-label="Intensidad de animaciones de estado"
+              value={statusAnimationsIntensity}
+              disabled={!statusAnimationsEnabled}
+              onChange={(e) => setStatusAnimationsIntensity(e.target.value as 'low' | 'medium' | 'high')}
+              className="w-full bg-slate-800 border border-slate-700 rounded px-2.5 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-sky-500 disabled:opacity-45 cursor-pointer"
+            >
+              <option value="low">Baja</option>
+              <option value="medium">Media (por defecto)</option>
+              <option value="high">Alta</option>
+            </select>
+          </div>
         </div>
 
         {/* Estado del grupo en TV y jugadores remotos */}

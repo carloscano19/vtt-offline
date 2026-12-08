@@ -23,6 +23,7 @@ export const DEFAULT_STATUS_TYPES = [
   'Congelado',
   'Quemado',
   'Sangrando',
+  'Dormido',
   'Bendecido',
   'Acelerado'
 ] as const;
@@ -48,6 +49,7 @@ export const DEFAULT_STATUS_DESCRIPTIONS: Record<string, string> = {
   Congelado: 'Velocidad reducida y vulnerable a impactos físicos.',
   Quemado: 'Sufre daño continuo por fuego al inicio de su turno.',
   Sangrando: 'Pierde puntos de golpe gradualmente cada asalto.',
+  Dormido: 'Sumido en un sueño profundo; incapacitado, no puede moverse ni actuar hasta despertar o recibir daño.',
   Bendecido: 'Bonificador a tiradas de ataque y salvaciones.',
   Acelerado: 'Velocidad duplicada, bonificador a CA y acción adicional.'
 };

@@ -385,7 +385,10 @@ export const PerformancePanel: React.FC = () => {
                   : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
               }`}
             >
-              ✨ Efectos {summary.effects.totalAnimated + (summary.effects.weatherActive ? 1 : 0)}
+              ✨ Efectos {summary.effects.totalAnimated + (summary.effects.weatherActive ? 1 : 0) + (summary.effects.statusEffectsTokens > 0 ? 1 : 0)}
+              {summary.effects.statusEffectsTokens > 0
+                ? ` · Efectos de estado: ${summary.effects.statusEffectsParticles} part.`
+                : ''}
             </button>
             <button
               type="button"
