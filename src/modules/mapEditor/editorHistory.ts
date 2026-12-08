@@ -1,0 +1,72 @@
+/**
+ * editorHistory.ts — Pila pura de Deshacer / Rehacer (Ctrl+Z / Ctrl+Shift+Z)
+ * para el Editor de Mapas (terreno + patrones de suelo).
+ */
+
+import type { EditorMapTerrainData, FloorPatternShape } from '../../types/mapEditor';
+import { cloneFloorPatterns, cloneTerrainData } from './editorMapStorage';
+
+export interface EditorDocumentSnapshot {
+  terrain: EditorMapTerrainData;
+  floorPatterns: FloorPatternShape[];
+}
+
+export function cloneEditorSnapshot(snap: EditorDocumentSnapshot): EditorDocumentSnapshot {
+  return {
+    terrain: cloneTerrainData(snap.terrain),
+    floorPatterns: cloneFloorPatterns(snap.floorPatterns)
+  };
+}
+
+export class EditorHistoryStack {
+  private past: EditorDocumentSnapshot[] = [];
+  private future: EditorDocumentSnapshot[] = [];
+  private maxEntries: number;
+
+  constructor(maxEntries = 40) {
+    this.maxEntries = Math.max(1, maxEntries);
+  }
+
+  public push(beforeState: EditorDocumentSnapshot): void {
+    this.past.push(cloneEditorSnapshot(beforeState));
+    if (this.past.length > this.maxEntries) {
+      this.past.shift();
+    }
+    this.future = [];
+  }
+
+  public canUndo(): boolean {
+    return this.past.length > 0;
+  }
+
+  public canRedo(): boolean {
+    return this.future.length > 0;
+  }
+
+  public getUndoCount(): number {
+    return this.past.length;
+  }
+
+  public getRedoCount(): number {
+    return this.future.length;
+  }
+
+  public undo(currentState: EditorDocumentSnapshot): EditorDocumentSnapshot | null {
+    const previous = this.past.pop();
+    if (!previous) return null;
+    this.future.push(cloneEditorSnapshot(currentState));
+    return cloneEditorSnapshot(previous);
+  }
+
+  public redo(currentState: EditorDocumentSnapshot): EditorDocumentSnapshot | null {
+    const next = this.future.pop();
+    if (!next) return null;
+    this.past.push(cloneEditorSnapshot(currentState));
+    return cloneEditorSnapshot(next);
+  }
+
+  public clear(): void {
+    this.past = [];
+    this.future = [];
+  }
+}
