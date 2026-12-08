@@ -64,6 +64,7 @@ export class PixiRenderer {
   public weatherLayer!: WeatherLayer;
   public effectsLayer!: EffectsLayer;
   public statusEffectsLayer!: StatusEffectsLayer;
+  public statusPillsLayer!: Container;
   public deathCinematicsLayer!: DeathCinematicsLayer;
   public lightsLayer!: LightsLayer;
   public wallsLayer!: WallsLayer;
@@ -224,10 +225,17 @@ export class PixiRenderer {
       this.tokensLayer.setHighlightLayer(this.highlightLayer);
       this.effectsLayer.setHighlightLayer(this.highlightLayer);
 
-      // 6b2. Capa de Efectos Animados de Estado sobre tokens (encima de tokens, debajo de niebla/UI)
+      // 6b2. Capa de Efectos Animados de Estado sobre tokens (encima de tokens, debajo de píldoras y niebla)
       this.statusEffectsLayer = new StatusEffectsLayer(this.isMaster);
       this.statusEffectsLayer.label = 'StatusEffectsLayer';
       this.worldContainer.addChild(this.statusEffectsLayer);
+
+      // 6b3. Capa de Píldoras de Estado (siempre POR ENCIMA de StatusEffectsLayer y manchas, bajo FogLayer)
+      this.statusPillsLayer = new Container();
+      this.statusPillsLayer.label = 'StatusPillsLayer';
+      this.statusPillsLayer.sortableChildren = true;
+      this.worldContainer.addChild(this.statusPillsLayer);
+      this.tokensLayer.setStatusPillsLayer(this.statusPillsLayer);
 
       // 6c. Capa de Cinemáticas de Muerte (por encima de tokens/ambiente, bajo FogLayer)
       this.deathCinematicsLayer = new DeathCinematicsLayer(this.isMaster);

@@ -93,6 +93,8 @@ export class TokensLayer extends Container {
   private cameraZoom = 1.0;
   private playfieldLayer: Container | null = null;
   private highlightLayer: Container | null = null;
+  private statusPillsLayer: Container | null = null;
+  private statusOverlayMap = new Map<string, Container>();
   private showAnimCtrl = new ShowAnimationController();
   private prevVisibleMap = new Map<string, boolean>();
   private tokenNameVisibility: TokenNameVisibility = 'master_only';
@@ -133,6 +135,7 @@ export class TokensLayer extends Container {
     if (container && !container.destroyed) {
       const baseAlpha = (container as any)._baseAlpha ?? container.alpha;
       container.alpha = baseAlpha * clamped;
+      this.syncStatusOverlayTransform(entityId, container);
     }
   }
 
@@ -158,6 +161,7 @@ export class TokensLayer extends Container {
       if (sprite) {
         sprite.tint = this.statusTintMap.get(entityId) ?? 0xffffff;
       }
+      this.syncStatusOverlayTransform(entityId, container);
       return;
     }
 
@@ -172,6 +176,7 @@ export class TokensLayer extends Container {
     if (sprite && typeof opts.tintColor === 'number') {
       sprite.tint = opts.tintColor;
     }
+    this.syncStatusOverlayTransform(entityId, container);
   }
 
   public clearDeathFade(entityId: string) {
@@ -184,6 +189,7 @@ export class TokensLayer extends Container {
       if (typeof baseAlpha === 'number') {
         container.alpha = baseAlpha;
       }
+      this.syncStatusOverlayTransform(entityId, container);
     }
   }
 
@@ -256,6 +262,65 @@ export class TokensLayer extends Container {
     this.highlightLayer = layer;
   }
 
+  /**
+   * Asigna una capa overlay dedicada para las píldoras de estado (por encima de StatusEffectsLayer)
+   * y reparenta cualquier contenedor de estados ya existente.
+   */
+  public setStatusPillsLayer(layer: Container | null) {
+    this.statusPillsLayer = layer;
+    for (const [id, statusCont] of this.statusOverlayMap.entries()) {
+      if (statusCont.destroyed) continue;
+      if (statusCont.parent) {
+        statusCont.parent.removeChild(statusCont);
+      }
+      const tokenContainer = this.containerMap.get(id);
+      if (layer) {
+        layer.addChild(statusCont);
+        if (tokenContainer && !tokenContainer.destroyed) {
+          this.syncStatusOverlayTransform(id, tokenContainer);
+        }
+      } else if (tokenContainer && !tokenContainer.destroyed) {
+        tokenContainer.addChild(statusCont);
+      }
+    }
+  }
+
+  public getStatusPillsContainer(entityId: string): Container | null {
+    const mapped = this.statusOverlayMap.get(entityId);
+    if (mapped && !mapped.destroyed) return mapped;
+    const tokenCont = this.containerMap.get(entityId);
+    if (!tokenCont || tokenCont.destroyed) return null;
+    return (tokenCont.getChildByLabel('statuses') as Container | null) ?? null;
+  }
+
+  private syncStatusOverlayTransform(entityId: string, tokenContainer: Container): void {
+    if (!this.statusPillsLayer) return;
+    const statusCont = this.statusOverlayMap.get(entityId);
+    if (!statusCont || statusCont.destroyed) return;
+
+    const hasStatuses = Boolean((statusCont as any)._hasVisibleStatuses);
+    const worldOffsetY = Number((statusCont as any)._worldOffsetY) || 0;
+    statusCont.x = tokenContainer.x;
+    statusCont.y = tokenContainer.y + worldOffsetY;
+    statusCont.rotation = 0;
+    statusCont.scale.set(1, 1);
+    statusCont.zIndex = tokenContainer.zIndex ?? 10;
+    statusCont.alpha = tokenContainer.alpha;
+    statusCont.visible = hasStatuses && tokenContainer.visible !== false;
+  }
+
+  private destroyStatusOverlay(entityId: string): void {
+    const statusCont = this.statusOverlayMap.get(entityId);
+    if (!statusCont) return;
+    this.statusOverlayMap.delete(entityId);
+    if (!statusCont.destroyed) {
+      if (statusCont.parent) {
+        statusCont.parent.removeChild(statusCont);
+      }
+      statusCont.destroy({ children: true });
+    }
+  }
+
 
   public tick(deltaSeconds: number) {
     if (this.isMaster) return;
@@ -269,6 +334,7 @@ export class TokensLayer extends Container {
           const entityOpacity = (container as any)._entityOpacity ?? 1.0;
           container.alpha = entityOpacity * fade.current;
           container.visible = fade.current > 0.001;
+          this.syncStatusOverlayTransform(id, container);
         }
       }
 
@@ -287,6 +353,7 @@ export class TokensLayer extends Container {
             this.containerMap.delete(id);
             this.statusTintMap.delete(id);
           }
+          this.destroyStatusOverlay(id);
           this.fadeMap.delete(id);
         }
       }
@@ -342,6 +409,9 @@ export class TokensLayer extends Container {
         this.fadeMap.set(entity.id, fade);
       } else {
         fade.target = targetVisibility;
+        if (this.isMaster) {
+          fade.current = targetVisibility;
+        }
       }
 
       if (evaluatePlayerVisibility && fade.current <= 0.001 && targetVisibility === 0.0) {
@@ -541,6 +611,7 @@ export class TokensLayer extends Container {
         container.destroy({ children: true });
         this.containerMap.delete(id);
         this.statusTintMap.delete(id);
+        this.destroyStatusOverlay(id);
         this.fadeMap.delete(id);
         this.showAnimCtrl.stop(id);
       }
@@ -623,12 +694,27 @@ export class TokensLayer extends Container {
       ring.stroke({ width: innerStroke, color: 0xfef08a, alpha: 1.0 });
     }
 
-    // 3. Gestión de estados para tokens (borde rojo sutil y badges apilados)
-    let statusesContainer = container.getChildByLabel('statuses') as Container;
-    if (!statusesContainer) {
+    // 3. Gestión de estados para tokens (borde rojo sutil y píldoras en capa dedicada por encima de efectos)
+    let statusesContainer = this.statusOverlayMap.get(entity.id)
+      ?? (container.getChildByLabel('statuses') as Container | null);
+    if (!statusesContainer || statusesContainer.destroyed) {
       statusesContainer = new Container();
-      statusesContainer.label = 'statuses';
-      container.addChild(statusesContainer);
+      statusesContainer.label = this.statusPillsLayer ? `statuses_${entity.id}` : 'statuses';
+      this.statusOverlayMap.set(entity.id, statusesContainer);
+      if (this.statusPillsLayer) {
+        this.statusPillsLayer.addChild(statusesContainer);
+      } else {
+        container.addChild(statusesContainer);
+      }
+    } else {
+      this.statusOverlayMap.set(entity.id, statusesContainer);
+      const expectedParent = this.statusPillsLayer || container;
+      if (statusesContainer.parent !== expectedParent) {
+        if (statusesContainer.parent) {
+          statusesContainer.parent.removeChild(statusesContainer);
+        }
+        expectedParent.addChild(statusesContainer);
+      }
     }
 
     if (entity.type === 'token') {
@@ -645,25 +731,33 @@ export class TokensLayer extends Container {
       }
 
       if (visibleStatuses.length > 0) {
-        statusesContainer.visible = true;
-        statusesContainer.rotation = -entity.rotation;
-        statusesContainer.scale.x = (entity.scaleX < 0 ? -1 : 1) * invSx;
-        statusesContainer.scale.y = (entity.scaleY < 0 ? -1 : 1) * invSy;
-
         const isCentered = this.tokenStatusPosition !== 'above';
-        if (isCentered) {
-          // Centrado directamente sobre el token para máxima legibilidad en máster y TV
-          statusesContainer.x = 0;
-          statusesContainer.y = 0;
-        } else {
-          // Modo "Arriba del token": sobre el borde superior en el espacio del mundo
+        (statusesContainer as any)._hasVisibleStatuses = true;
+
+        if (this.statusPillsLayer) {
           const gap = Math.max(6, 8 / cameraZoom);
           const worldDy = worldRadius + gap;
-          const rot = entity.rotation;
-          const cosR = Math.cos(rot);
-          const sinR = Math.sin(rot);
-          statusesContainer.x = (-worldDy * sinR) / entity.scaleX;
-          statusesContainer.y = (-worldDy * cosR) / entity.scaleY;
+          (statusesContainer as any)._worldOffsetY = isCentered ? 0 : -worldDy;
+          this.syncStatusOverlayTransform(entity.id, container);
+        } else {
+          statusesContainer.visible = true;
+          statusesContainer.rotation = -entity.rotation;
+          statusesContainer.scale.x = (entity.scaleX < 0 ? -1 : 1) * invSx;
+          statusesContainer.scale.y = (entity.scaleY < 0 ? -1 : 1) * invSy;
+
+          if (isCentered) {
+            statusesContainer.x = 0;
+            statusesContainer.y = 0;
+          } else {
+            // Modo "Arriba del token": sobre el borde superior en el espacio del mundo
+            const gap = Math.max(6, 8 / cameraZoom);
+            const worldDy = worldRadius + gap;
+            const rot = entity.rotation;
+            const cosR = Math.cos(rot);
+            const sinR = Math.sin(rot);
+            statusesContainer.x = (-worldDy * sinR) / entity.scaleX;
+            statusesContainer.y = (-worldDy * cosR) / entity.scaleY;
+          }
         }
 
         // Píldoras ~20 % más compactas para no tapar el token ni la animación, manteniendo legibilidad a 100 % y TV
@@ -780,10 +874,10 @@ export class TokensLayer extends Container {
         }
 
         if (isCentered) {
-          // 3 niveles dentro del cuadrado del token (orden de llegada: más antiguo abajo):
-          // Nivel 1 (index 0): tercio inferior, pegado al borde inferior
+          // 3 niveles dentro del cuadrado del token de ARRIBA ABAJO (orden de llegada):
+          // Nivel 1 (index 0): tercio superior, pegado al borde superior
           // Nivel 2 (index 1): tercio del medio (centrado)
-          // Nivel 3 (index 2): tercio superior, pegado al borde superior
+          // Nivel 3 (index 2, o "+N" desde el 4.º): tercio inferior, pegado al borde inferior
           const halfBox = Math.max(worldRadius, gridSize * 0.5 * sy);
           const edgeInset = 1;
           const minGap = 2;
@@ -793,13 +887,13 @@ export class TokensLayer extends Container {
           const p2 = activePills[2];
 
           const yMid = p1 ? -Math.round(p1.height / 2) : 0;
-          let yBot = Math.round(halfBox - p0.height - edgeInset);
-          if (p1 && yBot < yMid + p1.height + minGap) {
-            yBot = yMid + p1.height + minGap;
+          let yTop = Math.round(-halfBox + edgeInset);
+          if (p1 && yTop + p0.height + minGap > yMid) {
+            yTop = yMid - p0.height - minGap;
           }
 
           p0.badgeItem.x = -Math.round(p0.width / 2);
-          p0.badgeItem.y = yBot;
+          p0.badgeItem.y = yTop;
 
           if (p1) {
             p1.badgeItem.x = -Math.round(p1.width / 2);
@@ -807,12 +901,12 @@ export class TokensLayer extends Container {
           }
 
           if (p2) {
-            let yTop = Math.round(-halfBox + edgeInset);
-            if (p1 && yTop + p2.height + minGap > yMid) {
-              yTop = yMid - p2.height - minGap;
+            let yBot = Math.round(halfBox - p2.height - edgeInset);
+            if (p1 && yBot < yMid + p1.height + minGap) {
+              yBot = yMid + p1.height + minGap;
             }
             p2.badgeItem.x = -Math.round(p2.width / 2);
-            p2.badgeItem.y = yTop;
+            p2.badgeItem.y = yBot;
           }
         } else {
           // Modo "Arriba del token": respeta el apilado encima del borde superior
@@ -845,9 +939,11 @@ export class TokensLayer extends Container {
           }
         }
       } else {
+        (statusesContainer as any)._hasVisibleStatuses = false;
         statusesContainer.visible = false;
       }
     } else {
+      (statusesContainer as any)._hasVisibleStatuses = false;
       statusesContainer.visible = false;
     }
 
@@ -1042,6 +1138,9 @@ export class TokensLayer extends Container {
       } else if (baseScaleX !== undefined && baseScaleY !== undefined) {
         container.scale.set(baseScaleX, baseScaleY);
       }
+
+      // Mantener sincronizada la capa de píldoras por encima de StatusEffectsLayer
+      this.syncStatusOverlayTransform(id, container);
     }
   }
 
