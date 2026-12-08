@@ -1,6 +1,21 @@
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
+vi.mock('zustand', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('zustand')>();
+  const { createStore } = await import('zustand/vanilla');
+  const createImpl = (createState: any) => {
+    const api = createStore(createState);
+    const useBoundStore: any = (selector?: any) => (selector ? selector(api.getState()) : api.getState());
+    Object.assign(useBoundStore, api);
+    return useBoundStore;
+  };
+  return {
+    ...actual,
+    create: (createState?: any) => (createState ? createImpl(createState) : createImpl)
+  };
+});
+
 const savedGamesTable = new Map<string, any>();
 const gamesTable = new Map<string, any>();
 const queriedLibraryAssetIds: string[][] = [];
@@ -91,6 +106,10 @@ vi.mock('../src/modules/supabase/supabaseClient', () => {
 });
 
 import JSZip from 'jszip';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import fs from 'node:fs';
+import path from 'node:path';
 import { db } from '../src/db/dexie';
 import { useGameStore } from '../src/stores/useGameStore';
 import { Entity } from '../src/types/entity';
@@ -101,6 +120,16 @@ import { saveGameToCloudSaved } from '../src/modules/persistence/cloudSavedGames
 import { cloudGameSync } from '../src/modules/persistence/cloudGameSync';
 import { exportVttSave, importVttSave } from '../src/modules/persistence/exporter';
 import { authManager } from '../src/modules/auth/authManager';
+import {
+  DEFAULT_MASTER_SPOTLIGHT_ROTATION,
+  getEffectiveSpotlightRotation,
+  getMasterSpotlightDefaultRotation,
+  getNextSpotlightRotation,
+  setMasterSpotlightDefaultRotation,
+  SPOTLIGHT_ORIENTATION_STORAGE_KEY
+} from '../src/modules/settings/spotlightOrientation';
+import { TokenSpotlightModal } from '../src/ui/common/TokenSpotlightModal';
+import { GridModal } from '../src/ui/master/components/GridModal';
 
 function makeToken(overrides: Partial<Entity> = {}): Entity {
   return {
@@ -292,5 +321,115 @@ describe('Bloque 6 — Vista ampliada de tokens (Spotlight)', () => {
     expect(useGameStore.getState().game.spotlight).not.toBeNull();
     await cloudGameSync.closeBoard();
     expect(useGameStore.getState().game.spotlight).toBeNull();
+  });
+
+  it('5. Orientación en vista ampliada: 180° por defecto en máster, cicla 0→90→180→270→0 con botón/R, ajuste en localStorage y TV/jugadores siempre a 0°', () => {
+    // Mock mínimo de localStorage en Node
+    const storageMap = new Map<string, string>();
+    const prevStorage = (globalThis as any).localStorage;
+    (globalThis as any).localStorage = {
+      getItem: (k: string) => (storageMap.has(k) ? storageMap.get(k)! : null),
+      setItem: (k: string, v: string) => storageMap.set(k, String(v)),
+      removeItem: (k: string) => storageMap.delete(k)
+    };
+
+    try {
+      // 1. Por defecto 180° sin configuración previa
+      expect(DEFAULT_MASTER_SPOTLIGHT_ROTATION).toBe(180);
+      expect(getMasterSpotlightDefaultRotation()).toBe(180);
+
+      // 2. Ciclo de los 4 giros (0 → 90 → 180 → 270 → 0) y ángulo acumulado suave
+      expect(getNextSpotlightRotation(0)).toBe(90);
+      expect(getNextSpotlightRotation(90)).toBe(180);
+      expect(getNextSpotlightRotation(180)).toBe(270);
+      expect(getNextSpotlightRotation(270)).toBe(0);
+      expect(getEffectiveSpotlightRotation(true, 180)).toBe(180);
+      expect(getEffectiveSpotlightRotation(true, 270)).toBe(270);
+      expect(getEffectiveSpotlightRotation(true, 360)).toBe(0);
+      expect(getEffectiveSpotlightRotation(true, 450)).toBe(90);
+
+      // TV y jugadores siempre reciben 0° sea cual sea el giro del máster
+      expect(getEffectiveSpotlightRotation(false, 180)).toBe(0);
+      expect(getEffectiveSpotlightRotation(false, 90)).toBe(0);
+      expect(getEffectiveSpotlightRotation(false, 270)).toBe(0);
+
+      // 3. Renderizado real: máster abre a 180° con botón "Girar" y nombre dentro del bloque girado
+      useGameStore.getState().addEntity(makeToken());
+      useGameStore.getState().openTokenSpotlight('tok_dragon');
+      useGameStore.getState().setSpotlightShowOnPlayers(true);
+
+      const masterHtml = renderToStaticMarkup(
+        React.createElement(TokenSpotlightModal, { isMaster: true })
+      );
+      expect(masterHtml).toContain('aria-label="Girar vista ampliada"');
+      expect(masterHtml).toContain('Girar');
+      expect(masterHtml).toContain('data-spotlight-rotation="180"');
+      expect(masterHtml).toContain('rotate(180deg)');
+      expect(masterHtml).toContain('transition-transform');
+      // El nombre del token visible está dentro del mismo contenedor girado
+      const rotatedContentIdx = masterHtml.indexOf('data-spotlight-content="true"');
+      expect(rotatedContentIdx).toBeGreaterThan(-1);
+      expect(masterHtml.slice(rotatedContentIdx)).toContain('Dragón Rojo');
+
+      // TV (isMaster=false) y jugador remoto (isMaster=false, allowLocalDismiss=true): siempre 0° y sin botón Girar
+      const tvHtml = renderToStaticMarkup(
+        React.createElement(TokenSpotlightModal, { isMaster: false })
+      );
+      expect(tvHtml).toContain('data-spotlight-rotation="0"');
+      expect(tvHtml).toContain('rotate(0deg)');
+      expect(tvHtml).not.toContain('rotate(180deg)');
+      expect(tvHtml).not.toContain('Girar vista ampliada');
+
+      const remoteHtml = renderToStaticMarkup(
+        React.createElement(TokenSpotlightModal, { isMaster: false, allowLocalDismiss: true })
+      );
+      expect(remoteHtml).toContain('data-spotlight-rotation="0"');
+      expect(remoteHtml).toContain('rotate(0deg)');
+      expect(remoteHtml).not.toContain('Girar vista ampliada');
+
+      // El estado enviado a TV y jugadores remotos no lleva ningún giro
+      const stateShown = useGameStore.getState().game;
+      const tvState = filterStateForPlayers(stateShown);
+      const remoteState = filterStateForRemote(stateShown);
+      expect((tvState.spotlight as any)?.rotation).toBeUndefined();
+      expect((remoteState.spotlight as any)?.rotation).toBeUndefined();
+
+      // 4. Persistencia en localStorage desde Ajustes (0°, 90°, 180°, 270°)
+      setMasterSpotlightDefaultRotation(90);
+      expect(storageMap.get(SPOTLIGHT_ORIENTATION_STORAGE_KEY)).toBe('90');
+      expect(getMasterSpotlightDefaultRotation()).toBe(90);
+
+      const masterRotatedDefaultHtml = renderToStaticMarkup(
+        React.createElement(TokenSpotlightModal, { isMaster: true })
+      );
+      expect(masterRotatedDefaultHtml).toContain('data-spotlight-rotation="90"');
+      expect(masterRotatedDefaultHtml).toContain('rotate(90deg)');
+
+      // TV sigue viendo 0° aunque el máster tenga 90° por defecto
+      const tvStillZeroHtml = renderToStaticMarkup(
+        React.createElement(TokenSpotlightModal, { isMaster: false })
+      );
+      expect(tvStillZeroHtml).toContain('data-spotlight-rotation="0"');
+      expect(tvStillZeroHtml).toContain('rotate(0deg)');
+
+      // Ajustes (GridModal) incluye la opción "Vista ampliada: orientación por defecto" con los 4 ángulos
+      const gridHtml = renderToStaticMarkup(
+        React.createElement(GridModal, { isOpen: true, onClose: () => {} })
+      );
+      expect(gridHtml).toContain('Vista ampliada: orientación por defecto');
+      expect(gridHtml).toContain('0°');
+      expect(gridHtml).toContain('90°');
+      expect(gridHtml).toContain('180°');
+      expect(gridHtml).toContain('270°');
+
+      // Verificación del atajo de teclado R en el código de TokenSpotlightModal
+      const modalSrc = fs.readFileSync(
+        path.join(process.cwd(), 'src/ui/common/TokenSpotlightModal.tsx'),
+        'utf8'
+      );
+      expect(modalSrc).toContain("e.key === 'r' || e.key === 'R'");
+    } finally {
+      (globalThis as any).localStorage = prevStorage;
+    }
   });
 });

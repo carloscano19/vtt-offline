@@ -1,9 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { X, Tv, EyeOff, Loader2, ZoomIn } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { X, Tv, EyeOff, Loader2, ZoomIn, RotateCw } from 'lucide-react';
 import { useGameStore } from '../../stores/useGameStore';
 import { getAsset } from '../../db/dexie';
 import { syncChannel } from '../../modules/sync/syncChannel';
 import { applyChromaKeyToImageData } from '../../modules/filters/chromaKey';
+import {
+  getEffectiveSpotlightRotation,
+  getMasterSpotlightDefaultRotation
+} from '../../modules/settings/spotlightOrientation';
 import type { EntityChromaKey } from '../../types/entity';
 
 interface TokenSpotlightModalProps {
@@ -35,6 +39,10 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
   const [reloadCounter, setReloadCounter] = useState(0);
   const [media, setMedia] = useState<LoadedMedia | null>(null);
   const [loading, setLoading] = useState(false);
+  // Ángulo acumulado solo en el máster para que la transición de 270° -> 0° gire suavemente hacia delante (+90°)
+  const [masterRotationDeg, setMasterRotationDeg] = useState<number>(() =>
+    isMaster ? getMasterSpotlightDefaultRotation() : 0
+  );
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -45,6 +53,17 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
         (spotlight.showOnPlayers &&
           !(allowLocalDismiss && dismissedOpenedAt === spotlight.openedAt)))
   );
+
+  // Al abrir una vista ampliada en el máster, inicializar con la orientación por defecto (180° por defecto)
+  useEffect(() => {
+    if (!isVisible || !isMaster) return;
+    setMasterRotationDeg(getMasterSpotlightDefaultRotation());
+  }, [isVisible, isMaster, spotlight?.openedAt]);
+
+  const handleRotateMaster = useCallback(() => {
+    if (!isMaster) return;
+    setMasterRotationDeg((deg) => deg + 90);
+  }, [isMaster]);
 
   // Escuchar descargas de assets en segundo plano (TV y jugadores remotos)
   useEffect(() => {
@@ -223,7 +242,7 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
     };
   }, [isVisible, media, ckColor, ckTolerance]);
 
-  // Tecla Escape para cerrar (máster o cierre local en jugador remoto)
+  // Tecla Escape para cerrar y tecla R para girar 90° (solo máster)
   useEffect(() => {
     if (!isVisible || !spotlight) return;
     if (!isMaster && !allowLocalDismiss) return;
@@ -237,12 +256,35 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
         } else if (allowLocalDismiss) {
           setDismissedOpenedAt(spotlight.openedAt);
         }
+        return;
+      }
+
+      if (
+        isMaster &&
+        (e.key === 'r' || e.key === 'R') &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey
+      ) {
+        const target = e.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        handleRotateMaster();
       }
     };
 
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [isVisible, isMaster, allowLocalDismiss, spotlight, closeSpotlight]);
+  }, [isVisible, isMaster, allowLocalDismiss, spotlight, closeSpotlight, handleRotateMaster]);
 
   if (!isVisible || !spotlight) {
     return null;
@@ -250,6 +292,12 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
 
   const shouldShowName = isMaster || (tokenNameVisibility === 'all' && !entityHideName);
   const displayName = spotlight.name?.trim();
+  const effectiveRotation = getEffectiveSpotlightRotation(isMaster, masterRotationDeg);
+  const appliedTransformDeg = isMaster ? masterRotationDeg : 0;
+  const isSideways = effectiveRotation === 90 || effectiveRotation === 270;
+  const mediaSizeClass = isSideways
+    ? 'max-w-[70vh] max-h-[70vw] object-contain rounded-xl drop-shadow-[0_14px_45px_rgba(0,0,0,0.85)]'
+    : 'max-w-[84vw] max-h-[74vh] object-contain rounded-xl drop-shadow-[0_14px_45px_rgba(0,0,0,0.85)]';
 
   const handleBackdropClick = () => {
     if (isMaster) {
@@ -288,6 +336,20 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
           </div>
 
           <div className="pointer-events-auto flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleRotateMaster}
+              className="px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 bg-slate-900/95 hover:bg-slate-800 border border-slate-600 text-slate-100 shadow-xl transition-colors cursor-pointer"
+              title={`Girar 90° solo en pantalla del máster (atajo: R) · Actual: ${effectiveRotation}°`}
+              aria-label="Girar vista ampliada"
+            >
+              <RotateCw className="w-4 h-4 text-sky-400" />
+              <span>Girar</span>
+              <span className="text-[10px] font-mono text-slate-400 ml-0.5">
+                ({effectiveRotation}° · R)
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={() => setSpotlightShowOnPlayers(!spotlight.showOnPlayers)}
@@ -342,9 +404,16 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
         </button>
       ) : null}
 
-      {/* Contenedor central de la imagen / vídeo */}
+      {/* Contenedor central de la imagen / vídeo + nombre (gira junto con la imagen solo en máster) */}
       <div
-        className="flex flex-col items-center justify-center max-w-[88vw] max-h-[82vh] gap-4"
+        data-spotlight-content="true"
+        data-spotlight-rotation={effectiveRotation}
+        style={
+          isMaster
+            ? { transform: `rotate(${appliedTransformDeg}deg)` }
+            : { transform: 'rotate(0deg)' }
+        }
+        className="flex flex-col items-center justify-center max-w-[88vw] max-h-[82vh] gap-4 transition-transform duration-300 ease-out"
         onClick={(e) => e.stopPropagation()}
       >
         {loading ? (
@@ -367,7 +436,7 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
                 />
                 <canvas
                   ref={canvasRef}
-                  className="max-w-[84vw] max-h-[74vh] object-contain rounded-xl drop-shadow-[0_14px_45px_rgba(0,0,0,0.85)]"
+                  className={mediaSizeClass}
                 />
               </>
             ) : (
@@ -377,14 +446,14 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
                 loop
                 muted
                 playsInline
-                className="max-w-[84vw] max-h-[74vh] object-contain rounded-xl drop-shadow-[0_14px_45px_rgba(0,0,0,0.85)]"
+                className={mediaSizeClass}
               />
             )
           ) : (
             <img
               src={media.url}
               alt={shouldShowName && displayName ? displayName : 'Token ampliado'}
-              className="max-w-[84vw] max-h-[74vh] object-contain rounded-xl drop-shadow-[0_14px_45px_rgba(0,0,0,0.85)]"
+              className={mediaSizeClass}
               draggable={false}
             />
           )
@@ -394,7 +463,7 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
           </div>
         )}
 
-        {/* Pie con nombre del token (si procede mostrarlo) */}
+        {/* Pie con nombre del token (gira solidariamente con la imagen) */}
         {shouldShowName && displayName && (
           <div className="px-5 py-2 rounded-full bg-slate-900/90 border border-slate-700/80 text-white text-base font-bold tracking-wide shadow-2xl backdrop-blur-md">
             {displayName}
