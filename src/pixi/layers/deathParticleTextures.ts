@@ -13,7 +13,9 @@ export type DeathParticleTextureKey =
   | 'sleepZ'
   | 'stunStar'
   | 'poisonBubble'
-  | 'frostCrystal';
+  | 'frostCrystal'
+  | 'frostRim'
+  | 'flameTongue';
 
 const textureCache = new Map<DeathParticleTextureKey, Texture>();
 
@@ -178,12 +180,12 @@ function buildSmokePuffTexture(): Texture {
   const { canvas, ctx } = pair;
   // Nube orgánica formada por varios lóbulos difuminados (sin contorno circular)
   const puffs = [
-    { x: 30, y: 31, r: 21, a: 0.44 },
-    { x: 22, y: 27, r: 16, a: 0.34 },
-    { x: 40, y: 28, r: 17, a: 0.34 },
-    { x: 26, y: 39, r: 16, a: 0.3 },
-    { x: 38, y: 38, r: 15, a: 0.28 },
-    { x: 31, y: 21, r: 14, a: 0.28 }
+    { x: 30, y: 31, r: 22, a: 0.54 },
+    { x: 22, y: 27, r: 17, a: 0.42 },
+    { x: 40, y: 28, r: 18, a: 0.42 },
+    { x: 26, y: 39, r: 17, a: 0.38 },
+    { x: 38, y: 38, r: 16, a: 0.35 },
+    { x: 31, y: 21, r: 15, a: 0.35 }
   ];
   for (const p of puffs) {
     const grad = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r);
@@ -274,41 +276,50 @@ function buildIrregularStainTexture(): Texture {
 }
 
 function buildSleepZTexture(): Texture {
-  const pair = createCanvas(48, 48);
+  const pair = createCanvas(64, 64);
   if (!pair) return Texture.WHITE;
   const { canvas, ctx } = pair;
   ctx.save();
-  ctx.shadowColor = 'rgba(255,255,255,0.65)';
-  ctx.shadowBlur = 6;
-  ctx.fillStyle = 'rgba(255,255,255,0.96)';
-  ctx.font = 'bold 30px ui-sans-serif, system-ui, -apple-system, sans-serif';
+  ctx.font = '900 44px ui-sans-serif, system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('Z', 24, 25);
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  // Contorno suave oscuro para contraste sobre mapas claros y oscuros
+  ctx.shadowColor = 'rgba(15,23,60,0.75)';
+  ctx.shadowBlur = 5;
+  ctx.strokeStyle = 'rgba(20,25,62,0.92)';
+  ctx.lineWidth = 7;
+  ctx.strokeText('Z', 32, 34);
+  ctx.shadowColor = 'rgba(255,255,255,0.55)';
+  ctx.shadowBlur = 4;
+  ctx.fillStyle = 'rgba(255,255,255,0.99)';
+  ctx.fillText('Z', 32, 34);
   ctx.restore();
   return Texture.from(canvas);
 }
 
 function buildStunStarTexture(): Texture {
-  const pair = createCanvas(48, 48);
+  const pair = createCanvas(64, 64);
   if (!pair) return Texture.WHITE;
   const { canvas, ctx } = pair;
-  const cx = 24;
-  const cy = 24;
+  const cx = 32;
+  const cy = 32;
 
-  // Halo suave de fondo sin borde duro
-  const halo = ctx.createRadialGradient(cx, cy, 1, cx, cy, 20);
-  halo.addColorStop(0, 'rgba(255,255,255,0.65)');
-  halo.addColorStop(0.55, 'rgba(255,255,255,0.18)');
+  // Halo suave dorado-blanco de fondo sin borde duro
+  const halo = ctx.createRadialGradient(cx, cy, 2, cx, cy, 30);
+  halo.addColorStop(0, 'rgba(255,255,255,0.72)');
+  halo.addColorStop(0.58, 'rgba(255,240,180,0.24)');
   halo.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = halo;
-  ctx.fillRect(0, 0, 48, 48);
+  ctx.fillRect(0, 0, 64, 64);
 
-  // Estrella de 5 puntas ligeramente redondeada
+  // Estrella grande de 5 puntas (ocupa casi todo el canvas para lectura clara a 100%)
+  ctx.save();
   ctx.beginPath();
   const spikes = 5;
-  const outerR = 14;
-  const innerR = 6;
+  const outerR = 26;
+  const innerR = 11.5;
   for (let i = 0; i < spikes * 2; i++) {
     const rad = i % 2 === 0 ? outerR : innerR;
     const ang = (i * Math.PI) / spikes - Math.PI / 2;
@@ -318,79 +329,205 @@ function buildStunStarTexture(): Texture {
     else ctx.lineTo(x, y);
   }
   ctx.closePath();
-  ctx.fillStyle = 'rgba(255,255,255,0.96)';
+  ctx.lineJoin = 'round';
+  ctx.shadowColor = 'rgba(60,30,0,0.75)';
+  ctx.shadowBlur = 4;
+  ctx.strokeStyle = 'rgba(92,48,0,0.85)';
+  ctx.lineWidth = 3.2;
+  ctx.stroke();
+
+  const starGrad = ctx.createRadialGradient(cx - 3, cy - 3, 2, cx, cy, outerR);
+  starGrad.addColorStop(0, 'rgba(255,255,255,1)');
+  starGrad.addColorStop(0.55, 'rgba(255,252,230,0.98)');
+  starGrad.addColorStop(1, 'rgba(255,236,160,0.95)');
+  ctx.fillStyle = starGrad;
   ctx.fill();
+  ctx.restore();
   return Texture.from(canvas);
 }
 
 function buildPoisonBubbleTexture(): Texture {
-  const pair = createCanvas(48, 48);
+  const pair = createCanvas(64, 64);
   if (!pair) return Texture.WHITE;
   const { canvas, ctx } = pair;
-  const cx = 24;
-  const cy = 24;
+  const cx = 32;
+  const cy = 32;
 
-  // Burbuja translúcida con borde suave difuminado (sin línea geométrica dura)
-  const grad = ctx.createRadialGradient(cx - 3, cy - 3, 2, cx, cy, 18);
-  grad.addColorStop(0, 'rgba(255,255,255,0.22)');
-  grad.addColorStop(0.55, 'rgba(255,255,255,0.34)');
-  grad.addColorStop(0.8, 'rgba(255,255,255,0.82)');
-  grad.addColorStop(0.94, 'rgba(255,255,255,0.3)');
+  // Sombra sutil exterior para destacar en mapas claros
+  const shadow = ctx.createRadialGradient(cx, cy, 18, cx, cy, 29);
+  shadow.addColorStop(0, 'rgba(18,45,10,0.45)');
+  shadow.addColorStop(0.75, 'rgba(18,45,10,0.18)');
+  shadow.addColorStop(1, 'rgba(18,45,10,0)');
+  ctx.fillStyle = shadow;
+  ctx.beginPath();
+  ctx.arc(cx, cy, 29, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Burbuja orgánica translúcida con borde brillante suave y volumen visible
+  const grad = ctx.createRadialGradient(cx - 5, cy - 5, 3, cx, cy, 25);
+  grad.addColorStop(0, 'rgba(255,255,255,0.42)');
+  grad.addColorStop(0.58, 'rgba(255,255,255,0.52)');
+  grad.addColorStop(0.82, 'rgba(255,255,255,0.96)');
+  grad.addColorStop(0.95, 'rgba(255,255,255,0.42)');
   grad.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = grad;
   ctx.beginPath();
-  ctx.arc(cx, cy, 18, 0, Math.PI * 2);
+  ctx.arc(cx, cy, 25, 0, Math.PI * 2);
   ctx.fill();
 
-  // Reflejo especular suave en esquina superior izquierda
-  const spec = ctx.createRadialGradient(18, 17, 0.5, 18, 17, 5);
-  spec.addColorStop(0, 'rgba(255,255,255,0.95)');
+  // Reflejo especular nítido superior izquierdo
+  const spec = ctx.createRadialGradient(23, 21, 1, 23, 21, 7.5);
+  spec.addColorStop(0, 'rgba(255,255,255,1)');
+  spec.addColorStop(0.55, 'rgba(255,255,255,0.55)');
   spec.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = spec;
   ctx.beginPath();
-  ctx.arc(18, 17, 5, 0, Math.PI * 2);
+  ctx.arc(23, 21, 7.5, 0, Math.PI * 2);
   ctx.fill();
 
   return Texture.from(canvas);
 }
 
 function buildFrostCrystalTexture(): Texture {
-  const pair = createCanvas(48, 48);
+  const pair = createCanvas(64, 64);
   if (!pair) return Texture.WHITE;
   const { canvas, ctx } = pair;
-  const cx = 24;
-  const cy = 24;
+  const cx = 32;
+  const cy = 32;
 
   // Resplandor central helado suave
-  const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, 18);
-  glow.addColorStop(0, 'rgba(255,255,255,0.85)');
-  glow.addColorStop(0.45, 'rgba(255,255,255,0.28)');
+  const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, 26);
+  glow.addColorStop(0, 'rgba(255,255,255,0.95)');
+  glow.addColorStop(0.42, 'rgba(215,242,255,0.48)');
   glow.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = glow;
-  ctx.fillRect(0, 0, 48, 48);
+  ctx.fillRect(0, 0, 64, 64);
 
-  // 6 puntas cristalinas finas con pequeñas ramificaciones
-  ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+  // 6 puntas cristalinas bien definidas con ramificaciones
+  ctx.strokeStyle = 'rgba(255,255,255,0.98)';
   ctx.lineCap = 'round';
   for (let i = 0; i < 6; i++) {
     const a = (i / 6) * Math.PI * 2;
-    const len = 15;
-    ctx.lineWidth = 1.8;
+    const len = 23;
+    ctx.lineWidth = 2.6;
     ctx.beginPath();
     ctx.moveTo(cx, cy);
     ctx.lineTo(cx + Math.cos(a) * len, cy + Math.sin(a) * len);
     ctx.stroke();
 
-    const midX = cx + Math.cos(a) * 9;
-    const midY = cy + Math.sin(a) * 9;
-    ctx.lineWidth = 1.2;
+    const midX = cx + Math.cos(a) * 14;
+    const midY = cy + Math.sin(a) * 14;
+    ctx.lineWidth = 1.8;
     for (const side of [-0.65, 0.65]) {
       ctx.beginPath();
       ctx.moveTo(midX, midY);
-      ctx.lineTo(midX + Math.cos(a + side) * 4.5, midY + Math.sin(a + side) * 4.5);
+      ctx.lineTo(midX + Math.cos(a + side) * 7, midY + Math.sin(a + side) * 7);
       ctx.stroke();
     }
   }
+  return Texture.from(canvas);
+}
+
+function buildFrostRimTexture(): Texture {
+  const pair = createCanvas(64, 64);
+  if (!pair) return Texture.WHITE;
+  const { canvas, ctx } = pair;
+  const cx = 32;
+  const cy = 32;
+
+  // Halo helado exterior suave
+  const outer = ctx.createRadialGradient(cx, cy, 4, cx, cy, 30);
+  outer.addColorStop(0, 'rgba(235,248,255,0.88)');
+  outer.addColorStop(0.55, 'rgba(145,215,255,0.52)');
+  outer.addColorStop(0.85, 'rgba(110,195,255,0.18)');
+  outer.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = outer;
+  ctx.fillRect(0, 0, 64, 64);
+
+  // Escarcha irregular cristalina (polígono orgánico con facetas agudas)
+  drawOrganicPolygon(
+    ctx,
+    cx,
+    cy,
+    20,
+    15,
+    [
+      { freq: 3, amp: 0.24, phase: 0.3 },
+      { freq: 5, amp: 0.2, phase: 1.4 },
+      { freq: 7, amp: 0.14, phase: 2.6 }
+    ],
+    32
+  );
+  const iceGrad = ctx.createRadialGradient(cx - 2, cy - 2, 2, cx, cy, 24);
+  iceGrad.addColorStop(0, 'rgba(255,255,255,0.98)');
+  iceGrad.addColorStop(0.55, 'rgba(215,244,255,0.86)');
+  iceGrad.addColorStop(0.88, 'rgba(140,212,255,0.45)');
+  iceGrad.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = iceGrad;
+  ctx.fill();
+
+  // Aristas cristalinas internas
+  ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+  ctx.lineWidth = 1.6;
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + 0.35;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(a) * 16, cy + Math.sin(a) * 12);
+    ctx.stroke();
+  }
+  return Texture.from(canvas);
+}
+
+function buildFlameTongueTexture(): Texture {
+  const pair = createCanvas(64, 96);
+  if (!pair) return Texture.WHITE;
+  const { canvas, ctx } = pair;
+
+  // Halo cálido exterior difuminado (borde suave sin contorno geométrico)
+  const glow = ctx.createRadialGradient(32, 62, 4, 32, 54, 36);
+  glow.addColorStop(0, 'rgba(255,140,25,0.62)');
+  glow.addColorStop(0.55, 'rgba(225,70,12,0.3)');
+  glow.addColorStop(1, 'rgba(200,40,0,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, 64, 96);
+
+  // Cuerpo exterior de la lengua de fuego (forma orgánica asimétrica)
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(32, 6);
+  ctx.bezierCurveTo(42, 24, 54, 42, 52, 64);
+  ctx.bezierCurveTo(50, 82, 42, 88, 32, 88);
+  ctx.bezierCurveTo(21, 88, 12, 81, 12, 63);
+  ctx.bezierCurveTo(11, 44, 24, 28, 32, 6);
+  ctx.closePath();
+  const outerGrad = ctx.createLinearGradient(32, 8, 32, 88);
+  outerGrad.addColorStop(0, 'rgba(255,170,35,0.12)');
+  outerGrad.addColorStop(0.28, 'rgba(245,98,18,0.92)');
+  outerGrad.addColorStop(0.7, 'rgba(255,136,24,0.96)');
+  outerGrad.addColorStop(0.94, 'rgba(200,52,10,0.68)');
+  outerGrad.addColorStop(1, 'rgba(180,35,5,0)');
+  ctx.fillStyle = outerGrad;
+  ctx.fill();
+
+  // Núcleo interior brillante amarillo-blanco
+  ctx.beginPath();
+  ctx.moveTo(32, 26);
+  ctx.bezierCurveTo(40, 42, 44, 56, 42, 70);
+  ctx.bezierCurveTo(40, 80, 36, 83, 32, 83);
+  ctx.bezierCurveTo(27, 83, 22, 78, 22, 68);
+  ctx.bezierCurveTo(21, 54, 26, 42, 32, 26);
+  ctx.closePath();
+  const innerGrad = ctx.createLinearGradient(32, 26, 32, 83);
+  innerGrad.addColorStop(0, 'rgba(255,230,115,0.35)');
+  innerGrad.addColorStop(0.35, 'rgba(255,235,145,0.95)');
+  innerGrad.addColorStop(0.75, 'rgba(255,250,210,0.98)');
+  innerGrad.addColorStop(1, 'rgba(255,180,60,0.1)');
+  ctx.fillStyle = innerGrad;
+  ctx.fill();
+  ctx.restore();
+
   return Texture.from(canvas);
 }
 
@@ -438,6 +575,12 @@ export function getDeathParticleTexture(key: DeathParticleTextureKey): Texture {
       break;
     case 'frostCrystal':
       tex = buildFrostCrystalTexture();
+      break;
+    case 'frostRim':
+      tex = buildFrostRimTexture();
+      break;
+    case 'flameTongue':
+      tex = buildFlameTongueTexture();
       break;
   }
 

@@ -600,6 +600,19 @@ export function normalizeGameState(game: GameState): GameState {
         game.statusAnimationsIntensity === 'low' || game.statusAnimationsIntensity === 'high'
           ? game.statusAnimationsIntensity
           : 'medium',
+      statusUsageCounts: (() => {
+        const raw = (game as any).statusUsageCounts;
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+        const clean: Record<string, number> = {};
+        for (const [k, v] of Object.entries(raw)) {
+          const key = typeof k === 'string' ? k.trim() : '';
+          const num = Number(v);
+          if (key && Number.isFinite(num) && num > 0) {
+            clean[key] = Math.floor(num);
+          }
+        }
+        return clean;
+      })(),
       partyStatus: normalizePartyStatus(game.partyStatus),
       cloudSavedId: game.cloudSavedId ?? null,
       cloudSavedName: game.cloudSavedName ?? null,

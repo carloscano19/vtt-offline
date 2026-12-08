@@ -22,9 +22,29 @@ export const STATUS_DEGRADE_HALF_FPS = 30;
 export const STATUS_STATIC_TINT_ONLY_FPS = 20;
 
 const INTENSITY_SCALE: Record<StatusAnimationIntensity, number> = {
-  low: 0.55,
-  medium: 0.85,
+  low: 0.65,
+  medium: 0.92,
   high: 1.0
+};
+
+/** Multiplicador de frecuencia de emisión (Media ≈ antigua Alta; Alta aún más vistosa). */
+const INTENSITY_RATE_SCALE: Record<StatusAnimationIntensity, number> = {
+  low: 0.72,
+  medium: 1.15,
+  high: 1.48
+};
+
+/** Multiplicador visual de tamaño por intensidad para lectura clara a zoom 100 % y TV. */
+const INTENSITY_VISUAL_SCALE: Record<StatusAnimationIntensity, number> = {
+  low: 0.88,
+  medium: 1.08,
+  high: 1.24
+};
+
+const INTENSITY_ALPHA_SCALE: Record<StatusAnimationIntensity, number> = {
+  low: 0.85,
+  medium: 1.0,
+  high: 1.08
 };
 
 export interface StatusEffectsMetrics {
@@ -105,14 +125,14 @@ export function computeStatusParticleCapForToken(
 
 /**
  * Calcula el tinte estático combinado sobre el sprite del token para estados que tiñen el cuerpo
- * (Congelado -> azul helado; Envenenado -> leve tinte verdoso).
+ * (Congelado -> azul helado marcado; Envenenado -> tinte verdoso tóxico visible).
  */
 export function computeCombinedStatusTint(statuses: readonly AnimatedStatusKind[]): number | null {
   const hasFreeze = statuses.includes('freeze');
   const hasPoison = statuses.includes('poison');
-  if (hasFreeze && hasPoison) return 0xaddbd0;
-  if (hasFreeze) return 0x9cd3f5;
-  if (hasPoison) return 0xbde3a8;
+  if (hasFreeze && hasPoison) return 0x52ccad;
+  if (hasFreeze) return 0x4fb8ff;
+  if (hasPoison) return 0x68d64c;
   return null;
 }
 
@@ -551,7 +571,12 @@ export class StatusEffectsLayer extends Container {
   ): number {
     if (maxSpawn <= 0) return 0;
     const r = st.radius;
-    const rateMult = INTENSITY_SCALE[this.intensity] * (this.getQualityTier() === 'half' ? 0.55 : 1.0);
+    const isHalfTier = this.getQualityTier() === 'half';
+    const rateMult =
+      (INTENSITY_RATE_SCALE[this.intensity] ?? INTENSITY_RATE_SCALE.medium) *
+      (isHalfTier ? 0.55 : 1.0);
+    const visScale = INTENSITY_VISUAL_SCALE[this.intensity] ?? INTENSITY_VISUAL_SCALE.medium;
+    const alphaScale = INTENSITY_ALPHA_SCALE[this.intensity] ?? 1.0;
     let spawned = 0;
 
     const push = (
@@ -561,7 +586,11 @@ export class StatusEffectsLayer extends Container {
     ): boolean => {
       if (spawned >= maxSpawn) return false;
       const sprite = this.acquireSprite(textureKey, additive);
-      const p: StatusParticle = { ...init, sprite };
+      const p: StatusParticle = {
+        ...init,
+        baseAlpha: Math.min(1, init.baseAlpha * alphaScale),
+        sprite
+      };
       st.particles.push(p);
       this.updateParticleVisual(st, p, 0);
       spawned++;
@@ -569,25 +598,25 @@ export class StatusEffectsLayer extends Container {
     };
 
     if (kind === 'sleep') {
-      // Dormido: "Z z z" subiendo en diagonal desde la cabeza, creciendo y desvaneciéndose
+      // Dormido: "Z z z" grandes y continuas subiendo en diagonal desde la cabeza
       st.emitTimers.sleep -= dt;
       const current = this.countKind(st, 'sleep');
-      const targetMax = Math.min(quota, Math.max(2, Math.round(4 * rateMult)));
+      const targetMax = Math.min(quota, Math.max(3, Math.round(4.5 * rateMult)));
       if (st.emitTimers.sleep <= 0 && current < targetMax) {
-        st.emitTimers.sleep = 0.65 / Math.max(0.5, rateMult);
+        st.emitTimers.sleep = 0.48 / Math.max(0.55, rateMult);
         push('sleepZ', false, {
           kind: 'sleep',
           subKind: 'sleep_z',
-          lx: r * (0.18 + this.rand() * 0.16),
-          ly: -r * (0.68 + this.rand() * 0.12),
-          vx: r * (0.34 + this.rand() * 0.12),
-          vy: -r * (0.58 + this.rand() * 0.14),
+          lx: r * (0.2 + this.rand() * 0.16),
+          ly: -r * (0.64 + this.rand() * 0.14),
+          vx: r * (0.36 + this.rand() * 0.12),
+          vy: -r * (0.62 + this.rand() * 0.14),
           age: 0,
-          life: 1.95 + this.rand() * 0.35,
-          baseSize: Math.max(10, r * 0.42),
+          life: 2.1 + this.rand() * 0.35,
+          baseSize: Math.max(16, r * 0.62 * visScale),
           aspect: 1,
-          baseAlpha: 0.9,
-          color: this.rand() > 0.4 ? 0xc7d2fe : 0xe0e7ff,
+          baseAlpha: 0.98,
+          color: this.rand() > 0.35 ? 0xe0e7ff : 0xc7d2fe,
           rotation: -0.14 + (this.rand() - 0.5) * 0.2,
           spin: (this.rand() - 0.5) * 0.35,
           gravity: 0,
@@ -600,26 +629,26 @@ export class StatusEffectsLayer extends Container {
         });
       }
     } else if (kind === 'stun') {
-      // Aturdido: 3 estrellitas girando en círculo sobre la cabeza
+      // Aturdido: 3 estrellas bien visibles (~25 % del tamaño del token) orbitando sobre la cabeza
       const existingStars = this.countKind(st, 'stun', 'stun_star');
       const needed = Math.min(3, quota) - existingStars;
       for (let i = 0; i < needed && spawned < maxSpawn; i++) {
         const slot = (existingStars + i) % 3;
-        push('stunStar', true, {
+        push('stunStar', false, {
           kind: 'stun',
           subKind: 'stun_star',
           lx: 0,
-          ly: -r * 0.92,
+          ly: -r * 0.88,
           vx: 0,
           vy: 0,
           age: 0,
           life: 9999, // Persistente mientras dure el estado
-          baseSize: Math.max(9, r * 0.36),
+          baseSize: Math.max(16, r * 0.52 * visScale),
           aspect: 1,
-          baseAlpha: 0.92,
-          color: slot === 1 ? 0xfef3c7 : 0xf3d478,
+          baseAlpha: 0.98,
+          color: slot === 1 ? 0xfff59d : 0xfde047,
           rotation: 0,
-          spin: 2.2,
+          spin: 2.3,
           gravity: 0,
           phase: (slot / 3) * Math.PI * 2,
           orbitIndex: slot,
@@ -630,26 +659,26 @@ export class StatusEffectsLayer extends Container {
         });
       }
     } else if (kind === 'freeze') {
-      // Congelado: borde orgánico de escarcha + destellos cristalinos ocasionales
-      const rimTarget = Math.min(Math.max(2, quota - 2), Math.max(3, Math.round(6 * rateMult)));
+      // Congelado: borde visible de escarcha rodeando todo el token + destellos cristalinos
+      const rimTarget = Math.min(Math.max(4, quota - 2), Math.max(6, Math.round(8.5 * rateMult)));
       const currentRim = this.countKind(st, 'freeze', 'frost_rim');
       if (currentRim < rimTarget) {
-        const ang = ((currentRim + this.rand() * 0.6) / Math.max(1, rimTarget)) * Math.PI * 2;
-        push('frostCrystal', false, {
+        const ang = ((currentRim + this.rand() * 0.35) / Math.max(1, rimTarget)) * Math.PI * 2;
+        push('frostRim', false, {
           kind: 'freeze',
           subKind: 'frost_rim',
-          lx: Math.cos(ang) * r * (0.82 + this.rand() * 0.14),
-          ly: Math.sin(ang) * r * (0.82 + this.rand() * 0.14),
+          lx: Math.cos(ang) * r * (0.9 + this.rand() * 0.1),
+          ly: Math.sin(ang) * r * (0.9 + this.rand() * 0.1),
           vx: 0,
           vy: 0,
           age: 0,
-          life: 2.4 + this.rand() * 1.4,
-          baseSize: Math.max(9, r * (0.34 + this.rand() * 0.16)),
-          aspect: 1,
-          baseAlpha: 0.58 + this.rand() * 0.22,
-          color: this.rand() > 0.4 ? 0xdbeeff : 0xa5d5f0,
-          rotation: this.rand() * Math.PI * 2,
-          spin: (this.rand() - 0.5) * 0.25,
+          life: 2.6 + this.rand() * 1.4,
+          baseSize: Math.max(16, r * (0.5 + this.rand() * 0.16) * visScale),
+          aspect: 1.15,
+          baseAlpha: 0.82 + this.rand() * 0.14,
+          color: this.rand() > 0.35 ? 0xdcf4ff : 0x8ad8ff,
+          rotation: ang + Math.PI / 2 + (this.rand() - 0.5) * 0.4,
+          spin: (this.rand() - 0.5) * 0.16,
           gravity: 0,
           phase: this.rand() * Math.PI * 2,
           orbitIndex: 0,
@@ -660,10 +689,10 @@ export class StatusEffectsLayer extends Container {
         });
       }
       st.emitTimers.freeze -= dt;
-      if (st.emitTimers.freeze <= 0 && this.countKind(st, 'freeze', 'frost_glint') < 2) {
-        st.emitTimers.freeze = 0.75 + this.rand() * 0.9;
+      if (st.emitTimers.freeze <= 0 && this.countKind(st, 'freeze', 'frost_glint') < 3) {
+        st.emitTimers.freeze = (0.55 + this.rand() * 0.55) / Math.max(0.6, rateMult);
         const ang = this.rand() * Math.PI * 2;
-        const dist = r * (0.3 + this.rand() * 0.65);
+        const dist = r * (0.28 + this.rand() * 0.7);
         push('frostCrystal', true, {
           kind: 'freeze',
           subKind: 'frost_glint',
@@ -672,13 +701,13 @@ export class StatusEffectsLayer extends Container {
           vx: 0,
           vy: -r * 0.08,
           age: 0,
-          life: 0.65 + this.rand() * 0.35,
-          baseSize: Math.max(8, r * (0.32 + this.rand() * 0.22)),
+          life: 0.72 + this.rand() * 0.35,
+          baseSize: Math.max(14, r * (0.44 + this.rand() * 0.22) * visScale),
           aspect: 1,
-          baseAlpha: 0.88,
-          color: 0xeef8ff,
+          baseAlpha: 0.98,
+          color: 0xf0faff,
           rotation: this.rand() * Math.PI,
-          spin: 1.4,
+          spin: 1.5,
           gravity: 0,
           phase: 0,
           orbitIndex: 0,
@@ -689,25 +718,28 @@ export class StatusEffectsLayer extends Container {
         });
       }
     } else if (kind === 'poison') {
-      // Envenenado: burbujas verdes que suben y explotan + leve neblina tóxica
+      // Envenenado: burbujas verdes continuas (6–10 a la vez) de varios tamaños que suben y explotan
       st.emitTimers.poison -= dt;
       const current = this.countKind(st, 'poison');
       if (st.emitTimers.poison <= 0 && current < quota) {
-        st.emitTimers.poison = (0.28 + this.rand() * 0.16) / Math.max(0.45, rateMult);
-        const isMist = this.rand() < 0.26;
-        push(isMist ? 'smokePuff' : 'poisonBubble', !isMist && this.rand() < 0.35, {
+        st.emitTimers.poison = (0.15 + this.rand() * 0.07) / Math.max(0.55, rateMult);
+        const currentMist = this.countKind(st, 'poison', 'poison_mist');
+        const isMist = currentMist < 2 && this.rand() < 0.14;
+        push(isMist ? 'smokePuff' : 'poisonBubble', false, {
           kind: 'poison',
           subKind: isMist ? 'poison_mist' : 'poison_bubble',
-          lx: (this.rand() - 0.5) * r * 1.25,
-          ly: r * (0.15 + this.rand() * 0.45),
-          vx: (this.rand() - 0.5) * r * 0.18,
-          vy: -r * (isMist ? 0.45 : 0.65 + this.rand() * 0.35),
+          lx: (this.rand() - 0.5) * r * 1.45,
+          ly: r * (0.05 + this.rand() * 0.55),
+          vx: (this.rand() - 0.5) * r * 0.2,
+          vy: -r * (isMist ? 0.45 : 0.62 + this.rand() * 0.36),
           age: 0,
-          life: isMist ? 1.4 + this.rand() * 0.5 : 0.95 + this.rand() * 0.55,
-          baseSize: isMist ? r * (0.42 + this.rand() * 0.22) : Math.max(6, r * (0.18 + this.rand() * 0.16)),
+          life: isMist ? 1.5 + this.rand() * 0.45 : 1.2 + this.rand() * 0.55,
+          baseSize: isMist
+            ? Math.max(16, r * (0.56 + this.rand() * 0.24) * visScale)
+            : Math.max(9, r * (0.22 + this.rand() * 0.24) * visScale),
           aspect: 1,
-          baseAlpha: isMist ? 0.3 : 0.82,
-          color: isMist ? 0x5c7d2c : this.rand() > 0.4 ? 0x86b042 : 0xa5c962,
+          baseAlpha: isMist ? 0.42 : 0.94,
+          color: isMist ? 0x4ca626 : this.rand() > 0.45 ? 0x62de38 : this.rand() > 0.5 ? 0x8ef052 : 0x3ec225,
           rotation: this.rand() * Math.PI * 2,
           spin: (this.rand() - 0.5) * 1.2,
           gravity: 0,
@@ -720,30 +752,35 @@ export class StatusEffectsLayer extends Container {
         });
       }
     } else if (kind === 'burn') {
-      // Quemado: llamitas naranjas en la base, brasas que suben y humo gris suave
+      // Quemado: llamas naranjas bien visibles desde la base hasta ~40 % del token + humo gris por encima + brasas
       st.emitTimers.burn -= dt;
       const current = this.countKind(st, 'burn');
       if (st.emitTimers.burn <= 0 && current < quota) {
-        st.emitTimers.burn = (0.14 + this.rand() * 0.08) / Math.max(0.45, rateMult);
+        st.emitTimers.burn = (0.11 + this.rand() * 0.05) / Math.max(0.55, rateMult);
+        const flames = this.countKind(st, 'burn', 'burn_flame');
+        const smokes = this.countKind(st, 'burn', 'burn_smoke');
         const roll = this.rand();
-        if (roll < 0.45) {
-          // Llamita naranja suave en la base del token
-          const flamePalette = [0xd96b27, 0xe89b3c, 0xf2cf85, 0xc24f1d];
-          push('smokePuff', true, {
+        const spawnFlame = flames < 3 || (roll < 0.52 && smokes >= 2);
+        const spawnSmoke = !spawnFlame && (smokes < 2 || roll < 0.82);
+
+        if (spawnFlame) {
+          // Lengua de llama naranja-amarilla subiendo desde la base hasta ~40 % de la altura del token
+          const flameTint = [0xffffff, 0xffe9bd, 0xffd28a, 0xffb866];
+          push('flameTongue', false, {
             kind: 'burn',
             subKind: 'burn_flame',
-            lx: (this.rand() - 0.5) * r * 1.1,
-            ly: r * (0.35 + this.rand() * 0.32),
-            vx: (this.rand() - 0.5) * r * 0.22,
-            vy: -r * (0.75 + this.rand() * 0.45),
+            lx: (this.rand() - 0.5) * r * 1.22,
+            ly: r * (0.42 + this.rand() * 0.3),
+            vx: (this.rand() - 0.5) * r * 0.16,
+            vy: -r * (0.98 + this.rand() * 0.42),
             age: 0,
-            life: 0.48 + this.rand() * 0.3,
-            baseSize: Math.max(10, r * (0.34 + this.rand() * 0.24)),
-            aspect: 0.82,
-            baseAlpha: 0.72,
-            color: flamePalette[Math.floor(this.rand() * flamePalette.length)],
-            rotation: (this.rand() - 0.5) * 0.5,
-            spin: (this.rand() - 0.5) * 2.2,
+            life: 0.58 + this.rand() * 0.28,
+            baseSize: Math.max(20, r * (0.64 + this.rand() * 0.26) * visScale),
+            aspect: 0.68,
+            baseAlpha: 0.94,
+            color: flameTint[Math.floor(this.rand() * flameTint.length)],
+            rotation: (this.rand() - 0.5) * 0.22,
+            spin: (this.rand() - 0.5) * 0.65,
             gravity: 0,
             phase: this.rand() * Math.PI * 2,
             orbitIndex: 0,
@@ -752,23 +789,23 @@ export class StatusEffectsLayer extends Container {
             worldY: 0,
             floorYOffset: 0
           });
-        } else if (roll < 0.76) {
-          // Brasa ascendente
-          push('sparkStreak', true, {
+        } else if (spawnSmoke) {
+          // Humo gris claramente visible elevándose por encima de las llamas y la cabeza
+          push('smokePuff', false, {
             kind: 'burn',
-            subKind: 'burn_ember',
-            lx: (this.rand() - 0.5) * r * 1.15,
-            ly: r * (0.1 + this.rand() * 0.45),
-            vx: (this.rand() - 0.5) * r * 0.38,
-            vy: -r * (0.95 + this.rand() * 0.65),
+            subKind: 'burn_smoke',
+            lx: (this.rand() - 0.5) * r * 1.0,
+            ly: -r * (0.12 + this.rand() * 0.42),
+            vx: (this.rand() - 0.5) * r * 0.22,
+            vy: -r * (0.76 + this.rand() * 0.34),
             age: 0,
-            life: 0.75 + this.rand() * 0.55,
-            baseSize: Math.max(4, r * (0.1 + this.rand() * 0.08)),
-            aspect: 1.9,
-            baseAlpha: 0.9,
-            color: this.rand() > 0.4 ? 0xf2cf85 : 0xe07b2e,
-            rotation: -Math.PI / 2,
-            spin: (this.rand() - 0.5) * 3,
+            life: 1.4 + this.rand() * 0.55,
+            baseSize: Math.max(18, r * (0.6 + this.rand() * 0.28) * visScale),
+            aspect: 1.08,
+            baseAlpha: 0.62,
+            color: this.rand() > 0.45 ? 0x4b4846 : 0x363331,
+            rotation: this.rand() * Math.PI * 2,
+            spin: (this.rand() - 0.5) * 1.0,
             gravity: 0,
             phase: this.rand() * Math.PI * 2,
             orbitIndex: 0,
@@ -778,22 +815,22 @@ export class StatusEffectsLayer extends Container {
             floorYOffset: 0
           });
         } else {
-          // Humo gris suave subiendo por encima
-          push('smokePuff', false, {
+          // Brasa ascendente brillante
+          push('sparkStreak', true, {
             kind: 'burn',
-            subKind: 'burn_smoke',
-            lx: (this.rand() - 0.5) * r * 0.9,
-            ly: -r * (0.1 + this.rand() * 0.35),
-            vx: (this.rand() - 0.5) * r * 0.25,
-            vy: -r * (0.55 + this.rand() * 0.35),
+            subKind: 'burn_ember',
+            lx: (this.rand() - 0.5) * r * 1.25,
+            ly: r * (0.05 + this.rand() * 0.48),
+            vx: (this.rand() - 0.5) * r * 0.42,
+            vy: -r * (1.1 + this.rand() * 0.65),
             age: 0,
-            life: 1.25 + this.rand() * 0.55,
-            baseSize: Math.max(12, r * (0.45 + this.rand() * 0.25)),
-            aspect: 1.05,
-            baseAlpha: 0.36,
-            color: this.rand() > 0.5 ? 0x454240 : 0x2e2c2a,
-            rotation: this.rand() * Math.PI * 2,
-            spin: (this.rand() - 0.5) * 1.1,
+            life: 0.75 + this.rand() * 0.5,
+            baseSize: Math.max(6, r * (0.14 + this.rand() * 0.08) * visScale),
+            aspect: 2.0,
+            baseAlpha: 0.96,
+            color: this.rand() > 0.4 ? 0xfde047 : 0xf97316,
+            rotation: -Math.PI / 2,
+            spin: (this.rand() - 0.5) * 3,
             gravity: 0,
             phase: this.rand() * Math.PI * 2,
             orbitIndex: 0,
@@ -805,34 +842,34 @@ export class StatusEffectsLayer extends Container {
         }
       }
     } else if (kind === 'bleed') {
-      // Sangrando: gotas rojo oscuro que caen con gravedad y dejan manchita en el suelo
+      // Sangrando: gotas más grandes y frecuentes (~1 cada 0,4 s) que dejan mancha visible en el suelo
       st.emitTimers.bleed -= dt;
       const current = this.countKind(st, 'bleed');
       if (st.emitTimers.bleed <= 0 && current < quota) {
-        st.emitTimers.bleed = (0.32 + this.rand() * 0.24) / Math.max(0.45, rateMult);
-        const darkBlood = [0x4a090c, 0x610e12, 0x731418, 0x540b0e];
+        st.emitTimers.bleed = (0.42 + this.rand() * 0.08) / Math.max(0.55, rateMult);
+        const darkBlood = [0x8f0d14, 0xa8121a, 0x780a10, 0x991017];
         push('bloodDrop', false, {
           kind: 'bleed',
           subKind: 'bleed_drop',
-          lx: (this.rand() - 0.5) * r * 1.15,
-          ly: (this.rand() - 0.35) * r * 0.65,
+          lx: (this.rand() - 0.5) * r * 1.25,
+          ly: (this.rand() - 0.35) * r * 0.62,
           vx: (this.rand() - 0.5) * r * 0.24,
-          vy: r * (0.2 + this.rand() * 0.25),
+          vy: r * (0.24 + this.rand() * 0.26),
           age: 0,
-          life: 0.65 + this.rand() * 0.25,
-          baseSize: Math.max(4, r * (0.14 + this.rand() * 0.1)),
-          aspect: 1.45,
-          baseAlpha: 0.9,
+          life: 0.72 + this.rand() * 0.22,
+          baseSize: Math.max(8, r * (0.24 + this.rand() * 0.11) * visScale),
+          aspect: 1.55,
+          baseAlpha: 0.96,
           color: darkBlood[Math.floor(this.rand() * darkBlood.length)],
           rotation: Math.PI / 2,
           spin: 0,
-          gravity: r * 5.8,
+          gravity: r * 5.6,
           phase: 0,
           orbitIndex: 0,
           worldAnchored: false,
           worldX: 0,
           worldY: 0,
-          floorYOffset: r * (0.68 + this.rand() * 0.35)
+          floorYOffset: r * (0.72 + this.rand() * 0.34)
         });
       }
     }
@@ -846,30 +883,31 @@ export class StatusEffectsLayer extends Container {
     const sp = p.sprite;
 
     if (p.subKind === 'stun_star') {
+      const visScale = INTENSITY_VISUAL_SCALE[this.intensity] ?? INTENSITY_VISUAL_SCALE.medium;
       const ang = st.elapsed * 3.1 + p.phase;
-      const orbitRx = r * 0.62;
-      const orbitRy = r * 0.2;
+      const orbitRx = r * 0.72;
+      const orbitRy = r * 0.24;
       const ox = Math.cos(ang) * orbitRx;
-      const oy = -r * 0.92 + Math.sin(ang) * orbitRy;
-      const depthScale = 0.8 + (Math.sin(ang) + 1) * 0.18;
-      const sz = p.baseSize * depthScale;
+      const oy = -r * 0.88 + Math.sin(ang) * orbitRy;
+      const depthScale = 0.88 + (Math.sin(ang) + 1) * 0.14;
+      const sz = Math.max(16, r * 0.52 * visScale) * depthScale;
       sp.x = st.x + ox;
       sp.y = st.y + oy;
       sp.width = sz;
       sp.height = sz;
       sp.rotation = st.elapsed * p.spin + p.phase;
       sp.tint = p.color;
-      sp.alpha = p.baseAlpha * (0.78 + Math.sin(st.elapsed * 7 + p.phase) * 0.22);
+      sp.alpha = Math.min(1, p.baseAlpha * (0.86 + Math.sin(st.elapsed * 6.5 + p.phase) * 0.14));
       return;
     }
 
     if (p.subKind === 'sleep_z') {
-      p.lx += (p.vx + Math.sin(p.age * 3.2 + p.phase) * r * 0.12) * dt;
+      p.lx += (p.vx + Math.sin(p.age * 3.2 + p.phase) * r * 0.14) * dt;
       p.ly += p.vy * dt;
       p.rotation += p.spin * dt;
-      const grow = 0.45 + lp * 0.78;
-      const fadeIn = Math.min(1, lp / 0.16);
-      const fadeOut = lp > 0.5 ? Math.pow(1 - (lp - 0.5) / 0.5, 1.5) : 1;
+      const grow = 0.58 + lp * 0.76;
+      const fadeIn = Math.min(1, lp / 0.14);
+      const fadeOut = lp > 0.56 ? Math.pow(1 - (lp - 0.56) / 0.44, 1.4) : 1;
       const sz = p.baseSize * grow;
       sp.x = st.x + p.lx;
       sp.y = st.y + p.ly;
@@ -877,23 +915,23 @@ export class StatusEffectsLayer extends Container {
       sp.height = sz;
       sp.rotation = p.rotation;
       sp.tint = p.color;
-      sp.alpha = p.baseAlpha * fadeIn * fadeOut;
+      sp.alpha = Math.min(1, p.baseAlpha * fadeIn * fadeOut);
       return;
     }
 
     if (p.subKind === 'frost_rim') {
       p.rotation += p.spin * dt;
-      const fadeIn = Math.min(1, lp / 0.2);
-      const fadeOut = lp > 0.75 ? 1 - (lp - 0.75) / 0.25 : 1;
-      const shimmer = 0.82 + Math.sin(st.elapsed * 3.2 + p.phase) * 0.18;
-      const sz = p.baseSize * (0.9 + shimmer * 0.12);
+      const fadeIn = Math.min(1, lp / 0.16);
+      const fadeOut = lp > 0.78 ? 1 - (lp - 0.78) / 0.22 : 1;
+      const shimmer = 0.86 + Math.sin(st.elapsed * 3.2 + p.phase) * 0.14;
+      const sz = p.baseSize * (0.94 + shimmer * 0.1);
       sp.x = st.x + p.lx;
       sp.y = st.y + p.ly;
-      sp.width = sz;
+      sp.width = sz * p.aspect;
       sp.height = sz;
       sp.rotation = p.rotation;
       sp.tint = p.color;
-      sp.alpha = p.baseAlpha * fadeIn * fadeOut * shimmer;
+      sp.alpha = Math.min(1, p.baseAlpha * fadeIn * fadeOut * shimmer);
       return;
     }
 
@@ -950,19 +988,19 @@ export class StatusEffectsLayer extends Container {
     }
 
     if (p.subKind === 'burn_flame' || p.subKind === 'burn_ember') {
-      p.lx += (p.vx + Math.sin(p.age * 7.5 + p.phase) * r * 0.18) * dt;
+      p.lx += (p.vx + Math.sin(p.age * 8.2 + p.phase) * r * 0.2) * dt;
       p.ly += p.vy * dt;
       p.rotation += p.spin * dt;
-      const scale = p.subKind === 'burn_flame' ? 1.0 - lp * 0.45 : 1.0 - lp * 0.35;
+      const scale = p.subKind === 'burn_flame' ? 1.08 - lp * 0.38 : 1.0 - lp * 0.35;
       const fadeIn = Math.min(1, lp / 0.12);
-      const fadeOut = Math.pow(1 - lp, 1.5);
+      const fadeOut = p.subKind === 'burn_flame' ? Math.pow(1 - lp, 1.25) : Math.pow(1 - lp, 1.45);
       sp.x = st.x + p.lx;
       sp.y = st.y + p.ly;
       sp.width = Math.max(2, p.baseSize * p.aspect * scale);
       sp.height = Math.max(2, p.baseSize * scale);
       sp.rotation = p.subKind === 'burn_ember' ? Math.atan2(p.vy, p.vx || 0.01) : p.rotation;
       sp.tint = p.color;
-      sp.alpha = p.baseAlpha * fadeIn * fadeOut;
+      sp.alpha = Math.min(1, p.baseAlpha * fadeIn * fadeOut);
       return;
     }
 
@@ -971,17 +1009,18 @@ export class StatusEffectsLayer extends Container {
       p.lx += p.vx * dt;
       p.ly += p.vy * dt;
 
-      // Al tocar el suelo, la gota se transforma in-place en una manchita irregular que se desvanece en ~3.5 s
+      // Al tocar el suelo, la gota se transforma in-place en una mancha irregular visible (~4 s)
       if (p.ly >= p.floorYOffset) {
+        const visScale = INTENSITY_VISUAL_SCALE[this.intensity] ?? INTENSITY_VISUAL_SCALE.medium;
         p.subKind = 'bleed_stain';
         p.worldAnchored = true;
         p.worldX = st.x + p.lx;
         p.worldY = st.y + p.floorYOffset;
         p.age = 0;
-        p.life = 3.2 + this.rand() * 1.3;
-        p.baseSize = Math.max(8, r * (0.24 + this.rand() * 0.18));
-        p.aspect = 1.15 + this.rand() * 0.3;
-        p.baseAlpha = 0.62;
+        p.life = 3.6 + this.rand() * 1.2;
+        p.baseSize = Math.max(16, r * (0.44 + this.rand() * 0.22) * visScale);
+        p.aspect = 1.18 + this.rand() * 0.28;
+        p.baseAlpha = Math.min(1, 0.82 * (INTENSITY_ALPHA_SCALE[this.intensity] ?? 1.0));
         p.rotation = this.rand() * Math.PI * 2;
         sp.texture = getDeathParticleTexture('irregularStain');
         sp.x = p.worldX;

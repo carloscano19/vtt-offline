@@ -330,4 +330,60 @@ describe('Efectos animados de estado sobre tokens (StatusEffectsLayer)', () => {
 
     layer.clearAll(tokensLayer);
   });
+
+  it('6. Visibilidad reforzada a zoom 100 %: estrellas ~25 %, burbujas continuas (6-10), llamas+humo y manchas de sangre dentro de los límites', () => {
+    const r = 35; // Radio típico en casilla de 70 px (diámetro 70 px)
+    const diameter = r * 2;
+
+    // Aturdido: 3 estrellas con tamaño ~25 % del diámetro del token
+    const stunLayer = new StatusEffectsLayer(true);
+    stunLayer.setSettings(true, 'medium');
+    stunLayer.sync([makeToken({ id: 't_stun', statuses: [makeStatus('Aturdido')] })], [], false, false, 70);
+    for (let i = 0; i < 20; i++) stunLayer.tick(1 / 60);
+    const stunState = (stunLayer as any).tokenStates.get('t_stun');
+    const stars = stunState.particles.filter((p: any) => p.subKind === 'stun_star');
+    expect(stars).toHaveLength(3);
+    for (const s of stars) {
+      expect(s.sprite.width).toBeGreaterThanOrEqual(diameter * 0.22);
+      expect(s.sprite.width).toBeLessThanOrEqual(diameter * 0.42);
+    }
+    stunLayer.clearAll();
+
+    // Envenenado: burbujas continuas (6-10 a la vez) en intensidad Media
+    const poisonLayer = new StatusEffectsLayer(true);
+    poisonLayer.setSettings(true, 'medium');
+    poisonLayer.sync([makeToken({ id: 't_poison', statuses: [makeStatus('Envenenado')] })], [], false, false, 70);
+    for (let i = 0; i < 180; i++) poisonLayer.tick(1 / 60);
+    const poisonState = (poisonLayer as any).tokenStates.get('t_poison');
+    const bubbles = poisonState.particles.filter((p: any) => p.subKind === 'poison_bubble');
+    expect(bubbles.length).toBeGreaterThanOrEqual(6);
+    expect(bubbles.length).toBeLessThanOrEqual(14);
+    expect(poisonLayer.getTokenParticleCount('t_poison')).toBeLessThanOrEqual(MAX_STATUS_PARTICLES_PER_TOKEN);
+    poisonLayer.clearAll();
+
+    // Quemado: llamas y humo gris simultáneos en intensidad Alta respetando el límite de 25
+    const burnLayer = new StatusEffectsLayer(true);
+    burnLayer.setSettings(true, 'high');
+    burnLayer.sync([makeToken({ id: 't_burn', statuses: [makeStatus('Quemado')] })], [], false, false, 70);
+    for (let i = 0; i < 180; i++) {
+      burnLayer.tick(1 / 60);
+      expect(burnLayer.getTokenParticleCount('t_burn')).toBeLessThanOrEqual(MAX_STATUS_PARTICLES_PER_TOKEN);
+    }
+    const burnState = (burnLayer as any).tokenStates.get('t_burn');
+    expect(burnState.particles.some((p: any) => p.subKind === 'burn_flame')).toBe(true);
+    expect(burnState.particles.some((p: any) => p.subKind === 'burn_smoke')).toBe(true);
+    burnLayer.clearAll();
+
+    // Sangrando: gotas frecuentes que dejan mancha visible en el suelo
+    const bleedLayer = new StatusEffectsLayer(true);
+    bleedLayer.setSettings(true, 'medium');
+    bleedLayer.sync([makeToken({ id: 't_bleed', statuses: [makeStatus('Sangrando')] })], [], false, false, 70);
+    for (let i = 0; i < 180; i++) {
+      bleedLayer.tick(1 / 60);
+      expect(bleedLayer.getTokenParticleCount('t_bleed')).toBeLessThanOrEqual(MAX_STATUS_PARTICLES_PER_TOKEN);
+    }
+    const bleedState = (bleedLayer as any).tokenStates.get('t_bleed');
+    expect(bleedState.particles.some((p: any) => p.subKind === 'bleed_stain')).toBe(true);
+    bleedLayer.clearAll();
+  });
 });

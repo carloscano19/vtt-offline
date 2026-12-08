@@ -151,6 +151,7 @@ function createDefaultGame(): GameState {
     showPartyStatusToPlayers: true,
     statusAnimationsEnabled: true,
     statusAnimationsIntensity: 'medium',
+    statusUsageCounts: {},
     cloudSavedId: null,
     cloudSavedName: null,
     cloudSavedOwner: null,
@@ -1018,9 +1019,10 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   addTokenStatus: (tokenId, status) => {
     set((state) => {
       const past = [...state.past, createHistorySnapshot(state.game)];
+      const cleanType = typeof status.type === 'string' ? status.type.trim() : '';
       const newStatus: TokenStatus = {
         id: 'id' in status && status.id ? status.id : `status_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-        type: status.type,
+        type: cleanType || status.type,
         turnsRemaining: status.turnsRemaining !== undefined ? status.turnsRemaining : 1,
         visibleToPlayers: status.visibleToPlayers !== false
       };
@@ -1032,8 +1034,12 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           statuses: [...current, newStatus]
         };
       });
+      const prevCounts = state.game.statusUsageCounts ?? {};
+      const statusUsageCounts = newStatus.type
+        ? { ...prevCounts, [newStatus.type]: (prevCounts[newStatus.type] ?? 0) + 1 }
+        : prevCounts;
       return {
-        game: { ...state.game, entities, updatedAt: Date.now() },
+        game: { ...state.game, entities, statusUsageCounts, updatedAt: Date.now() },
         past,
         future: []
       };

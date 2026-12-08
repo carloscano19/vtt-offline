@@ -5,27 +5,27 @@ export type EntityType = 'map' | 'token' | 'object' | 'door' | 'light' | 'wall' 
 export type TokenSide = 'jugador' | 'enemigo' | 'neutral';
 
 export const DEFAULT_STATUS_TYPES = [
-  'Cegado',
-  'Hechizado',
-  'Ensordecido',
-  'Asustado',
+  'Acelerado',
   'Agarrado',
+  'Agotamiento',
+  'Asustado',
+  'Aturdido',
+  'Bendecido',
+  'Cegado',
+  'Congelado',
+  'Derribado',
+  'Dormido',
+  'Ensordecido',
+  'Envenenado',
+  'Hechizado',
   'Incapacitado',
+  'Inconsciente',
   'Invisible',
   'Paralizado',
   'Petrificado',
-  'Envenenado',
-  'Derribado',
-  'Restringido',
-  'Aturdido',
-  'Inconsciente',
-  'Agotamiento',
-  'Congelado',
   'Quemado',
-  'Sangrando',
-  'Dormido',
-  'Bendecido',
-  'Acelerado'
+  'Restringido',
+  'Sangrando'
 ] as const;
 
 export type DefaultStatusType = (typeof DEFAULT_STATUS_TYPES)[number];

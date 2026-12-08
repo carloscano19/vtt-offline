@@ -67,12 +67,22 @@ import { DeathCinematicPopover } from '../DeathCinematicPopover';
 import { DtpTokenSheetEditor } from './DtpTokenSheetEditor';
 import { DtpInteractiveTable } from './DtpInteractiveTable';
 import { CombatSfxBar } from './CombatSfxBar';
+import { sortStatusNamesEs } from '../../../../modules/combat/statusSorting';
 import type { Entity } from '../../../../types/entity';
 
 const ARMOR_KEYS: DtpArmorKey[] = ['sa', 'cuero', 'cueroEnd', 'cmalla', 'coraza', 'pdur'];
 const ATTACK_KEYS: DtpAttackTableKey[] = ['wat1', 'wat2', 'wat3', 'wat4', 'wat5', 'wat6', 'wat7', 'wat8', 'wsd'];
 const CRIT_LEVELS: DtpCritLevel[] = ['T', 'A', 'B', 'C', 'D', 'E'];
-const QUICK_STATUSES = ['Sangrando', 'Aturdido', 'Derribado', 'Inconsciente', 'Quemado', 'Congelado'] as const;
+const QUICK_STATUSES = sortStatusNamesEs([
+  'Aturdido',
+  'Congelado',
+  'Derribado',
+  'Dormido',
+  'Envenenado',
+  'Inconsciente',
+  'Quemado',
+  'Sangrando'
+]);
 
 type BonusStatKey = 'BO' | 'BL' | 'BM';
 type PcInputMode = 'dice_plus_bo' | 'direct_total';
@@ -652,11 +662,11 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
 
   const detectedCritStatuses = useMemo(() => {
     const combined = `${effectiveInlineCrit1Text} ${effectiveInlineCrit2Text}`.trim();
-    return extractStatusesFromEffectText(combined);
+    return sortStatusNamesEs(extractStatusesFromEffectText(combined));
   }, [effectiveInlineCrit1Text, effectiveInlineCrit2Text]);
 
   const detectedFumbleStatuses = useMemo(
-    () => extractStatusesFromEffectText(effectiveInlineFumbleText),
+    () => sortStatusNamesEs(extractStatusesFromEffectText(effectiveInlineFumbleText)),
     [effectiveInlineFumbleText]
   );
 
@@ -846,7 +856,7 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   }, [directCritTable, directCritOverrideIdx, directCritCalcIdx]);
 
   const directCritStatuses = useMemo(
-    () => extractStatusesFromEffectText(directCritEffectiveText),
+    () => sortStatusNamesEs(extractStatusesFromEffectText(directCritEffectiveText)),
     [directCritEffectiveText]
   );
 
@@ -905,7 +915,7 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   }, [fumbleTableKey, directFumbleOverrideIdx, directFumbleCalcIdx]);
 
   const directFumbleStatuses = useMemo(
-    () => extractStatusesFromEffectText(directFumbleEffectiveText),
+    () => sortStatusNamesEs(extractStatusesFromEffectText(directFumbleEffectiveText)),
     [directFumbleEffectiveText]
   );
 
