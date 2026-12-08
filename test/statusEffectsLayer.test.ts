@@ -32,6 +32,7 @@ import {
   MAX_TOTAL_STATUS_PARTICLES,
   StatusEffectsLayer,
   computeCombinedStatusTint,
+  computeStatusParticleCapForToken,
   getStatusQualityTier,
   resolveAnimatedStatusKind
 } from '../src/pixi/layers/StatusEffectsLayer';
@@ -160,32 +161,31 @@ describe('Efectos animados de estado sobre tokens (StatusEffectsLayer)', () => {
     const tintSpy = vi.spyOn(tokensLayer, 'applyStatusTint');
     layer.setSettings(true, 'high');
 
-    const frozenBurningToken = makeToken({
+    const poisonedToken = makeToken({
       id: 'tok_fps',
       statuses: [
         makeStatus('Congelado'),
         makeStatus('Quemado'),
-        makeStatus('Envenenado'),
-        makeStatus('Sangrando'),
-        makeStatus('Aturdido')
+        makeStatus('Envenenado')
       ]
     });
-    layer.sync([frozenBurningToken], [], false, false, 70, undefined, tokensLayer);
-    expect(tintSpy).toHaveBeenCalledWith(
-      'tok_fps',
-      computeCombinedStatusTint(['freeze', 'burn', 'poison', 'bleed', 'stun'])
-    );
+    layer.sync([poisonedToken], [], false, false, 70, undefined, tokensLayer);
+    expect(tintSpy).toHaveBeenCalledWith('tok_fps', computeCombinedStatusTint(['poison']));
 
-    // Fase a 60 FPS: llena partículas por encima del tope de mitad (13)
+    // Fase a 60 FPS: genera partículas completas de Envenenado
     for (let i = 0; i < 160; i++) {
       layer.tick(1 / 60, tokensLayer);
     }
     expect(layer.getQualityTier()).toBe('full');
     const fullCount = layer.getTokenParticleCount('tok_fps');
-    expect(fullCount).toBeGreaterThan(15);
+    expect(fullCount).toBeGreaterThanOrEqual(10);
+    expect(computeStatusParticleCapForToken(1, 'high', 60, 300)).toBe(MAX_STATUS_PARTICLES_PER_TOKEN);
+    expect(computeStatusParticleCapForToken(1, 'high', 25, 300)).toBeLessThanOrEqual(
+      Math.ceil(MAX_STATUS_PARTICLES_PER_TOKEN * 0.5)
+    );
 
     // Bajar a ~25 FPS (dt = 0.04 s) sostenidos -> entra en 'half' y reduce partículas a la mitad
-    for (let i = 0; i < 30; i++) {
+    for (let i = 0; i < 50; i++) {
       layer.tick(0.04, tokensLayer);
     }
     expect(layer.getQualityTier()).toBe('half');
@@ -385,5 +385,79 @@ describe('Efectos animados de estado sobre tokens (StatusEffectsLayer)', () => {
     const bleedState = (bleedLayer as any).tokenStates.get('t_bleed');
     expect(bleedState.particles.some((p: any) => p.subKind === 'bleed_stain')).toBe(true);
     bleedLayer.clearAll();
+  });
+
+  it('7. Una sola animación (último estado añadido) y cambio al anterior al quitarlo, incluyendo los tintes de color', () => {
+    const layer = new StatusEffectsLayer(true);
+    const tokensLayer = new TokensLayer(true);
+    const tintSpy = vi.spyOn(tokensLayer, 'applyStatusTint');
+
+    // Paso 1: Congelado + Quemado -> solo anima Quemado (el último) y NO aplica tinte azul de Congelado
+    const tokFreezeThenBurn = makeToken({
+      id: 'tok_single',
+      statuses: [makeStatus('Congelado'), makeStatus('Quemado')]
+    });
+    layer.sync([tokFreezeThenBurn], [], false, false, 70, undefined, tokensLayer);
+    for (let i = 0; i < 90; i++) layer.tick(1 / 60, tokensLayer);
+
+    expect(layer.getTokenActiveStatusKind('tok_single')).toBe('burn');
+    const burnKinds = layer.getTokenParticleKinds('tok_single');
+    expect(burnKinds.length).toBeGreaterThan(0);
+    expect(burnKinds.every((k) => k === 'burn')).toBe(true);
+    expect(tintSpy).not.toHaveBeenCalledWith('tok_single', computeCombinedStatusTint(['freeze']));
+
+    // Paso 2: Quitar Quemado (queda Congelado) -> pasa automáticamente a Congelado y aplica tinte azul
+    const tokOnlyFreeze = makeToken({
+      id: 'tok_single',
+      statuses: [makeStatus('Congelado')]
+    });
+    layer.sync([tokOnlyFreeze], [], false, false, 70, undefined, tokensLayer);
+    for (let i = 0; i < 90; i++) layer.tick(1 / 60, tokensLayer);
+
+    expect(layer.getTokenActiveStatusKind('tok_single')).toBe('freeze');
+    const freezeKinds = layer.getTokenParticleKinds('tok_single');
+    expect(freezeKinds.length).toBeGreaterThan(0);
+    expect(freezeKinds.every((k) => k === 'freeze')).toBe(true);
+    expect(tintSpy).toHaveBeenCalledWith('tok_single', computeCombinedStatusTint(['freeze']));
+
+    // Paso 3: Añadir Envenenado y luego Derribado (sin animación) -> anima Envenenado y cambia el tinte a verde (sin mezclar con azul)
+    tintSpy.mockClear();
+    const tokPoisonAndProne = makeToken({
+      id: 'tok_single',
+      statuses: [makeStatus('Congelado'), makeStatus('Envenenado'), makeStatus('Derribado')]
+    });
+    layer.sync([tokPoisonAndProne], [], false, false, 70, undefined, tokensLayer);
+    for (let i = 0; i < 90; i++) layer.tick(1 / 60, tokensLayer);
+
+    expect(layer.getTokenActiveStatusKind('tok_single')).toBe('poison');
+    const poisonKinds = layer.getTokenParticleKinds('tok_single');
+    expect(poisonKinds.length).toBeGreaterThan(0);
+    expect(poisonKinds.every((k) => k === 'poison')).toBe(true);
+    expect(tintSpy).toHaveBeenCalledWith('tok_single', computeCombinedStatusTint(['poison']));
+
+    // Paso 4: Quitar Envenenado (quedan Congelado + Derribado) -> vuelve a Congelado y tinte azul
+    tintSpy.mockClear();
+    const tokBackToFreeze = makeToken({
+      id: 'tok_single',
+      statuses: [makeStatus('Congelado'), makeStatus('Derribado')]
+    });
+    layer.sync([tokBackToFreeze], [], false, false, 70, undefined, tokensLayer);
+    for (let i = 0; i < 90; i++) layer.tick(1 / 60, tokensLayer);
+
+    expect(layer.getTokenActiveStatusKind('tok_single')).toBe('freeze');
+    expect(layer.getTokenParticleKinds('tok_single').every((k) => k === 'freeze')).toBe(true);
+    expect(tintSpy).toHaveBeenCalledWith('tok_single', computeCombinedStatusTint(['freeze']));
+
+    // Paso 5: Volver a añadir Quemado al final -> retira el tinte azul (applyStatusTint(id, null))
+    tintSpy.mockClear();
+    const tokBurnAgain = makeToken({
+      id: 'tok_single',
+      statuses: [makeStatus('Congelado'), makeStatus('Quemado')]
+    });
+    layer.sync([tokBurnAgain], [], false, false, 70, undefined, tokensLayer);
+    expect(tintSpy).toHaveBeenCalledWith('tok_single', null);
+    expect(layer.getTokenActiveStatusKind('tok_single')).toBe('burn');
+
+    layer.clearAll(tokensLayer);
   });
 });

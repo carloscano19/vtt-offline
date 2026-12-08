@@ -1563,11 +1563,17 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
       setHoverCursor(newCursor);
     }
 
-    // Detección de token con estados bajo el cursor para la tarjeta flotante del máster
-    if (isMaster && !isDragging && e.buttons === 0) {
+    // Detección de token con estados bajo el cursor para la tarjeta flotante (máster y jugadores)
+    if (!isDragging && e.buttons === 0) {
+      const isPlayerView = !isMaster || isPlayerPreviewMode;
       const hovered = game.entities.find((ent) => {
         if (ent.type !== 'token') return false;
-        const statuses = Array.isArray(ent.statuses) ? ent.statuses : [];
+        if (isPlayerView && ent.visibleToPlayers === false) return false;
+        const liveBounds = rendererRef.current?.tokensLayer?.getTokenLiveBounds(ent.id);
+        if (isPlayerView && liveBounds && !liveBounds.visible) return false;
+        const statuses = (Array.isArray(ent.statuses) ? ent.statuses : []).filter(
+          (st) => !isPlayerView || st.visibleToPlayers !== false
+        );
         if (statuses.length === 0) return false;
 
         let baseRadius = 35;
@@ -2346,43 +2352,50 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
           isDragging={isDragging}
         />
       )}
-      {isMaster && !isPlayerPreviewMode && hoveredStatusToken && (
-        <div
-          className="pointer-events-none absolute z-40 bg-slate-900/95 border border-red-500/40 rounded-lg p-3 shadow-2xl text-xs max-w-xs backdrop-blur-md animate-in fade-in zoom-in-95 duration-150 text-slate-200"
-          style={{
-            left: Math.min(hoveredStatusToken.screenX + 16, Math.max(10, canvasDimensions.width - 290)),
-            top: Math.max(10, Math.min(hoveredStatusToken.screenY - 10, Math.max(10, canvasDimensions.height - 240)))
-          }}
-        >
-          <div className="font-bold text-white text-sm mb-1.5 flex items-center justify-between border-b border-slate-700/60 pb-1">
-            <span>{hoveredStatusToken.entity.name}</span>
-            <span className="text-[10px] uppercase font-semibold px-1.5 py-0.5 rounded bg-red-950/80 text-red-300 border border-red-800/40">
-              {(hoveredStatusToken.entity.statuses || []).length}{' '}
-              {(hoveredStatusToken.entity.statuses || []).length === 1 ? 'estado' : 'estados'}
-            </span>
-          </div>
-          <div className="space-y-2 max-h-60 overflow-y-auto">
-            {(hoveredStatusToken.entity.statuses || []).map((st) => {
-              const desc = DEFAULT_STATUS_DESCRIPTIONS[st.type] || 'Condición activa en la criatura.';
-              const turnsText =
-                st.turnsRemaining !== null ? `${st.turnsRemaining} turnos` : 'Permanente / Indefinido (∞)';
-              return (
-                <div key={st.id} className="bg-slate-800/70 rounded p-1.5 border border-slate-700/50">
-                  <div className="flex items-center justify-between font-semibold text-red-300 text-xs">
-                    <span>{st.type}</span>
-                    <span className="text-[10px] text-amber-300/90 font-normal">
-                      {turnsText}
-                    </span>
+      {hoveredStatusToken && (() => {
+        const isPlayerView = !isMaster || isPlayerPreviewMode;
+        const visibleHoveredStatuses = (hoveredStatusToken.entity.statuses || []).filter(
+          (st) => !isPlayerView || st.visibleToPlayers !== false
+        );
+        if (visibleHoveredStatuses.length === 0) return null;
+        return (
+          <div
+            className="pointer-events-none absolute z-40 bg-slate-900/95 border border-red-500/40 rounded-lg p-3 shadow-2xl text-xs max-w-xs backdrop-blur-md animate-in fade-in zoom-in-95 duration-150 text-slate-200"
+            style={{
+              left: Math.min(hoveredStatusToken.screenX + 16, Math.max(10, canvasDimensions.width - 290)),
+              top: Math.max(10, Math.min(hoveredStatusToken.screenY - 10, Math.max(10, canvasDimensions.height - 240)))
+            }}
+          >
+            <div className="font-bold text-white text-sm mb-1.5 flex items-center justify-between border-b border-slate-700/60 pb-1">
+              <span>{hoveredStatusToken.entity.name}</span>
+              <span className="text-[10px] uppercase font-semibold px-1.5 py-0.5 rounded bg-red-950/80 text-red-300 border border-red-800/40">
+                {visibleHoveredStatuses.length}{' '}
+                {visibleHoveredStatuses.length === 1 ? 'estado' : 'estados'}
+              </span>
+            </div>
+            <div className="space-y-2 max-h-60 overflow-y-auto">
+              {visibleHoveredStatuses.map((st) => {
+                const desc = DEFAULT_STATUS_DESCRIPTIONS[st.type] || 'Condición activa en la criatura.';
+                const turnsText =
+                  st.turnsRemaining !== null ? `${st.turnsRemaining} turnos` : 'Permanente / Indefinido (∞)';
+                return (
+                  <div key={st.id} className="bg-slate-800/70 rounded p-1.5 border border-slate-700/50">
+                    <div className="flex items-center justify-between font-semibold text-red-300 text-xs">
+                      <span>{st.type}</span>
+                      <span className="text-[10px] text-amber-300/90 font-normal">
+                        {turnsText}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-300 mt-0.5 leading-snug">
+                      {desc}
+                    </div>
                   </div>
-                  <div className="text-[11px] text-slate-300 mt-0.5 leading-snug">
-                    {desc}
-                  </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
       {isMaster && !isPlayerPreviewMode && activeTool === 'wall' && (
         <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 z-30 bg-slate-900/90 border border-slate-700/80 text-slate-300 text-xs px-3.5 py-1.5 rounded-full shadow-lg backdrop-blur-xs flex items-center gap-2 select-none animate-in fade-in duration-150">
           <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />

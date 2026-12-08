@@ -666,16 +666,15 @@ export class TokensLayer extends Container {
           statusesContainer.y = (-worldDy * cosR) / entity.scaleY;
         }
 
-        // Tamaño grande en el centro del token (~0.24 * gridSize, mín. 13 px en pantalla)
-        // o compacto pero legible arriba del token (~0.16 * gridSize, mín. 10 px)
+        // Píldoras ~20 % más compactas para no tapar el token ni la animación, manteniendo legibilidad a 100 % y TV
         const targetTextHeight = isCentered
-          ? Math.max(13 / cameraZoom, 0.24 * gridSize)
-          : Math.max(10 / cameraZoom, 0.16 * gridSize);
+          ? Math.max(10.5 / cameraZoom, 0.19 * gridSize)
+          : Math.max(8.5 / cameraZoom, 0.13 * gridSize);
         const fontSize = Math.round(targetTextHeight);
-        const pillPadX = Math.round(fontSize * (isCentered ? 0.45 : 0.4));
-        const pillPadY = Math.round(fontSize * (isCentered ? 0.26 : 0.2));
-        const strokeW = Math.max(isCentered ? 1.5 : 1, Math.round(((isCentered ? 2 : 1.2) / cameraZoom) * 10) / 10);
-        const cornerRadius = Math.max(4, Math.round(fontSize * 0.35));
+        const pillPadX = Math.max(3, Math.round(fontSize * (isCentered ? 0.36 : 0.34)));
+        const pillPadY = Math.max(2, Math.round(fontSize * (isCentered ? 0.19 : 0.16)));
+        const strokeW = Math.max(isCentered ? 1.2 : 0.9, Math.round(((isCentered ? 1.6 : 1.0) / cameraZoom) * 10) / 10);
+        const cornerRadius = Math.max(3, Math.round(fontSize * 0.34));
 
         type CachedStatusPill = {
           badgeItem: Container;
@@ -692,12 +691,24 @@ export class TokensLayer extends Container {
           (statusesContainer as any)._pillPool = pillPool;
         }
 
+        // En modo centrado sobre el token: máximo 3 niveles (el 3.º agrega "+N" si hay 4 o más estados)
+        const MAX_CENTER_PILLS = 3;
+        const displayedStatuses =
+          isCentered && visibleStatuses.length > MAX_CENTER_PILLS
+            ? visibleStatuses.slice(0, MAX_CENTER_PILLS)
+            : visibleStatuses;
+        const extraStatusesCount =
+          isCentered && visibleStatuses.length > MAX_CENTER_PILLS
+            ? visibleStatuses.length - MAX_CENTER_PILLS
+            : 0;
+
         const activePills: CachedStatusPill[] = [];
-        for (let i = 0; i < visibleStatuses.length; i++) {
-          const s = visibleStatuses[i];
+        for (let i = 0; i < displayedStatuses.length; i++) {
+          const s = displayedStatuses[i];
           const abbrev = STATUS_ABBREVIATIONS[s.type] || (s.type.length > 4 ? s.type.slice(0, 4) : s.type);
           const turnsText = s.turnsRemaining !== null ? s.turnsRemaining : '∞';
-          const label = `${abbrev} ${turnsText}`;
+          const isOverflowSlot = isCentered && i === MAX_CENTER_PILLS - 1 && extraStatusesCount > 0;
+          const label = isOverflowSlot ? `${abbrev} +${extraStatusesCount}` : `${abbrev} ${turnsText}`;
           const fillColor = getStatusFillColor(s.type);
           const textColor = getStatusTextColor(s.type);
           const pillAlpha =
@@ -764,37 +775,74 @@ export class TokensLayer extends Container {
         }
 
         // Ocultar píldoras sobrantes del pool sin destruir ni filtrar texturas GPU
-        for (let i = visibleStatuses.length; i < pillPool.length; i++) {
+        for (let i = displayedStatuses.length; i < pillPool.length; i++) {
           pillPool[i].badgeItem.visible = false;
         }
 
-        // Distribuir en 1 fila (1-2 estados) o en 2 filas (3 o más estados)
-        const rows: CachedStatusPill[][] =
-          activePills.length >= 3
-            ? [
-                activePills.slice(0, Math.ceil(activePills.length / 2)),
-                activePills.slice(Math.ceil(activePills.length / 2))
-              ]
-            : [activePills];
+        if (isCentered) {
+          // 3 niveles dentro del cuadrado del token (orden de llegada: más antiguo abajo):
+          // Nivel 1 (index 0): tercio inferior, pegado al borde inferior
+          // Nivel 2 (index 1): tercio del medio (centrado)
+          // Nivel 3 (index 2): tercio superior, pegado al borde superior
+          const halfBox = Math.max(worldRadius, gridSize * 0.5 * sy);
+          const edgeInset = 1;
+          const minGap = 2;
 
-        const gapX = Math.max(3, Math.round(fontSize * 0.25));
-        const gapY = Math.max(3, Math.round(fontSize * 0.22));
-        const rowHeights = rows.map((r) => Math.max(...r.map((p) => p.height)));
-        const totalHeight = rowHeights.reduce((a, b) => a + b, 0) + gapY * (rows.length - 1);
+          const p0 = activePills[0];
+          const p1 = activePills[1];
+          const p2 = activePills[2];
 
-        let curY = isCentered ? -Math.round(totalHeight / 2) : -totalHeight;
-        for (let rIdx = 0; rIdx < rows.length; rIdx++) {
-          const row = rows[rIdx];
-          const rowW = row.reduce((acc, p) => acc + p.width, 0) + gapX * (row.length - 1);
-          let curX = -Math.round(rowW / 2);
-          const rowH = rowHeights[rIdx];
-
-          for (const pill of row) {
-            pill.badgeItem.x = curX;
-            pill.badgeItem.y = curY + Math.round((rowH - pill.height) / 2);
-            curX += pill.width + gapX;
+          const yMid = p1 ? -Math.round(p1.height / 2) : 0;
+          let yBot = Math.round(halfBox - p0.height - edgeInset);
+          if (p1 && yBot < yMid + p1.height + minGap) {
+            yBot = yMid + p1.height + minGap;
           }
-          curY += rowH + gapY;
+
+          p0.badgeItem.x = -Math.round(p0.width / 2);
+          p0.badgeItem.y = yBot;
+
+          if (p1) {
+            p1.badgeItem.x = -Math.round(p1.width / 2);
+            p1.badgeItem.y = yMid;
+          }
+
+          if (p2) {
+            let yTop = Math.round(-halfBox + edgeInset);
+            if (p1 && yTop + p2.height + minGap > yMid) {
+              yTop = yMid - p2.height - minGap;
+            }
+            p2.badgeItem.x = -Math.round(p2.width / 2);
+            p2.badgeItem.y = yTop;
+          }
+        } else {
+          // Modo "Arriba del token": respeta el apilado encima del borde superior
+          const rows: CachedStatusPill[][] =
+            activePills.length >= 3
+              ? [
+                  activePills.slice(0, Math.ceil(activePills.length / 2)),
+                  activePills.slice(Math.ceil(activePills.length / 2))
+                ]
+              : [activePills];
+
+          const gapX = Math.max(3, Math.round(fontSize * 0.25));
+          const gapY = Math.max(3, Math.round(fontSize * 0.22));
+          const rowHeights = rows.map((r) => Math.max(...r.map((p) => p.height)));
+          const totalHeight = rowHeights.reduce((a, b) => a + b, 0) + gapY * (rows.length - 1);
+
+          let curY = -totalHeight;
+          for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+            const row = rows[rIdx];
+            const rowW = row.reduce((acc, p) => acc + p.width, 0) + gapX * (row.length - 1);
+            let curX = -Math.round(rowW / 2);
+            const rowH = rowHeights[rIdx];
+
+            for (const pill of row) {
+              pill.badgeItem.x = curX;
+              pill.badgeItem.y = curY + Math.round((rowH - pill.height) / 2);
+              curX += pill.width + gapX;
+            }
+            curY += rowH + gapY;
+          }
         }
       } else {
         statusesContainer.visible = false;

@@ -76,21 +76,34 @@ export function resolveAnimatedStatusKind(statusType: string): AnimatedStatusKin
   return STATUS_NAME_TO_KIND[key] ?? null;
 }
 
+/**
+ * Devuelve ÚNICAMENTE el último estado añadido que tenga animación (y sea visible para el visor).
+ * Si el token tiene varios estados animados, nunca se combinan: prevalece el último añadido,
+ * y al quitarlo pasa automáticamente al anterior que tenga animación.
+ */
+export function extractActiveAnimatedStatus(
+  entity: Entity,
+  evaluatePlayerVisibility: boolean
+): AnimatedStatusKind | null {
+  if (entity.type !== 'token' || !Array.isArray(entity.statuses) || entity.statuses.length === 0) {
+    return null;
+  }
+  for (let i = entity.statuses.length - 1; i >= 0; i--) {
+    const st = entity.statuses[i];
+    if (!st) continue;
+    if (evaluatePlayerVisibility && st.visibleToPlayers === false) continue;
+    const kind = resolveAnimatedStatusKind(st.type);
+    if (kind) return kind;
+  }
+  return null;
+}
+
 export function extractAnimatedStatuses(
   entity: Entity,
   evaluatePlayerVisibility: boolean
 ): AnimatedStatusKind[] {
-  if (entity.type !== 'token' || !Array.isArray(entity.statuses) || entity.statuses.length === 0) {
-    return [];
-  }
-  const found = new Set<AnimatedStatusKind>();
-  for (const st of entity.statuses) {
-    if (!st) continue;
-    if (evaluatePlayerVisibility && st.visibleToPlayers === false) continue;
-    const kind = resolveAnimatedStatusKind(st.type);
-    if (kind) found.add(kind);
-  }
-  return Array.from(found);
+  const active = extractActiveAnimatedStatus(entity, evaluatePlayerVisibility);
+  return active ? [active] : [];
 }
 
 /**
@@ -124,15 +137,14 @@ export function computeStatusParticleCapForToken(
 }
 
 /**
- * Calcula el tinte estático combinado sobre el sprite del token para estados que tiñen el cuerpo
- * (Congelado -> azul helado marcado; Envenenado -> tinte verdoso tóxico visible).
+ * Calcula el tinte estático sobre el sprite del token siguiendo la misma regla de animación única:
+ * solo aplica el tinte del último estado animado activo (Congelado -> azul helado; Envenenado -> verde).
  */
 export function computeCombinedStatusTint(statuses: readonly AnimatedStatusKind[]): number | null {
-  const hasFreeze = statuses.includes('freeze');
-  const hasPoison = statuses.includes('poison');
-  if (hasFreeze && hasPoison) return 0x52ccad;
-  if (hasFreeze) return 0x4fb8ff;
-  if (hasPoison) return 0x68d64c;
+  if (statuses.length === 0) return null;
+  const active = statuses[statuses.length - 1];
+  if (active === 'freeze') return 0x4fb8ff;
+  if (active === 'poison') return 0x68d64c;
   return null;
 }
 
@@ -280,6 +292,17 @@ export class StatusEffectsLayer extends Container {
 
   public getTokenParticleCount(entityId: string): number {
     return this.tokenStates.get(entityId)?.particles.length ?? 0;
+  }
+
+  public getTokenActiveStatusKind(entityId: string): AnimatedStatusKind | null {
+    const list = this.tokenStates.get(entityId)?.statuses;
+    return list && list.length > 0 ? list[list.length - 1] : null;
+  }
+
+  public getTokenParticleKinds(entityId: string): AnimatedStatusKind[] {
+    const st = this.tokenStates.get(entityId);
+    if (!st) return [];
+    return st.particles.map((p) => p.kind);
   }
 
   public getPooledSpriteCount(): number {
@@ -439,10 +462,16 @@ export class StatusEffectsLayer extends Container {
         };
         this.tokenStates.set(entity.id, st);
       } else {
-        // Si se quitó algún estado concreto, devolver sus sprites al pool inmediatamente
+        // Si cambió el estado animado activo, devolver los sprites del anterior al pool inmediatamente
+        // y reiniciar el temporizador del nuevo para que arranque sin retraso
         for (const prevKind of st.statuses) {
           if (!statuses.includes(prevKind)) {
             this.releaseParticlesByKind(st, prevKind);
+          }
+        }
+        for (const nextKind of statuses) {
+          if (!st.statuses.includes(nextKind)) {
+            st.emitTimers[nextKind] = 0;
           }
         }
         st.x = x;
