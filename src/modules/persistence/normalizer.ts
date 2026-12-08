@@ -10,6 +10,12 @@ import { normalizeTokenDtp } from '../dtp/tokenDtpHelpers';
 import { safeClip } from '../vision/safeClip';
 import { parseColor, colorToHex } from '../../utils/color';
 import { fitMapInViewport, isPlayerCameraOutOfBounds } from '../camera/cameraUtils';
+import {
+  clampSpotlightPan,
+  clampSpotlightZoom,
+  normalizeRelativeSpotlightRotation,
+  SPOTLIGHT_ZOOM_MIN
+} from '../settings/spotlightOrientation';
 
 const VALID_DEATH_TYPES = new Set<DeathCinematicType>([
   'blood_explosion',
@@ -91,13 +97,21 @@ function normalizeSpotlight(raw: TokenSpotlightState | null | undefined): TokenS
   if (!raw || typeof raw !== 'object' || !raw.entityId || !raw.assetId) {
     return null;
   }
+  const zoom = clampSpotlightZoom(typeof raw.zoom === 'number' ? raw.zoom : SPOTLIGHT_ZOOM_MIN);
+  const panX = zoom > SPOTLIGHT_ZOOM_MIN && typeof raw.panX === 'number' ? clampSpotlightPan(raw.panX) : 0;
+  const panY = zoom > SPOTLIGHT_ZOOM_MIN && typeof raw.panY === 'number' ? clampSpotlightPan(raw.panY) : 0;
+  const relativeRotation = normalizeRelativeSpotlightRotation(raw.relativeRotation ?? 0);
   return {
     entityId: String(raw.entityId),
     assetId: String(raw.assetId),
     name: typeof raw.name === 'string' ? raw.name : '',
     showOnPlayers: Boolean(raw.showOnPlayers),
     chromaKey: raw.chromaKey ? { ...raw.chromaKey } : undefined,
-    openedAt: typeof raw.openedAt === 'number' && Number.isFinite(raw.openedAt) ? raw.openedAt : Date.now()
+    openedAt: typeof raw.openedAt === 'number' && Number.isFinite(raw.openedAt) ? raw.openedAt : Date.now(),
+    zoom,
+    panX,
+    panY,
+    relativeRotation
   };
 }
 

@@ -252,7 +252,7 @@ export const GridModal: React.FC<GridModalProps> = ({ isOpen, onClose }) => {
             <option value={270}>270°</option>
           </select>
           <p className="text-[10px] text-slate-500">
-            Solo afecta a la pantalla del máster. La TV y los jugadores la ven siempre derecha (0°).
+            Orientación inicial en la pantalla del máster. Al abrir, la TV y los jugadores la ven derecha (0°) y siguen tus giros si la proyectas.
           </p>
         </div>
 

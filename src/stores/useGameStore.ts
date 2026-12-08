@@ -37,6 +37,13 @@ import { revealRect, hideRect } from '../modules/vision/fogMemory';
 import { normalizeEntity, normalizeGameState } from '../modules/persistence/normalizer';
 import { fitMapInViewport } from '../modules/camera/cameraUtils';
 import { syncChannel } from '../modules/sync/syncChannel';
+import {
+  clampSpotlightPan,
+  clampSpotlightZoom,
+  normalizeRelativeSpotlightRotation,
+  SPOTLIGHT_ZOOM_MIN,
+  SpotlightRotation
+} from '../modules/settings/spotlightOrientation';
 import { useUIStore } from './useUIStore';
 
 /**
@@ -272,7 +279,16 @@ interface GameStoreState {
 
   // Vista ampliada temporal (Spotlight)
   openTokenSpotlight: (entityId: string) => void;
-  setSpotlightShowOnPlayers: (show: boolean) => void;
+  setSpotlightShowOnPlayers: (
+    show: boolean,
+    transform?: { zoom?: number; panX?: number; panY?: number; relativeRotation?: SpotlightRotation }
+  ) => void;
+  setSpotlightTransform: (partial: {
+    zoom?: number;
+    panX?: number;
+    panY?: number;
+    relativeRotation?: SpotlightRotation;
+  }) => void;
   closeSpotlight: () => void;
 
   // Cinemáticas de muerte (efímeras; solo el máster finaliza/borra el token)
@@ -1294,24 +1310,114 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
             name: entity.name || 'Token',
             showOnPlayers: false,
             chromaKey: entity.chromaKey ? { ...entity.chromaKey } : undefined,
-            openedAt: Date.now()
+            openedAt: Date.now(),
+            zoom: SPOTLIGHT_ZOOM_MIN,
+            panX: 0,
+            panY: 0,
+            relativeRotation: 0
           }
         }
       };
     });
   },
 
-  setSpotlightShowOnPlayers: (show) => {
+  setSpotlightShowOnPlayers: (show, transform) => {
     set((state) => {
-      if (!state.game.spotlight) return state;
-      if (state.game.spotlight.showOnPlayers === show) return state;
+      const current = state.game.spotlight;
+      if (!current) return state;
+
+      const nextZoom =
+        transform?.zoom !== undefined
+          ? clampSpotlightZoom(transform.zoom)
+          : clampSpotlightZoom(current.zoom ?? SPOTLIGHT_ZOOM_MIN);
+      const nextPanX =
+        nextZoom <= SPOTLIGHT_ZOOM_MIN
+          ? 0
+          : transform?.panX !== undefined
+          ? clampSpotlightPan(transform.panX)
+          : clampSpotlightPan(current.panX ?? 0);
+      const nextPanY =
+        nextZoom <= SPOTLIGHT_ZOOM_MIN
+          ? 0
+          : transform?.panY !== undefined
+          ? clampSpotlightPan(transform.panY)
+          : clampSpotlightPan(current.panY ?? 0);
+      const nextRelativeRotation =
+        transform?.relativeRotation !== undefined
+          ? normalizeRelativeSpotlightRotation(transform.relativeRotation)
+          : normalizeRelativeSpotlightRotation(current.relativeRotation ?? 0);
+
+      if (
+        current.showOnPlayers === show &&
+        (current.zoom ?? SPOTLIGHT_ZOOM_MIN) === nextZoom &&
+        (current.panX ?? 0) === nextPanX &&
+        (current.panY ?? 0) === nextPanY &&
+        (current.relativeRotation ?? 0) === nextRelativeRotation
+      ) {
+        return state;
+      }
+
       return {
         game: {
           ...state.game,
           spotlight: {
-            ...state.game.spotlight,
+            ...current,
             showOnPlayers: show,
-            openedAt: show ? Date.now() : state.game.spotlight.openedAt
+            openedAt: show ? Date.now() : current.openedAt,
+            zoom: nextZoom,
+            panX: nextPanX,
+            panY: nextPanY,
+            relativeRotation: nextRelativeRotation
+          }
+        }
+      };
+    });
+  },
+
+  setSpotlightTransform: (partial) => {
+    set((state) => {
+      const current = state.game.spotlight;
+      if (!current) return state;
+
+      const nextZoom =
+        partial.zoom !== undefined
+          ? clampSpotlightZoom(partial.zoom)
+          : clampSpotlightZoom(current.zoom ?? SPOTLIGHT_ZOOM_MIN);
+      const nextPanX =
+        nextZoom <= SPOTLIGHT_ZOOM_MIN
+          ? 0
+          : partial.panX !== undefined
+          ? clampSpotlightPan(partial.panX)
+          : clampSpotlightPan(current.panX ?? 0);
+      const nextPanY =
+        nextZoom <= SPOTLIGHT_ZOOM_MIN
+          ? 0
+          : partial.panY !== undefined
+          ? clampSpotlightPan(partial.panY)
+          : clampSpotlightPan(current.panY ?? 0);
+      const nextRelativeRotation =
+        partial.relativeRotation !== undefined
+          ? normalizeRelativeSpotlightRotation(partial.relativeRotation)
+          : normalizeRelativeSpotlightRotation(current.relativeRotation ?? 0);
+
+      if (
+        (current.zoom ?? SPOTLIGHT_ZOOM_MIN) === nextZoom &&
+        (current.panX ?? 0) === nextPanX &&
+        (current.panY ?? 0) === nextPanY &&
+        (current.relativeRotation ?? 0) === nextRelativeRotation
+      ) {
+        return state;
+      }
+
+      return {
+        game: {
+          ...state.game,
+          spotlight: {
+            ...current,
+            zoom: nextZoom,
+            panX: nextPanX,
+            panY: nextPanY,
+            relativeRotation: nextRelativeRotation
           }
         }
       };

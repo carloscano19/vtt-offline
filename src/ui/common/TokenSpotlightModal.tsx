@@ -5,14 +5,20 @@ import { getAsset } from '../../db/dexie';
 import { syncChannel } from '../../modules/sync/syncChannel';
 import { applyChromaKeyToImageData } from '../../modules/filters/chromaKey';
 import {
+  clampSpotlightPan,
   clampSpotlightZoom,
   getEffectiveSpotlightRotation,
   getEffectiveSpotlightZoom,
   getMasterSpotlightDefaultRotation,
+  getRelativeSpotlightRotation,
+  normalizeRelativeSpotlightRotation,
+  screenDragToSpotlightPanDelta,
+  SPOTLIGHT_SYNC_THROTTLE_MS,
   SPOTLIGHT_ZOOM_MAX,
   SPOTLIGHT_ZOOM_MIN,
   SPOTLIGHT_ZOOM_STEP,
-  SPOTLIGHT_ZOOM_WHEEL_STEP
+  SPOTLIGHT_ZOOM_WHEEL_STEP,
+  SpotlightRotation
 } from '../../modules/settings/spotlightOrientation';
 import type { EntityChromaKey } from '../../types/entity';
 
@@ -39,28 +45,126 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
     return Boolean(ent?.hideName);
   });
   const setSpotlightShowOnPlayers = useGameStore((s) => s.setSpotlightShowOnPlayers);
+  const setSpotlightTransform = useGameStore((s) => s.setSpotlightTransform);
   const closeSpotlight = useGameStore((s) => s.closeSpotlight);
 
   const [dismissedOpenedAt, setDismissedOpenedAt] = useState<number | null>(null);
   const [reloadCounter, setReloadCounter] = useState(0);
   const [media, setMedia] = useState<LoadedMedia | null>(null);
   const [loading, setLoading] = useState(false);
-  // Ángulo acumulado solo en el máster para que la transición de 270° -> 0° gire suavemente hacia delante (+90°)
-  const [masterRotationDeg, setMasterRotationDeg] = useState<number>(() =>
-    isMaster ? getMasterSpotlightDefaultRotation() : 0
-  );
-  // Zoom y desplazamiento (paneo) exclusivos del máster (siempre vuelven a 100 % al abrir)
+
+  // Ángulo base y acumulado en el máster (transición suave 270° -> 0° hacia delante)
+  const initialDefaultRotation = isMaster ? getMasterSpotlightDefaultRotation() : 0;
+  const masterDefaultRotationRef = useRef<SpotlightRotation>(initialDefaultRotation);
+  const [masterRotationDeg, setMasterRotationDeg] = useState<number>(() => initialDefaultRotation);
+  const masterRotationRef = useRef<number>(initialDefaultRotation);
+
+  // Zoom y desplazamiento relativos al tamaño de la imagen (fracciones, p. ej. 0.25 = 25 %)
   const [masterZoom, setMasterZoom] = useState<number>(SPOTLIGHT_ZOOM_MIN);
+  const masterZoomRef = useRef<number>(SPOTLIGHT_ZOOM_MIN);
   const [masterPan, setMasterPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const masterPanRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState(false);
+
+  // En TV / jugadores remotos: ángulo acumulado suave siguiendo el giro relativo sincronizado
+  const [playerRotationDeg, setPlayerRotationDeg] = useState<number>(() =>
+    normalizeRelativeSpotlightRotation(spotlight?.relativeRotation ?? 0)
+  );
+
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const panDragRef = useRef<{
     pointerId: number;
     startX: number;
     startY: number;
-    origX: number;
-    origY: number;
+    origPanX: number;
+    origPanY: number;
+    boxWidth: number;
+    boxHeight: number;
     moved: boolean;
   } | null>(null);
+
+  // Control de apertura en el máster (evita reiniciar zoom/giro al pulsar "Mostrar en TV / Jugadores")
+  const wasMasterOpenRef = useRef(false);
+  const lastMasterEntityIdRef = useRef<string | null>(null);
+  const spotlightShowOnPlayersRef = useRef<boolean>(Boolean(spotlight?.showOnPlayers));
+  spotlightShowOnPlayersRef.current = Boolean(spotlight?.showOnPlayers);
+
+  // Throttling de envíos hacia TV / jugadores remotos (máximo 1 cada 100 ms durante arrastre o rueda)
+  const lastSyncAtRef = useRef<number>(0);
+  const pendingSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSyncPayloadRef = useRef<{
+    zoom: number;
+    panX: number;
+    panY: number;
+    relativeRotation: SpotlightRotation;
+  } | null>(null);
+
+  const clearPendingSync = useCallback(() => {
+    if (pendingSyncTimerRef.current !== null) {
+      clearTimeout(pendingSyncTimerRef.current);
+      pendingSyncTimerRef.current = null;
+    }
+    pendingSyncPayloadRef.current = null;
+  }, []);
+
+  const buildCurrentMasterTransform = useCallback(
+    (overrides?: { zoom?: number; pan?: { x: number; y: number }; rotationDeg?: number }) => {
+      const zoom = clampSpotlightZoom(overrides?.zoom ?? masterZoomRef.current);
+      const pan = overrides?.pan ?? masterPanRef.current;
+      const rotDeg = overrides?.rotationDeg ?? masterRotationRef.current;
+      return {
+        zoom,
+        panX: zoom > SPOTLIGHT_ZOOM_MIN ? clampSpotlightPan(pan.x) : 0,
+        panY: zoom > SPOTLIGHT_ZOOM_MIN ? clampSpotlightPan(pan.y) : 0,
+        relativeRotation: getRelativeSpotlightRotation(rotDeg, masterDefaultRotationRef.current)
+      };
+    },
+    []
+  );
+
+  const syncTransformToPlayers = useCallback(
+    (
+      payload: {
+        zoom: number;
+        panX: number;
+        panY: number;
+        relativeRotation: SpotlightRotation;
+      },
+      immediate = false
+    ) => {
+      if (!isMaster || !spotlightShowOnPlayersRef.current) return;
+      const now = Date.now();
+      const elapsed = now - lastSyncAtRef.current;
+
+      if (immediate || (elapsed >= SPOTLIGHT_SYNC_THROTTLE_MS && pendingSyncTimerRef.current === null)) {
+        clearPendingSync();
+        lastSyncAtRef.current = now;
+        setSpotlightTransform(payload);
+        return;
+      }
+
+      pendingSyncPayloadRef.current = payload;
+      if (pendingSyncTimerRef.current === null) {
+        const waitMs = Math.max(0, SPOTLIGHT_SYNC_THROTTLE_MS - elapsed);
+        pendingSyncTimerRef.current = setTimeout(() => {
+          pendingSyncTimerRef.current = null;
+          const next = pendingSyncPayloadRef.current;
+          pendingSyncPayloadRef.current = null;
+          if (next && spotlightShowOnPlayersRef.current) {
+            lastSyncAtRef.current = Date.now();
+            setSpotlightTransform(next);
+          }
+        }, waitMs);
+      }
+    },
+    [isMaster, clearPendingSync, setSpotlightTransform]
+  );
+
+  useEffect(() => {
+    return () => {
+      clearPendingSync();
+    };
+  }, [clearPendingSync]);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -72,42 +176,93 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
           !(allowLocalDismiss && dismissedOpenedAt === spotlight.openedAt)))
   );
 
-  // Al abrir una vista ampliada en el máster, inicializar orientación por defecto (180°) y zoom 100 %
+  // Al abrir una vista ampliada nueva en el máster, inicializar orientación por defecto (180°) y zoom 100 %
+  // No reinicia cuando simplemente se activa/desactiva "Mostrar en TV / Jugadores" sobre el mismo token.
   useEffect(() => {
-    if (!isVisible || !isMaster) return;
-    setMasterRotationDeg(getMasterSpotlightDefaultRotation());
-    setMasterZoom(SPOTLIGHT_ZOOM_MIN);
-    setMasterPan({ x: 0, y: 0 });
-    setIsPanning(false);
-    panDragRef.current = null;
-  }, [isVisible, isMaster, spotlight?.openedAt]);
+    if (!isMaster) return;
+    if (!isVisible || !spotlight) {
+      wasMasterOpenRef.current = false;
+      lastMasterEntityIdRef.current = null;
+      clearPendingSync();
+      return;
+    }
+
+    if (!wasMasterOpenRef.current || lastMasterEntityIdRef.current !== spotlight.entityId) {
+      const defaultRot = getMasterSpotlightDefaultRotation();
+      masterDefaultRotationRef.current = defaultRot;
+      masterRotationRef.current = defaultRot;
+      masterZoomRef.current = SPOTLIGHT_ZOOM_MIN;
+      masterPanRef.current = { x: 0, y: 0 };
+      setMasterRotationDeg(defaultRot);
+      setMasterZoom(SPOTLIGHT_ZOOM_MIN);
+      setMasterPan({ x: 0, y: 0 });
+      setIsPanning(false);
+      panDragRef.current = null;
+      clearPendingSync();
+      wasMasterOpenRef.current = true;
+      lastMasterEntityIdRef.current = spotlight.entityId;
+    }
+  }, [isVisible, isMaster, spotlight?.entityId, clearPendingSync]);
+
+  // En TV y jugadores remotos: actualizar el ángulo acumulado suavemente al recibir un nuevo giro relativo
+  useEffect(() => {
+    if (isMaster || !isVisible || !spotlight) return;
+    const targetMod = normalizeRelativeSpotlightRotation(spotlight.relativeRotation ?? 0);
+    setPlayerRotationDeg((prev) => {
+      const prevMod = ((Math.round(prev) % 360) + 360) % 360;
+      const forwardDelta = (targetMod - prevMod + 360) % 360;
+      return forwardDelta === 0 ? prev : prev + forwardDelta;
+    });
+  }, [isMaster, isVisible, spotlight?.relativeRotation, spotlight?.openedAt]);
 
   const handleRotateMaster = useCallback(() => {
     if (!isMaster) return;
-    setMasterRotationDeg((deg) => deg + 90);
-  }, [isMaster]);
+    const nextDeg = masterRotationRef.current + 90;
+    masterRotationRef.current = nextDeg;
+    setMasterRotationDeg(nextDeg);
+    syncTransformToPlayers(buildCurrentMasterTransform({ rotationDeg: nextDeg }), true);
+  }, [isMaster, buildCurrentMasterTransform, syncTransformToPlayers]);
 
   const applyMasterZoomDelta = useCallback(
-    (delta: number) => {
+    (delta: number, throttled = false) => {
       if (!isMaster) return;
-      setMasterZoom((prev) => {
-        const next = clampSpotlightZoom(prev + delta);
-        if (next <= SPOTLIGHT_ZOOM_MIN) {
-          setMasterPan({ x: 0, y: 0 });
-        }
-        return next;
-      });
+      const nextZoom = clampSpotlightZoom(masterZoomRef.current + delta);
+      const nextPan = nextZoom <= SPOTLIGHT_ZOOM_MIN ? { x: 0, y: 0 } : masterPanRef.current;
+      masterZoomRef.current = nextZoom;
+      masterPanRef.current = nextPan;
+      setMasterZoom(nextZoom);
+      if (nextZoom <= SPOTLIGHT_ZOOM_MIN) {
+        setMasterPan({ x: 0, y: 0 });
+      }
+      syncTransformToPlayers(buildCurrentMasterTransform({ zoom: nextZoom, pan: nextPan }), !throttled);
     },
-    [isMaster]
+    [isMaster, buildCurrentMasterTransform, syncTransformToPlayers]
   );
 
   const handleResetMasterZoom = useCallback(() => {
     if (!isMaster) return;
+    masterZoomRef.current = SPOTLIGHT_ZOOM_MIN;
+    masterPanRef.current = { x: 0, y: 0 };
     setMasterZoom(SPOTLIGHT_ZOOM_MIN);
     setMasterPan({ x: 0, y: 0 });
     setIsPanning(false);
     panDragRef.current = null;
-  }, [isMaster]);
+    syncTransformToPlayers(
+      buildCurrentMasterTransform({ zoom: SPOTLIGHT_ZOOM_MIN, pan: { x: 0, y: 0 } }),
+      true
+    );
+  }, [isMaster, buildCurrentMasterTransform, syncTransformToPlayers]);
+
+  const handleToggleShowOnPlayers = useCallback(() => {
+    if (!isMaster || !spotlight) return;
+    clearPendingSync();
+    if (!spotlight.showOnPlayers) {
+      lastSyncAtRef.current = Date.now();
+      setSpotlightShowOnPlayers(true, buildCurrentMasterTransform());
+    } else {
+      setSpotlightShowOnPlayers(false);
+    }
+  }, [isMaster, spotlight, clearPendingSync, setSpotlightShowOnPlayers, buildCurrentMasterTransform]);
 
   // Escuchar descargas de assets en segundo plano (TV y jugadores remotos)
   useEffect(() => {
@@ -356,12 +511,24 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
 
   const shouldShowName = isMaster || (tokenNameVisibility === 'all' && !entityHideName);
   const displayName = spotlight.name?.trim();
-  const effectiveRotation = getEffectiveSpotlightRotation(isMaster, masterRotationDeg);
-  const appliedTransformDeg = isMaster ? masterRotationDeg : 0;
-  const effectiveZoom = getEffectiveSpotlightZoom(isMaster, masterZoom);
+  const effectiveRotation = getEffectiveSpotlightRotation(
+    isMaster,
+    masterRotationDeg,
+    spotlight.relativeRotation
+  );
+  const appliedTransformDeg = isMaster ? masterRotationDeg : playerRotationDeg;
+  const effectiveZoom = getEffectiveSpotlightZoom(isMaster, masterZoom, spotlight.zoom);
   const zoomPercent = Math.round(effectiveZoom * 100);
-  const appliedPanX = isMaster && effectiveZoom > SPOTLIGHT_ZOOM_MIN ? masterPan.x : 0;
-  const appliedPanY = isMaster && effectiveZoom > SPOTLIGHT_ZOOM_MIN ? masterPan.y : 0;
+  const appliedPanX =
+    effectiveZoom > SPOTLIGHT_ZOOM_MIN
+      ? clampSpotlightPan(isMaster ? masterPan.x : spotlight.panX ?? 0)
+      : 0;
+  const appliedPanY =
+    effectiveZoom > SPOTLIGHT_ZOOM_MIN
+      ? clampSpotlightPan(isMaster ? masterPan.y : spotlight.panY ?? 0)
+      : 0;
+  const panXPct = Math.round(appliedPanX * 10000) / 100;
+  const panYPct = Math.round(appliedPanY * 10000) / 100;
   const isSideways = effectiveRotation === 90 || effectiveRotation === 270;
   const mediaSizeClass = isSideways
     ? 'max-w-[70vh] max-h-[70vw] object-contain rounded-xl drop-shadow-[0_14px_45px_rgba(0,0,0,0.85)]'
@@ -371,18 +538,21 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
     if (!isMaster) return;
     e.preventDefault();
     const delta = e.deltaY < 0 ? SPOTLIGHT_ZOOM_WHEEL_STEP : -SPOTLIGHT_ZOOM_WHEEL_STEP;
-    applyMasterZoomDelta(delta);
+    applyMasterZoomDelta(delta, true);
   };
 
   const handleContentPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isMaster || effectiveZoom <= SPOTLIGHT_ZOOM_MIN || e.button !== 0) return;
     e.stopPropagation();
+    const el = contentRef.current;
     panDragRef.current = {
       pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
-      origX: masterPan.x,
-      origY: masterPan.y,
+      origPanX: masterPanRef.current.x,
+      origPanY: masterPanRef.current.y,
+      boxWidth: el?.offsetWidth || 400,
+      boxHeight: el?.offsetHeight || 400,
       moved: false
     };
     setIsPanning(true);
@@ -401,7 +571,21 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
     if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
       drag.moved = true;
     }
-    setMasterPan({ x: drag.origX + dx, y: drag.origY + dy });
+    const { dPanX, dPanY } = screenDragToSpotlightPanDelta(
+      dx,
+      dy,
+      drag.boxWidth,
+      drag.boxHeight,
+      masterZoomRef.current,
+      masterRotationRef.current
+    );
+    const nextPan = {
+      x: clampSpotlightPan(drag.origPanX + dPanX),
+      y: clampSpotlightPan(drag.origPanY + dPanY)
+    };
+    masterPanRef.current = nextPan;
+    setMasterPan(nextPan);
+    syncTransformToPlayers(buildCurrentMasterTransform({ pan: nextPan }), false);
   };
 
   const handleContentPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -415,6 +599,9 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
       }
     } catch {
       // ignore
+    }
+    if (drag.moved) {
+      syncTransformToPlayers(buildCurrentMasterTransform(), false);
     }
   };
 
@@ -470,7 +657,11 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
               </button>
               <span
                 className="px-2 text-xs font-mono font-semibold text-sky-300 min-w-[52px] text-center border-x border-slate-700/80"
-                title="Zoom actual (solo pantalla del máster)"
+                title={
+                  spotlight.showOnPlayers
+                    ? 'Zoom actual (sincronizado con TV y jugadores)'
+                    : 'Zoom actual (solo pantalla del máster)'
+                }
               >
                 {zoomPercent} %
               </span>
@@ -500,7 +691,11 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
               type="button"
               onClick={handleRotateMaster}
               className="px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 bg-slate-900/95 hover:bg-slate-800 border border-slate-600 text-slate-100 shadow-xl transition-colors cursor-pointer"
-              title={`Girar 90° solo en pantalla del máster (atajo: R) · Actual: ${effectiveRotation}°`}
+              title={
+                spotlight.showOnPlayers
+                  ? `Girar 90° (se refleja en TV y jugadores · atajo: R) · Actual: ${effectiveRotation}°`
+                  : `Girar 90° (atajo: R) · Actual: ${effectiveRotation}°`
+              }
               aria-label="Girar vista ampliada"
             >
               <RotateCw className="w-4 h-4 text-sky-400" />
@@ -512,7 +707,7 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
 
             <button
               type="button"
-              onClick={() => setSpotlightShowOnPlayers(!spotlight.showOnPlayers)}
+              onClick={handleToggleShowOnPlayers}
               className={`px-4 py-2 rounded-lg text-xs font-semibold flex items-center gap-2 border shadow-xl transition-all cursor-pointer ${
                 spotlight.showOnPlayers
                   ? 'bg-emerald-600 hover:bg-emerald-500 border-emerald-400/70 text-white shadow-emerald-950/50'
@@ -564,20 +759,23 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
         </button>
       ) : null}
 
-      {/* Contenedor central de la imagen / vídeo + nombre (gira y hace zoom solo en máster) */}
+      {/* Contenedor central de la imagen / vídeo + nombre (sincroniza zoom, paneo relativo y giro relativo al proyectar) */}
       <div
+        ref={contentRef}
         data-spotlight-content="true"
         data-spotlight-rotation={effectiveRotation}
         data-spotlight-zoom={zoomPercent}
-        style={
-          isMaster
-            ? {
-                transform: `translate3d(${appliedPanX}px, ${appliedPanY}px, 0) scale(${effectiveZoom}) rotate(${appliedTransformDeg}deg)`
-              }
-            : { transform: 'translate3d(0px, 0px, 0) scale(1) rotate(0deg)' }
-        }
+        data-spotlight-pan-x={appliedPanX}
+        data-spotlight-pan-y={appliedPanY}
+        style={{
+          transform: `scale(${effectiveZoom}) rotate(${appliedTransformDeg}deg) translate3d(${panXPct}%, ${panYPct}%, 0)`
+        }}
         className={`flex flex-col items-center justify-center max-w-[88vw] max-h-[82vh] gap-4 ${
-          isPanning ? 'transition-none cursor-grabbing' : 'transition-transform duration-300 ease-out'
+          isPanning
+            ? 'transition-none cursor-grabbing'
+            : isMaster
+            ? 'transition-transform duration-300 ease-out'
+            : 'transition-transform duration-150 ease-out'
         } ${isMaster && effectiveZoom > SPOTLIGHT_ZOOM_MIN && !isPanning ? 'cursor-grab' : ''}`}
         onClick={(e) => e.stopPropagation()}
         onPointerDown={handleContentPointerDown}
