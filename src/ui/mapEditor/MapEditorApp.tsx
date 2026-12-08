@@ -2,20 +2,29 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
+  Eye,
   FilePlus2,
   FolderOpen,
   HardDrive,
   Loader2,
+  Magnet,
   Map as MapIcon,
   Redo2,
   Undo2
 } from 'lucide-react';
 import { useUIStore } from '../../stores/useUIStore';
 import type { EditorAssetRecord } from '../../db/dexie';
-import type { EditorMapRecord, EditorPathShape, FloorPatternShape } from '../../types/mapEditor';
+import type {
+  EditorMapRecord,
+  EditorPathShape,
+  EditorPortalShape,
+  EditorWallShape,
+  FloorPatternShape
+} from '../../types/mapEditor';
 import type { EditorDirectoryHandleLike } from '../../modules/mapEditor/localAssetIndexer';
 import { getEffectiveAssetToolType } from '../../modules/mapEditor/editorAssetSearch';
 import {
+  cloneEditorCaveData,
   cloneEditorMapDocument,
   createAndSaveEditorMap,
   deleteEditorMap,
@@ -27,25 +36,39 @@ import {
 import { EditorHistoryStack } from '../../modules/mapEditor/editorHistory';
 import { fillTerrainMap } from '../../modules/mapEditor/terrainBrushEngine';
 import { DEFAULT_PATH_WIDTH_PX } from '../../modules/mapEditor/pathSplineEngine';
+import { toggleShapeClosedState } from '../../modules/mapEditor/shapeEditingEngine';
+import {
+  DEFAULT_PORTAL_WIDTH_PX,
+  DEFAULT_WALL_THICKNESS_PX,
+  reprojectPortalsAfterWallEdit,
+  splitWallAtPoint,
+  syncWallsSolidSegmentsWithPortals,
+  updatePortalProperties
+} from '../../modules/mapEditor/wallAndPortalEngine';
+import {
+  rebuildCaveContoursAndSolids
+} from '../../modules/mapEditor/caveEngine';
 import { localEditorTextureLoader } from '../../modules/mapEditor/localEditorTextureLoader';
 import { LocalAssetExplorer } from './LocalAssetExplorer';
 import {
+  CaveBrushSettings,
   FloorPatternDraftSettings,
   MapEditorCanvas,
   MapEditorToolId,
   PathDraftSettings,
-  TerrainBrushSettings
+  PortalDraftSettings,
+  TerrainBrushSettings,
+  WallDraftSettings
 } from './MapEditorCanvas';
 import { MapEditorToolsPanel } from './MapEditorToolsPanel';
 import { MyEditorMapsModal, NewEditorMapModal } from './EditorMapsModal';
 
 /**
- * Modo Editor de Mapas a pantalla completa (Fase 1):
+ * Modo Editor de Mapas a pantalla completa (Fases 1 y 2):
  * - Packs locales de Dungeondraft + etiquetas .dungeondraft_tags
  * - Documentos de mapa en Dexie (`editorMaps`) con autoguardado y «Mis mapas»
- * - Lienzo PixiJS con zoom/paneo, cuadrícula activable y Deshacer/Rehacer (Ctrl+Z / Ctrl+Shift+Z)
- * - Pincel de terreno con 8 ranuras y mapas de mezcla suaves por tiles
- * - Patrones de suelo (polígono/rectángulo) con rotación, escala y borde suave opcional
+ * - Lienzo PixiJS con zoom/paneo, cuadrícula, imán (S), vista Líneas de visión (V) y Deshacer/Rehacer
+ * - Terreno con 8 ranuras, Patrones de suelo, Caminos suavizados, Paredes, Cuevas orgánicas y Puertas/Ventanas
  *
  * Totalmente independiente del tablero de juego y sin ninguna conexión a Supabase.
  */
@@ -55,6 +78,7 @@ export const MapEditorApp: React.FC = () => {
   const [mapDoc, setMapDoc] = useState<EditorMapRecord | null>(null);
   const [savedMaps, setSavedMaps] = useState<EditorMapRecord[]>([]);
   const [terrainRevision, setTerrainRevision] = useState(0);
+  const [caveRevision, setCaveRevision] = useState(0);
   const [saveState, setSaveState] = useState<'saved' | 'saving'>('saved');
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -88,14 +112,51 @@ export const MapEditorApp: React.FC = () => {
     closed: false,
     opacity: 1
   });
+  const [wallSettings, setWallSettings] = useState<WallDraftSettings>({
+    assetRef: null,
+    thicknessPx: DEFAULT_WALL_THICKNESS_PX,
+    castShadow: true,
+    opacity: 1
+  });
+  const [caveSettings, setCaveSettings] = useState<CaveBrushSettings>({
+    sizeCells: 2.5
+  });
+  const [portalSettings, setPortalSettings] = useState<PortalDraftSettings>({
+    assetRef: null,
+    kind: 'door',
+    widthPx: DEFAULT_PORTAL_WIDTH_PX,
+    isOpen: false,
+    flipped180: false
+  });
+
   const [selectedPatternId, setSelectedPatternId] = useState<string | null>(null);
   const [selectedPathId, setSelectedPathId] = useState<string | null>(null);
+  const [selectedWallId, setSelectedWallId] = useState<string | null>(null);
+  const [selectedWallVertexIndex, setSelectedWallVertexIndex] = useState<number | null>(null);
+  const [selectedPortalId, setSelectedPortalId] = useState<string | null>(null);
 
   const historyRef = useRef<EditorHistoryStack>(new EditorHistoryStack(40));
   const [historyVersion, setHistoryVersion] = useState(0);
   const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mapDocRef = useRef<EditorMapRecord | null>(null);
   mapDocRef.current = mapDoc;
+
+  const clearSelections = useCallback(() => {
+    setSelectedPatternId(null);
+    setSelectedPathId(null);
+    setSelectedWallId(null);
+    setSelectedWallVertexIndex(null);
+    setSelectedPortalId(null);
+  }, []);
+
+  const handleSelectWall = useCallback((id: string | null, vertexIndex?: number | null) => {
+    setSelectedWallId(id);
+    if (vertexIndex !== undefined) {
+      setSelectedWallVertexIndex(vertexIndex);
+    } else if (id === null) {
+      setSelectedWallVertexIndex(null);
+    }
+  }, []);
 
   const showNotice = useCallback((msg: string) => {
     setNotice(msg);
@@ -113,21 +174,24 @@ export const MapEditorApp: React.FC = () => {
     return list;
   }, []);
 
-  const flushAutosaveNow = useCallback(async (docOverride?: EditorMapRecord | null) => {
-    if (autosaveTimerRef.current) {
-      clearTimeout(autosaveTimerRef.current);
-      autosaveTimerRef.current = null;
-    }
-    const target = docOverride ?? mapDocRef.current;
-    if (!target) return;
-    setSaveState('saving');
-    try {
-      await saveEditorMap(target);
-      await refreshSavedMapsList();
-    } finally {
-      setSaveState('saved');
-    }
-  }, [refreshSavedMapsList]);
+  const flushAutosaveNow = useCallback(
+    async (docOverride?: EditorMapRecord | null) => {
+      if (autosaveTimerRef.current) {
+        clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+      const target = docOverride ?? mapDocRef.current;
+      if (!target) return;
+      setSaveState('saving');
+      try {
+        await saveEditorMap(target);
+        await refreshSavedMapsList();
+      } finally {
+        setSaveState('saved');
+      }
+    },
+    [refreshSavedMapsList]
+  );
 
   const scheduleAutosave = useCallback(
     (nextDoc: EditorMapRecord) => {
@@ -182,7 +246,10 @@ export const MapEditorApp: React.FC = () => {
     historyRef.current.push({
       terrain: curr.terrain,
       floorPatterns: curr.floorPatterns,
-      paths: curr.paths || []
+      paths: curr.paths || [],
+      walls: curr.walls || [],
+      caves: curr.caves,
+      portals: curr.portals || []
     });
     setHistoryVersion((v) => v + 1);
   }, []);
@@ -193,17 +260,24 @@ export const MapEditorApp: React.FC = () => {
     const restored = historyRef.current.undo({
       terrain: curr.terrain,
       floorPatterns: curr.floorPatterns,
-      paths: curr.paths || []
+      paths: curr.paths || [],
+      walls: curr.walls || [],
+      caves: curr.caves,
+      portals: curr.portals || []
     });
     if (!restored) return;
     const nextDoc: EditorMapRecord = {
       ...curr,
       terrain: restored.terrain,
       floorPatterns: restored.floorPatterns,
-      paths: restored.paths || []
+      paths: restored.paths || [],
+      walls: restored.walls || [],
+      caves: restored.caves,
+      portals: restored.portals || []
     };
     setMapDoc(nextDoc);
     setTerrainRevision((r) => r + 1);
+    setCaveRevision((r) => r + 1);
     setHistoryVersion((v) => v + 1);
     scheduleAutosave(nextDoc);
   }, [scheduleAutosave]);
@@ -214,17 +288,24 @@ export const MapEditorApp: React.FC = () => {
     const restored = historyRef.current.redo({
       terrain: curr.terrain,
       floorPatterns: curr.floorPatterns,
-      paths: curr.paths || []
+      paths: curr.paths || [],
+      walls: curr.walls || [],
+      caves: curr.caves,
+      portals: curr.portals || []
     });
     if (!restored) return;
     const nextDoc: EditorMapRecord = {
       ...curr,
       terrain: restored.terrain,
       floorPatterns: restored.floorPatterns,
-      paths: restored.paths || []
+      paths: restored.paths || [],
+      walls: restored.walls || [],
+      caves: restored.caves,
+      portals: restored.portals || []
     };
     setMapDoc(nextDoc);
     setTerrainRevision((r) => r + 1);
+    setCaveRevision((r) => r + 1);
     setHistoryVersion((v) => v + 1);
     scheduleAutosave(nextDoc);
   }, [scheduleAutosave]);
@@ -233,7 +314,9 @@ export const MapEditorApp: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
+        return;
+      }
 
       const isMod = e.ctrlKey || e.metaKey;
       if (!isMod) return;
@@ -264,10 +347,10 @@ export const MapEditorApp: React.FC = () => {
     const created = await createAndSaveEditorMap(opts);
     historyRef.current.clear();
     setHistoryVersion((v) => v + 1);
-    setSelectedPatternId(null);
-    setSelectedPathId(null);
+    clearSelections();
     setMapDoc(created);
     setTerrainRevision((r) => r + 1);
+    setCaveRevision((r) => r + 1);
     setNewMapModalOpen(false);
     await refreshSavedMapsList();
     showNotice(`Mapa «${created.name}» creado (${created.cols}×${created.rows}).`);
@@ -279,10 +362,10 @@ export const MapEditorApp: React.FC = () => {
     if (!loaded) return;
     historyRef.current.clear();
     setHistoryVersion((v) => v + 1);
-    setSelectedPatternId(null);
-    setSelectedPathId(null);
+    clearSelections();
     setMapDoc(loaded);
     setTerrainRevision((r) => r + 1);
+    setCaveRevision((r) => r + 1);
   };
 
   const handleDuplicateMap = async (id: string) => {
@@ -299,8 +382,7 @@ export const MapEditorApp: React.FC = () => {
     if (mapDocRef.current?.id === id) {
       historyRef.current.clear();
       setHistoryVersion((v) => v + 1);
-      setSelectedPatternId(null);
-      setSelectedPathId(null);
+      clearSelections();
       if (remaining.length > 0) {
         setMapDoc(cloneEditorMapDocument(remaining[0]));
       } else {
@@ -309,6 +391,7 @@ export const MapEditorApp: React.FC = () => {
         setMapDoc(fresh);
       }
       setTerrainRevision((r) => r + 1);
+      setCaveRevision((r) => r + 1);
     }
   };
 
@@ -328,10 +411,37 @@ export const MapEditorApp: React.FC = () => {
     });
   }, [scheduleAutosave]);
 
+  const handleToggleSnap = useCallback(() => {
+    setMapDoc((curr) => {
+      if (!curr) return curr;
+      const nextVal = !(curr.snapToGrid ?? true);
+      const next = { ...curr, snapToGrid: nextVal };
+      scheduleAutosave(next);
+      return next;
+    });
+  }, [scheduleAutosave]);
+
+  const handleToggleLineOfSight = useCallback(() => {
+    setMapDoc((curr) => {
+      if (!curr) return curr;
+      const nextVal = !(curr.showLineOfSight ?? false);
+      const next = { ...curr, showLineOfSight: nextVal };
+      scheduleAutosave(next);
+      return next;
+    });
+  }, [scheduleAutosave]);
+
   const handleTerrainMutated = useCallback(() => {
     const curr = mapDocRef.current;
     if (!curr) return;
     setTerrainRevision((r) => r + 1);
+    scheduleAutosave(curr);
+  }, [scheduleAutosave]);
+
+  const handleCaveMutated = useCallback(() => {
+    const curr = mapDocRef.current;
+    if (!curr) return;
+    setCaveRevision((r) => r + 1);
     scheduleAutosave(curr);
   }, [scheduleAutosave]);
 
@@ -458,7 +568,163 @@ export const MapEditorApp: React.FC = () => {
     scheduleAutosave(nextDoc);
   };
 
-  // Asignación rápida de assets del explorador local a Terreno, Patrones de suelo o Caminos
+  // --- Paredes (sincronizan portales + solidSegments automáticamente) ---
+  const handleWallsChange = useCallback(
+    (nextWalls: EditorWallShape[], recordUndo = true) => {
+      const curr = mapDocRef.current;
+      if (!curr) return;
+      if (recordUndo) {
+        pushUndoSnapshot();
+      }
+      const nextPortals = reprojectPortalsAfterWallEdit(nextWalls, curr.portals || []);
+      const syncedWalls = syncWallsSolidSegmentsWithPortals(nextWalls, nextPortals);
+      const nextDoc: EditorMapRecord = {
+        ...curr,
+        walls: syncedWalls,
+        portals: nextPortals
+      };
+      setMapDoc(nextDoc);
+      scheduleAutosave(nextDoc);
+    },
+    [pushUndoSnapshot, scheduleAutosave]
+  );
+
+  const handleUpdateSelectedWall = (patch: Partial<EditorWallShape>) => {
+    if (!mapDoc || !selectedWallId) return;
+    const nextWalls = (mapDoc.walls || []).map((w) =>
+      w.id === selectedWallId ? { ...w, ...patch } : w
+    );
+    handleWallsChange(nextWalls, true);
+  };
+
+  const handleToggleSelectedWallClosed = () => {
+    if (!mapDoc || !selectedWallId) return;
+    const target = (mapDoc.walls || []).find((w) => w.id === selectedWallId);
+    if (!target) return;
+    if (!target.closed && target.points.length < 3) {
+      showNotice('Se necesitan al menos 3 puntos para cerrar una pared.');
+      return;
+    }
+    const toggled = toggleShapeClosedState(target);
+    const nextWalls = (mapDoc.walls || []).map((w) => (w.id === selectedWallId ? toggled : w));
+    handleWallsChange(nextWalls, true);
+    showNotice(toggled.closed ? 'Pared cerrada.' : 'Pared abierta.');
+  };
+
+  const handleSplitSelectedWall = () => {
+    if (!mapDoc || !selectedWallId || selectedWallVertexIndex === null) return;
+    const target = (mapDoc.walls || []).find((w) => w.id === selectedWallId);
+    if (!target) return;
+    const pieces = splitWallAtPoint(target, selectedWallVertexIndex);
+    if (!pieces) {
+      showNotice('Elige un vértice interior (o cualquier vértice en una pared cerrada) para dividirla.');
+      return;
+    }
+    const nextWalls: EditorWallShape[] = [];
+    for (const w of mapDoc.walls || []) {
+      if (w.id === selectedWallId) {
+        nextWalls.push(...pieces);
+      } else {
+        nextWalls.push(w);
+      }
+    }
+    setSelectedWallId(pieces[0].id);
+    setSelectedWallVertexIndex(null);
+    handleWallsChange(nextWalls, true);
+    showNotice(
+      pieces.length === 2
+        ? 'Pared dividida en 2 tramos independientes.'
+        : 'Pared cerrada abierta en el vértice seleccionado.'
+    );
+  };
+
+  const handleDeleteWall = (id: string) => {
+    if (!mapDoc) return;
+    const nextWalls = (mapDoc.walls || []).filter((w) => w.id !== id);
+    if (selectedWallId === id) {
+      setSelectedWallId(null);
+      setSelectedWallVertexIndex(null);
+    }
+    handleWallsChange(nextWalls, true);
+  };
+
+  // --- Cuevas ---
+  const handleUpdateCaveFloorSlot = (slotIndex: number) => {
+    if (!mapDoc) return;
+    pushUndoSnapshot();
+    const cave = cloneEditorCaveData(mapDoc.caves, mapDoc.cols, mapDoc.rows);
+    cave.floorSlotIndex = slotIndex;
+    const nextDoc: EditorMapRecord = { ...mapDoc, caves: cave };
+    setMapDoc(nextDoc);
+    setCaveRevision((r) => r + 1);
+    scheduleAutosave(nextDoc);
+  };
+
+  const handleUpdateCaveIrregularity = (irregularity: number) => {
+    if (!mapDoc) return;
+    pushUndoSnapshot();
+    const cave = cloneEditorCaveData(mapDoc.caves, mapDoc.cols, mapDoc.rows);
+    cave.irregularity = irregularity;
+    rebuildCaveContoursAndSolids(cave, mapDoc.cols, mapDoc.rows, mapDoc.pixelsPerGrid);
+    const nextDoc: EditorMapRecord = { ...mapDoc, caves: cave };
+    setMapDoc(nextDoc);
+    setCaveRevision((r) => r + 1);
+    scheduleAutosave(nextDoc);
+  };
+
+  const handleClearCave = () => {
+    if (!mapDoc || !mapDoc.caves) return;
+    pushUndoSnapshot();
+    const cave = cloneEditorCaveData(mapDoc.caves, mapDoc.cols, mapDoc.rows);
+    if (cave.mask) {
+      cave.mask.fill(0);
+    }
+    cave.contours = [];
+    cave.solidSegments = [];
+    const nextDoc: EditorMapRecord = { ...mapDoc, caves: cave };
+    setMapDoc(nextDoc);
+    setCaveRevision((r) => r + 1);
+    scheduleAutosave(nextDoc);
+    showNotice('Cueva limpiada.');
+  };
+
+  // --- Portales (cortan y recomponen solidSegments de las paredes) ---
+  const handlePortalsChange = useCallback(
+    (nextPortals: EditorPortalShape[], recordUndo = true) => {
+      const curr = mapDocRef.current;
+      if (!curr) return;
+      if (recordUndo) {
+        pushUndoSnapshot();
+      }
+      const syncedWalls = syncWallsSolidSegmentsWithPortals(curr.walls || [], nextPortals);
+      const nextDoc: EditorMapRecord = {
+        ...curr,
+        walls: syncedWalls,
+        portals: nextPortals
+      };
+      setMapDoc(nextDoc);
+      scheduleAutosave(nextDoc);
+    },
+    [pushUndoSnapshot, scheduleAutosave]
+  );
+
+  const handleUpdateSelectedPortal = (patch: Partial<EditorPortalShape>) => {
+    if (!mapDoc || !selectedPortalId) return;
+    const nextPortals = (mapDoc.portals || []).map((p) =>
+      p.id === selectedPortalId ? updatePortalProperties(p, patch) : p
+    );
+    handlePortalsChange(nextPortals, true);
+  };
+
+  const handleDeletePortal = (id: string) => {
+    if (!mapDoc) return;
+    const nextPortals = (mapDoc.portals || []).filter((p) => p.id !== id);
+    if (selectedPortalId === id) setSelectedPortalId(null);
+    handlePortalsChange(nextPortals, true);
+    showNotice('Portal borrado: la pared se ha recompuesto automáticamente.');
+  };
+
+  // Asignación rápida de assets del explorador local a Terreno, Patrones, Caminos, Paredes o Portales
   const handleActivateAssetForTool = useCallback(
     (asset: EditorAssetRecord) => {
       const curr = mapDocRef.current;
@@ -470,10 +736,39 @@ export const MapEditorApp: React.FC = () => {
         name: asset.cleanName
       };
 
+      if (toolType === 'wall') {
+        setWallSettings((prev) => ({ ...prev, assetRef }));
+        if (selectedWallId) {
+          const nextWalls = (curr.walls || []).map((w) =>
+            w.id === selectedWallId ? { ...w, assetRef } : w
+          );
+          handleWallsChange(nextWalls, true);
+        }
+        if (!activeTool.startsWith('wall_')) {
+          setActiveTool('wall_draw');
+        }
+        showNotice(`Pared «${asset.cleanName}» seleccionada.`);
+        return;
+      }
+
+      if (toolType === 'portal') {
+        setPortalSettings((prev) => ({ ...prev, assetRef }));
+        if (selectedPortalId) {
+          const nextPortals = (curr.portals || []).map((p) =>
+            p.id === selectedPortalId ? { ...p, assetRef } : p
+          );
+          handlePortalsChange(nextPortals, true);
+        }
+        if (!activeTool.startsWith('portal_')) {
+          setActiveTool('portal_place');
+        }
+        showNotice(`Portal «${asset.cleanName}» seleccionado.`);
+        return;
+      }
+
       if (toolType === 'path') {
         const naturalWidth = asset.height && asset.height > 0 ? asset.height : DEFAULT_PATH_WIDTH_PX;
         setPathSettings((prev) => ({ ...prev, assetRef, widthPx: naturalWidth }));
-        // Precargar textura y ajustar widthPx a su alto real si aún no estaba indexada la altura
         localEditorTextureLoader
           .loadPathTexture(assetRef, folderHandles)
           .then((tex) => {
@@ -503,8 +798,13 @@ export const MapEditorApp: React.FC = () => {
         return;
       }
 
-      if (toolType === 'terrain' || (activeTool.startsWith('terrain_') && toolType === 'pattern')) {
-        const slotIndex = brushSettings.activeSlotIndex;
+      if (
+        toolType === 'terrain' ||
+        ((activeTool.startsWith('terrain_') || activeTool.startsWith('cave_')) && toolType === 'pattern')
+      ) {
+        const slotIndex = activeTool.startsWith('cave_')
+          ? curr.caves?.floorSlotIndex ?? 0
+          : brushSettings.activeSlotIndex;
         pushUndoSnapshot();
         const nextSlots = curr.terrain.slots.map((s) =>
           s.index === slotIndex ? { ...s, assetRef } : s
@@ -515,8 +815,9 @@ export const MapEditorApp: React.FC = () => {
         };
         setMapDoc(nextDoc);
         setTerrainRevision((r) => r + 1);
+        setCaveRevision((r) => r + 1);
         scheduleAutosave(nextDoc);
-        if (!activeTool.startsWith('terrain_')) {
+        if (!activeTool.startsWith('terrain_') && !activeTool.startsWith('cave_')) {
           setActiveTool('terrain_brush');
         }
         showNotice(`«${asset.cleanName}» asignado a Ranura ${slotIndex + 1}.`);
@@ -546,20 +847,31 @@ export const MapEditorApp: React.FC = () => {
       folderHandles,
       selectedPatternId,
       selectedPathId,
+      selectedWallId,
+      selectedPortalId,
+      handleWallsChange,
+      handlePortalsChange,
       pushUndoSnapshot,
       scheduleAutosave,
       showNotice
     ]
   );
 
-  // Forzar lectura de canUndo/canRedo ligada a historyVersion
   const canUndo = historyVersion >= 0 && historyRef.current.canUndo();
   const canRedo = historyVersion >= 0 && historyRef.current.canRedo();
+  const snapActive = mapDoc?.snapToGrid ?? true;
+  const losActive = mapDoc?.showLineOfSight ?? false;
 
   const activateButtonLabel = activeTool.startsWith('terrain_')
     ? `Asignar a Ranura ${brushSettings.activeSlotIndex + 1}`
     : activeTool.startsWith('path_')
     ? 'Usar como textura de camino'
+    : activeTool.startsWith('wall_')
+    ? 'Usar como textura de pared'
+    : activeTool.startsWith('portal_')
+    ? 'Usar como textura de puerta/ventana'
+    : activeTool.startsWith('cave_')
+    ? `Asignar a suelo de cueva (Ranura ${(mapDoc?.caves?.floorSlotIndex ?? 0) + 1})`
     : 'Usar como textura de patrón';
 
   return (
@@ -570,14 +882,14 @@ export const MapEditorApp: React.FC = () => {
     >
       {/* Barra superior propia del Editor de Mapas */}
       <header className="h-12 px-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0 select-none">
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
           <div className="flex items-center gap-1.5 text-amber-300 font-bold text-sm shrink-0">
             <MapIcon className="w-4 h-4 shrink-0" />
             <span className="hidden md:inline">Editor de mapas</span>
           </div>
 
           <div
-            className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-950/70 border border-emerald-700/60 text-[11px] font-medium text-emerald-300 shrink-0"
+            className="hidden 2xl:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-950/70 border border-emerald-700/60 text-[11px] font-medium text-emerald-300 shrink-0"
             title="Los assets del editor se leen desde carpetas locales de este ordenador y nunca se suben a Supabase ni a la Biblioteca del juego"
           >
             <HardDrive className="w-3.5 h-3.5 shrink-0" />
@@ -591,7 +903,7 @@ export const MapEditorApp: React.FC = () => {
               aria-label="Nombre del mapa actual"
               value={mapDoc.name}
               onChange={(e) => handleRenameMap(e.target.value)}
-              className="w-40 sm:w-52 bg-slate-950/90 border border-slate-700 rounded-md px-2 py-1 text-xs font-semibold text-white focus:outline-none focus:border-sky-500"
+              className="w-36 sm:w-48 bg-slate-950/90 border border-slate-700 rounded-md px-2 py-1 text-xs font-semibold text-white focus:outline-none focus:border-sky-500"
             />
           )}
 
@@ -617,8 +929,42 @@ export const MapEditorApp: React.FC = () => {
           </button>
         </div>
 
-        {/* Deshacer / Rehacer + autoguardado + Volver al tablero */}
+        {/* Imán + Líneas de visión + Deshacer/Rehacer + autoguardado + Volver al tablero */}
         <div className="flex items-center gap-1.5 shrink-0">
+          {mapDoc && (
+            <div className="flex items-center gap-1 mr-1">
+              <button
+                type="button"
+                onClick={handleToggleSnap}
+                title="Imán a la cuadrícula y vértices (tecla S)"
+                aria-pressed={snapActive}
+                className={`px-2 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                  snapActive
+                    ? 'bg-emerald-600/30 border-emerald-400/80 text-emerald-200'
+                    : 'bg-slate-800 border-slate-700 text-slate-400 hover:text-white'
+                }`}
+              >
+                <Magnet className="w-3.5 h-3.5" />
+                <span className="hidden lg:inline">Imán</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleLineOfSight}
+                title="Vista Líneas de visión: paredes en rojo, puertas en azul, ventanas en verde (tecla V)"
+                aria-pressed={losActive}
+                className={`px-2 py-1.5 rounded-lg border text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                  losActive
+                    ? 'bg-rose-600/35 border-rose-400 text-rose-100'
+                    : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
+                }`}
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">Líneas de visión</span>
+              </button>
+            </div>
+          )}
+
           <div className="flex items-center gap-1 mr-1">
             <button
               type="button"
@@ -642,7 +988,7 @@ export const MapEditorApp: React.FC = () => {
             </button>
           </div>
 
-          <span className="hidden lg:inline-flex items-center gap-1 text-[11px] text-slate-400 px-2">
+          <span className="hidden lg:inline-flex items-center gap-1 text-[11px] text-slate-400 px-1.5">
             {saveState === 'saving' ? (
               <>
                 <Loader2 className="w-3 h-3 animate-spin text-sky-400" />
@@ -690,15 +1036,24 @@ export const MapEditorApp: React.FC = () => {
           <MapEditorCanvas
             mapDoc={mapDoc}
             terrainRevision={terrainRevision}
+            caveRevision={caveRevision}
             folderHandles={folderHandles}
             activeTool={activeTool}
             brushSettings={brushSettings}
             patternSettings={patternSettings}
             pathSettings={pathSettings}
+            wallSettings={wallSettings}
+            caveSettings={caveSettings}
+            portalSettings={portalSettings}
             selectedPatternId={selectedPatternId}
             selectedPathId={selectedPathId}
+            selectedWallId={selectedWallId}
+            selectedWallVertexIndex={selectedWallVertexIndex}
+            selectedPortalId={selectedPortalId}
             onSelectPattern={setSelectedPatternId}
             onSelectPath={setSelectedPathId}
+            onSelectWall={handleSelectWall}
+            onSelectPortal={setSelectedPortalId}
             onPickTerrainSlot={(slotIndex) => {
               setBrushSettings((prev) => ({ ...prev, activeSlotIndex: slotIndex }));
               setActiveTool('terrain_brush');
@@ -706,9 +1061,14 @@ export const MapEditorApp: React.FC = () => {
             }}
             onBeforeMutate={pushUndoSnapshot}
             onTerrainMutated={handleTerrainMutated}
+            onCaveMutated={handleCaveMutated}
             onFloorPatternsChange={handleFloorPatternsChange}
             onPathsChange={handlePathsChange}
+            onWallsChange={handleWallsChange}
+            onPortalsChange={handlePortalsChange}
             onToggleGrid={handleToggleGrid}
+            onToggleSnap={handleToggleSnap}
+            onToggleLineOfSight={handleToggleLineOfSight}
             onNotice={showNotice}
           />
         ) : (
@@ -745,6 +1105,32 @@ export const MapEditorApp: React.FC = () => {
             onSelectPath={setSelectedPathId}
             onUpdateSelectedPath={handleUpdateSelectedPath}
             onDeletePath={handleDeletePath}
+            wallSettings={wallSettings}
+            onChangeWallSettings={(patch) =>
+              setWallSettings((prev) => ({ ...prev, ...patch }))
+            }
+            selectedWallId={selectedWallId}
+            selectedWallVertexIndex={selectedWallVertexIndex}
+            onSelectWall={handleSelectWall}
+            onUpdateSelectedWall={handleUpdateSelectedWall}
+            onToggleSelectedWallClosed={handleToggleSelectedWallClosed}
+            onSplitSelectedWall={handleSplitSelectedWall}
+            onDeleteWall={handleDeleteWall}
+            caveSettings={caveSettings}
+            onChangeCaveSettings={(patch) =>
+              setCaveSettings((prev) => ({ ...prev, ...patch }))
+            }
+            onUpdateCaveFloorSlot={handleUpdateCaveFloorSlot}
+            onUpdateCaveIrregularity={handleUpdateCaveIrregularity}
+            onClearCave={handleClearCave}
+            portalSettings={portalSettings}
+            onChangePortalSettings={(patch) =>
+              setPortalSettings((prev) => ({ ...prev, ...patch }))
+            }
+            selectedPortalId={selectedPortalId}
+            onSelectPortal={setSelectedPortalId}
+            onUpdateSelectedPortal={handleUpdateSelectedPortal}
+            onDeletePortal={handleDeletePortal}
           />
         )}
       </div>
