@@ -10,10 +10,14 @@
 import { db, EditorMapRecord } from '../../db/dexie';
 import type {
   EditorAssetRef,
+  EditorCaveData,
   EditorMapTerrainData,
   EditorPathShape,
+  EditorPortalShape,
   EditorTerrainSlot,
-  FloorPatternShape
+  EditorWallShape,
+  FloorPatternShape,
+  SegmentCurveControl
 } from '../../types/mapEditor';
 
 export const DEFAULT_MAP_COLS = 30;
@@ -92,11 +96,26 @@ export function cloneTerrainData(terrain: EditorMapTerrainData): EditorMapTerrai
   };
 }
 
+function cloneSegmentCurves(
+  curves?: Record<number, SegmentCurveControl>
+): Record<number, SegmentCurveControl> | undefined {
+  if (!curves) return undefined;
+  const out: Record<number, SegmentCurveControl> = {};
+  for (const [k, v] of Object.entries(curves)) {
+    const idx = Number(k);
+    if (Number.isInteger(idx) && v?.cp) {
+      out[idx] = { cp: { x: Number(v.cp.x) || 0, y: Number(v.cp.y) || 0 } };
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export function cloneFloorPatterns(patterns: readonly FloorPatternShape[]): FloorPatternShape[] {
   return (patterns || []).map((p) => ({
     id: p.id,
     kind: p.kind === 'rectangle' ? 'rectangle' : 'polygon',
     points: (p.points || []).map((pt) => ({ x: Number(pt.x) || 0, y: Number(pt.y) || 0 })),
+    ...(p.segmentCurves ? { segmentCurves: cloneSegmentCurves(p.segmentCurves) } : {}),
     assetRef: sanitizeAssetRef(p.assetRef) || { folderId: '', relativePath: '' },
     rotationDeg: Number.isFinite(p.rotationDeg) ? p.rotationDeg : 0,
     scale: Number.isFinite(p.scale) && p.scale > 0 ? p.scale : 1,
@@ -111,6 +130,7 @@ export function cloneEditorPaths(paths: readonly EditorPathShape[] | undefined):
   return (paths || []).map((p) => ({
     id: p.id,
     points: (p.points || []).map((pt) => ({ x: Number(pt.x) || 0, y: Number(pt.y) || 0 })),
+    ...(p.segmentCurves ? { segmentCurves: cloneSegmentCurves(p.segmentCurves) } : {}),
     assetRef: sanitizeAssetRef(p.assetRef) || { folderId: '', relativePath: '' },
     widthPx: Number.isFinite(p.widthPx) && p.widthPx > 0 ? p.widthPx : DEFAULT_PIXELS_PER_GRID,
     scale: Number.isFinite(p.scale) && p.scale > 0 ? p.scale : 1,
@@ -121,6 +141,98 @@ export function cloneEditorPaths(paths: readonly EditorPathShape[] | undefined):
   }));
 }
 
+export function cloneEditorWalls(walls: readonly EditorWallShape[] | undefined): EditorWallShape[] {
+  return (walls || []).map((w) => ({
+    id: w.id,
+    points: (w.points || []).map((pt) => ({ x: Number(pt.x) || 0, y: Number(pt.y) || 0 })),
+    ...(w.segmentCurves ? { segmentCurves: cloneSegmentCurves(w.segmentCurves) } : {}),
+    closed: Boolean(w.closed),
+    assetRef: sanitizeAssetRef(w.assetRef) || { folderId: '', relativePath: '' },
+    thicknessPx: Number.isFinite(w.thicknessPx) && w.thicknessPx > 0 ? w.thicknessPx : 48,
+    castShadow: w.castShadow !== false,
+    opacity: Number.isFinite(w.opacity) ? Math.max(0.05, Math.min(1, w.opacity)) : 1,
+    ...(Array.isArray(w.solidSegments)
+      ? {
+          solidSegments: w.solidSegments.map((s) => ({
+            p1: { x: Number(s.p1.x) || 0, y: Number(s.p1.y) || 0 },
+            p2: { x: Number(s.p2.x) || 0, y: Number(s.p2.y) || 0 }
+          }))
+        }
+      : {}),
+    zIndex: Number.isFinite(w.zIndex) ? w.zIndex : 0
+  }));
+}
+
+export function createEmptyCaveData(cols: number, rows: number): EditorCaveData {
+  const maskWidth = Math.max(32, Math.min(768, Math.round(cols * 12)));
+  const maskHeight = Math.max(32, Math.min(768, Math.round(rows * 12)));
+  return {
+    maskWidth,
+    maskHeight,
+    mask: null,
+    floorSlotIndex: 0,
+    floorAssetRef: null,
+    noiseSeed: 1337,
+    irregularity: 0.55,
+    contours: [],
+    solidSegments: []
+  };
+}
+
+export function cloneEditorCaveData(
+  cave: EditorCaveData | undefined,
+  cols: number,
+  rows: number
+): EditorCaveData {
+  if (!cave) return createEmptyCaveData(cols, rows);
+  return {
+    maskWidth: cave.maskWidth || Math.max(32, Math.round(cols * 12)),
+    maskHeight: cave.maskHeight || Math.max(32, Math.round(rows * 12)),
+    mask: cave.mask ? new Uint8Array(cave.mask) : null,
+    floorSlotIndex: Number.isInteger(cave.floorSlotIndex) ? cave.floorSlotIndex : 0,
+    floorAssetRef: sanitizeAssetRef(cave.floorAssetRef),
+    noiseSeed: Number.isFinite(cave.noiseSeed) ? cave.noiseSeed : 1337,
+    irregularity: Number.isFinite(cave.irregularity)
+      ? Math.max(0, Math.min(1, cave.irregularity))
+      : 0.55,
+    contours: (cave.contours || []).map((loop) =>
+      loop.map((pt) => ({ x: Number(pt.x) || 0, y: Number(pt.y) || 0 }))
+    ),
+    solidSegments: (cave.solidSegments || []).map((s) => ({
+      p1: { x: Number(s.p1.x) || 0, y: Number(s.p1.y) || 0 },
+      p2: { x: Number(s.p2.x) || 0, y: Number(s.p2.y) || 0 }
+    }))
+  };
+}
+
+export function cloneEditorPortals(
+  portals: readonly EditorPortalShape[] | undefined
+): EditorPortalShape[] {
+  return (portals || []).map((p) => {
+    const kind = p.kind === 'window' ? 'window' : 'door';
+    const isOpen = Boolean(p.isOpen);
+    return {
+      id: p.id,
+      wallId: p.wallId,
+      x: Number(p.x) || 0,
+      y: Number(p.y) || 0,
+      angleRad: Number(p.angleRad) || 0,
+      wallArcPos: Number(p.wallArcPos) || 0,
+      widthPx: Number.isFinite(p.widthPx) && p.widthPx > 0 ? p.widthPx : DEFAULT_PIXELS_PER_GRID,
+      kind,
+      isOpen,
+      flipped180: Boolean(p.flipped180),
+      assetRef: sanitizeAssetRef(p.assetRef) || { folderId: '', relativePath: '' },
+      bounds: [
+        { x: Number(p.bounds?.[0]?.x) || 0, y: Number(p.bounds?.[0]?.y) || 0 },
+        { x: Number(p.bounds?.[1]?.x) || 0, y: Number(p.bounds?.[1]?.y) || 0 }
+      ],
+      blocksLight: kind === 'door' && !isOpen,
+      zIndex: Number.isFinite(p.zIndex) ? p.zIndex : 0
+    };
+  });
+}
+
 export function cloneEditorMapDocument(doc: EditorMapRecord): EditorMapRecord {
   return {
     id: doc.id,
@@ -129,9 +241,14 @@ export function cloneEditorMapDocument(doc: EditorMapRecord): EditorMapRecord {
     rows: doc.rows,
     pixelsPerGrid: doc.pixelsPerGrid,
     showGrid: doc.showGrid,
+    snapToGrid: Boolean(doc.snapToGrid),
+    showLineOfSight: Boolean(doc.showLineOfSight),
     terrain: cloneTerrainData(doc.terrain),
     floorPatterns: cloneFloorPatterns(doc.floorPatterns),
     paths: cloneEditorPaths(doc.paths),
+    walls: cloneEditorWalls(doc.walls),
+    caves: cloneEditorCaveData(doc.caves, doc.cols, doc.rows),
+    portals: cloneEditorPortals(doc.portals),
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt
   };
@@ -162,6 +279,8 @@ export function createEditorMapDocument(options: CreateEditorMapOptions = {}): E
     rows,
     pixelsPerGrid,
     showGrid: true,
+    snapToGrid: false,
+    showLineOfSight: false,
     terrain: {
       slots: createEmptyTerrainSlots(),
       maskWidth,
@@ -170,6 +289,9 @@ export function createEditorMapDocument(options: CreateEditorMapOptions = {}): E
     },
     floorPatterns: [],
     paths: [],
+    walls: [],
+    caves: createEmptyCaveData(cols, rows),
+    portals: [],
     createdAt: now,
     updatedAt: now
   };

@@ -11,8 +11,10 @@
 import type {
   EditorAssetRef,
   EditorPathShape,
-  EditorPoint2D
+  EditorPoint2D,
+  SegmentCurveControl
 } from '../../types/mapEditor';
+import { expandShapeToPolyline } from './shapeEditingEngine';
 
 export const DEFAULT_PATH_WIDTH_PX = 256;
 
@@ -194,9 +196,24 @@ function evalCentripetalCatmullRom(
 export function samplePathSpline(
   controlPoints: readonly EditorPoint2D[],
   samplesPerSegment = 14,
-  closed = false
+  closed = false,
+  segmentCurves?: Record<number, SegmentCurveControl>
 ): SampledSplinePoint[] {
   if (!controlPoints || controlPoints.length < 2) return [];
+
+  // Si el usuario curvó algún tramo manualmente con Bézier, expandir usando las curvas explícitas
+  if (segmentCurves && Object.keys(segmentCurves).length > 0) {
+    const expanded = expandShapeToPolyline(controlPoints, closed, segmentCurves, samplesPerSegment);
+    const sampled: SampledSplinePoint[] = [];
+    let accum = 0;
+    for (let i = 0; i < expanded.length; i++) {
+      if (i > 0) {
+        accum += Math.hypot(expanded[i].x - expanded[i - 1].x, expanded[i].y - expanded[i - 1].y);
+      }
+      sampled.push({ x: expanded[i].x, y: expanded[i].y, arcLength: accum });
+    }
+    return sampled;
+  }
 
   const n = controlPoints.length;
   const steps = Math.max(2, Math.round(samplesPerSegment));
@@ -269,12 +286,14 @@ export function buildPathRibbonMeshData(
     flipSide?: boolean;
     closed?: boolean;
     samplesPerSegment?: number;
+    segmentCurves?: Record<number, SegmentCurveControl>;
   }
 ): PathRibbonMeshData | null {
   const sampled = samplePathSpline(
     controlPoints,
     options.samplesPerSegment ?? 14,
-    Boolean(options.closed)
+    Boolean(options.closed),
+    options.segmentCurves
   );
   if (sampled.length < 2) return null;
 
@@ -375,9 +394,9 @@ export function buildPathRibbonMeshData(
 export function distanceToPathCurve(
   x: number,
   y: number,
-  path: Pick<EditorPathShape, 'points' | 'closed'>
+  path: Pick<EditorPathShape, 'points' | 'closed' | 'segmentCurves'>
 ): number {
-  const sampled = samplePathSpline(path.points, 10, path.closed);
+  const sampled = samplePathSpline(path.points, 10, path.closed, path.segmentCurves);
   if (sampled.length < 2) return Infinity;
   let minSq = Infinity;
   for (let i = 0; i < sampled.length - 1; i++) {

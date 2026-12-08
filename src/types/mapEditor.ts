@@ -28,6 +28,17 @@ export interface EditorPoint2D {
   y: number;
 }
 
+/** Control de curva Bézier cuadrática para un tramo (índice i -> i+1). */
+export interface SegmentCurveControl {
+  cp: EditorPoint2D;
+}
+
+/** Segmento sólido que bloquea luz y visión (formato listo para exportar a .dd2vtt line_of_sight). */
+export interface SolidSegment {
+  p1: EditorPoint2D;
+  p2: EditorPoint2D;
+}
+
 export type FloorPatternShapeKind = 'polygon' | 'rectangle';
 
 export interface FloorPatternShape {
@@ -35,6 +46,7 @@ export interface FloorPatternShape {
   kind: FloorPatternShapeKind;
   /** Vértices en coordenadas del mundo (px). Para rectángulo: 4 esquinas en orden horario. */
   points: EditorPoint2D[];
+  segmentCurves?: Record<number, SegmentCurveControl>;
   assetRef: EditorAssetRef;
   rotationDeg: number;
   scale: number;
@@ -48,6 +60,7 @@ export interface EditorPathShape {
   id: string;
   /** Puntos de control de la spline en coordenadas del mundo (px). */
   points: EditorPoint2D[];
+  segmentCurves?: Record<number, SegmentCurveControl>;
   assetRef: EditorAssetRef;
   /** Ancho base del camino en px del mundo (por defecto = alto natural de la textura). */
   widthPx: number;
@@ -58,6 +71,65 @@ export interface EditorPathShape {
   /** Si es true, la curva cierra en bucle. */
   closed: boolean;
   opacity: number;
+  zIndex: number;
+}
+
+export interface EditorWallShape {
+  id: string;
+  /** Vértices de la pared en coordenadas del mundo (px). */
+  points: EditorPoint2D[];
+  /** Tramos curvados como Bézier cuadrática, indexados por el índice del tramo (0..n-1). */
+  segmentCurves?: Record<number, SegmentCurveControl>;
+  closed: boolean;
+  assetRef: EditorAssetRef;
+  /** Grosor de la pared en px del mundo (por defecto 48 px). */
+  thicknessPx: number;
+  /** Sombra suave proyectada hacia el suelo (activable). */
+  castShadow: boolean;
+  opacity: number;
+  /** Segmentos sólidos que bloquean luz y visión (aproximados en curvas), listos para .dd2vtt. */
+  solidSegments?: SolidSegment[];
+  zIndex: number;
+}
+
+export interface EditorCaveData {
+  maskWidth: number;
+  maskHeight: number;
+  /** Máscara de área transitable (0 = exterior sólido, 255 = suelo transitable de cueva). */
+  mask: Uint8Array | null;
+  /** Ranura de terreno (0..7) usada como textura de suelo dentro de la cueva. */
+  floorSlotIndex: number;
+  /** Referencia opcional directa de suelo si se elige aparte. */
+  floorAssetRef: EditorAssetRef | null;
+  /** Semilla determinista para el borde irregular orgánico. */
+  noiseSeed: number;
+  /** Intensidad de irregularidad orgánica (0..1). */
+  irregularity: number;
+  /** Contornos cerrados orgánicos extraídos de la máscara. */
+  contours: EditorPoint2D[][];
+  /** Segmentos sólidos generados por los contornos de la cueva (bloquean luz y visión). */
+  solidSegments: SolidSegment[];
+}
+
+export type EditorPortalKind = 'door' | 'window';
+
+export interface EditorPortalShape {
+  id: string;
+  wallId: string;
+  x: number;
+  y: number;
+  angleRad: number;
+  /** Posición de arco a lo largo de la pared (px) para cortar y recomponer la pared con precisión. */
+  wallArcPos: number;
+  widthPx: number;
+  kind: EditorPortalKind;
+  isOpen: boolean;
+  flipped180: boolean;
+  assetRef: EditorAssetRef;
+  /** Extremos del portal [p1, p2] listos para exportar a .dd2vtt portals. */
+  bounds: [EditorPoint2D, EditorPoint2D];
+  /** True si bloquea luz (puerta cerrada); false si deja pasar luz (puerta abierta o ventana). */
+  blocksLight: boolean;
   zIndex: number;
 }
 
@@ -79,9 +151,14 @@ export interface EditorMapRecord {
   rows: number;
   pixelsPerGrid: number; // Estándar 256 px/casilla (Dungeondraft / .dd2vtt)
   showGrid: boolean;
+  snapToGrid?: boolean;
+  showLineOfSight?: boolean;
   terrain: EditorMapTerrainData;
   floorPatterns: FloorPatternShape[];
   paths?: EditorPathShape[];
+  walls?: EditorWallShape[];
+  caves?: EditorCaveData;
+  portals?: EditorPortalShape[];
   createdAt: number;
   updatedAt: number;
 }
