@@ -3,6 +3,7 @@ import { GameState } from '../../types/game';
 import { saveAsset, getAsset } from '../../db/dexie';
 import { invalidateCachedTexture } from '../../pixi/utils/textureCache';
 import { useGameStore } from '../../stores/useGameStore';
+import { buildPartyStatusSummary } from '../combat/partyStatus';
 
 export interface RemoteUser {
   id: string;
@@ -105,9 +106,11 @@ export async function decompressString(base64Str: string): Promise<string> {
  * - Enmascara puertas con llave como puertas normales cerradas.
  * - Filtra estados de tokens no visibles.
  * - Elimina `entity.dtp` de todas las entidades (ficha DTP es exclusiva del máster).
+ * - Genera un resumen `partyStatus` exclusivamente con PV/PP de los PJ visibles (si la opción está activa).
  * - Elimina masterCamera, historial (past, future).
  */
 export function filterStateForRemote(game: GameState): GameState {
+  const partyStatus = buildPartyStatusSummary(game);
   const filteredEntities = (game.entities || [])
     .filter((ent) => ent.visibleToPlayers !== false)
     .map((ent) => {
@@ -127,6 +130,7 @@ export function filterStateForRemote(game: GameState): GameState {
   return {
     ...game,
     entities: filteredEntities,
+    partyStatus,
     masterCamera: { ...game.playerCamera },
     spotlight: game.spotlight?.showOnPlayers ? { ...game.spotlight } : null,
     deathAnimations: Array.isArray(game.deathAnimations)

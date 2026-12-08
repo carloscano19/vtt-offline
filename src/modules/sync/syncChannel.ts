@@ -1,6 +1,7 @@
 import { GameState, RulerState, CameraState } from '../../types/game';
 import { DiceRollResult } from '../../types/dice';
 import { onlineRoomManager } from '../online/onlineRoomManager';
+import { buildPartyStatusSummary } from '../combat/partyStatus';
 
 export type SyncMessage =
   | { type: 'STATE_SYNC'; state: GameState; appVersion?: string; appBuildTime?: number }
@@ -28,9 +29,11 @@ const CHANNEL_NAME = 'vtt_offline_sync_channel';
  * Filtra el estado antes de enviarlo a la pantalla de jugadores (TV):
  * - Si la vista ampliada (spotlight) solo está abierta en el máster, no se envía a la TV.
  * - Elimina `entity.dtp` de todas las entidades (estadísticas DTP son exclusivas del máster).
+ * - Genera un resumen `partyStatus` exclusivamente con PV/PP de los PJ visibles (si la opción está activa).
  * - Filtra animaciones de muerte de tokens ocultos.
  */
 export function filterStateForPlayers(state: GameState): GameState {
+  const partyStatus = buildPartyStatusSummary(state);
   const sanitizedEntities = (state.entities || []).map((ent) => {
     if (!('dtp' in ent)) return ent;
     const { dtp: _dtp, ...rest } = ent;
@@ -40,6 +43,7 @@ export function filterStateForPlayers(state: GameState): GameState {
   return {
     ...state,
     entities: sanitizedEntities,
+    partyStatus,
     spotlight: state.spotlight?.showOnPlayers ? { ...state.spotlight } : null,
     deathAnimations: Array.isArray(state.deathAnimations)
       ? state.deathAnimations.filter((ev) => ev.visibleToPlayers !== false)

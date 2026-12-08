@@ -21,6 +21,8 @@ export const GridModal: React.FC<GridModalProps> = ({ isOpen, onClose }) => {
   const setTokenNameVisibility = useGameStore((s) => s.setTokenNameVisibility);
   const tokenStatusPosition = useGameStore((s) => s.game.tokenStatusPosition ?? 'center');
   const setTokenStatusPosition = useGameStore((s) => s.setTokenStatusPosition);
+  const showPartyStatusToPlayers = useGameStore((s) => s.game.showPartyStatusToPlayers !== false);
+  const setShowPartyStatusToPlayers = useGameStore((s) => s.setShowPartyStatusToPlayers);
   const [zoomSensitivity, setZoomSensState] = useState(() => getZoomSensitivity());
   const [spotlightRotation, setSpotlightRotationState] = useState<SpotlightRotation>(() =>
     getMasterSpotlightDefaultRotation()
@@ -208,6 +210,24 @@ export const GridModal: React.FC<GridModalProps> = ({ isOpen, onClose }) => {
           <p className="text-[10px] text-slate-500">
             Muestra los estados grandes en el centro del token para verlos bien en pantalla o TV, o arriba del borde.
           </p>
+        </div>
+
+        {/* Estado del grupo en TV y jugadores remotos */}
+        <div className="pt-2 border-t border-slate-700/80">
+          <label className="flex items-center justify-between text-xs cursor-pointer p-1.5 rounded hover:bg-slate-800/40">
+            <div>
+              <span className="text-slate-300 font-medium block">Mostrar estado del grupo a los jugadores</span>
+              <span className="text-[10px] text-slate-500 block">
+                Muestra en TV y jugadores remotos un panel compacto con los PV y PP de los PJ visibles (nunca enemigos ni stats).
+              </span>
+            </div>
+            <input
+              type="checkbox"
+              checked={showPartyStatusToPlayers}
+              onChange={(e) => setShowPartyStatusToPlayers(e.target.checked)}
+              className="w-4 h-4 accent-sky-500 cursor-pointer ml-3 shrink-0"
+            />
+          </label>
         </div>
 
         {/* Vista ampliada: orientación por defecto (solo máster) */}

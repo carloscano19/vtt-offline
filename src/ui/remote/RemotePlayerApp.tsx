@@ -9,6 +9,7 @@ import { movementSound } from '../../modules/movement/movementSound';
 import { DicePanel } from '../dice/DicePanel';
 import { DiceRollOverlay } from '../dice/DiceRollOverlay';
 import { TokenSpotlightModal } from '../common/TokenSpotlightModal';
+import { PartyStatusHud } from '../players/PartyStatusHud';
 import { RemotePrivateMessageLayer } from './RemotePrivateMessageLayer';
 import {
   clearPersonalPlayerSession,
@@ -625,6 +626,9 @@ export const RemotePlayerApp: React.FC<RemotePlayerAppProps> = ({ roomCode, init
           <span>{warningMessage}</span>
         </div>
       )}
+
+      {/* Panel compacto de estado del grupo (solo PJ visibles; nunca en modo solo mensajes) */}
+      <PartyStatusHud />
 
       {/* Overlay de dados rodando en la esquina inferior derecha */}
       <DiceRollOverlay />

@@ -121,12 +121,16 @@ import { cloudGameSync } from '../src/modules/persistence/cloudGameSync';
 import { exportVttSave, importVttSave } from '../src/modules/persistence/exporter';
 import { authManager } from '../src/modules/auth/authManager';
 import {
+  clampSpotlightZoom,
   DEFAULT_MASTER_SPOTLIGHT_ROTATION,
   getEffectiveSpotlightRotation,
+  getEffectiveSpotlightZoom,
   getMasterSpotlightDefaultRotation,
   getNextSpotlightRotation,
   setMasterSpotlightDefaultRotation,
-  SPOTLIGHT_ORIENTATION_STORAGE_KEY
+  SPOTLIGHT_ORIENTATION_STORAGE_KEY,
+  SPOTLIGHT_ZOOM_MAX,
+  SPOTLIGHT_ZOOM_MIN
 } from '../src/modules/settings/spotlightOrientation';
 import { TokenSpotlightModal } from '../src/ui/common/TokenSpotlightModal';
 import { GridModal } from '../src/ui/master/components/GridModal';
@@ -431,5 +435,71 @@ describe('Bloque 6 — Vista ampliada de tokens (Spotlight)', () => {
     } finally {
       (globalThis as any).localStorage = prevStorage;
     }
+  });
+
+  it('6. Zoom en vista ampliada: solo en el máster (100 %–400 %, rueda, +/-, arrastre y reinicio al abrir); TV y jugadores siempre a 100 %', () => {
+    // 1. Límites de zoom y aislamiento de TV/jugadores
+    expect(SPOTLIGHT_ZOOM_MIN).toBe(1);
+    expect(SPOTLIGHT_ZOOM_MAX).toBe(4);
+    expect(clampSpotlightZoom(0.25)).toBe(1);
+    expect(clampSpotlightZoom(1.5)).toBe(1.5);
+    expect(clampSpotlightZoom(6)).toBe(4);
+    expect(getEffectiveSpotlightZoom(true, 2.5)).toBe(2.5);
+    expect(getEffectiveSpotlightZoom(false, 2.5)).toBe(1);
+    expect(getEffectiveSpotlightZoom(false, 4)).toBe(1);
+
+    // 2. Renderizado real: máster muestra controles − / % / + / restablecer y abre a 100 %
+    useGameStore.getState().addEntity(makeToken());
+    useGameStore.getState().openTokenSpotlight('tok_dragon');
+    useGameStore.getState().setSpotlightShowOnPlayers(true);
+
+    const masterHtml = renderToStaticMarkup(
+      React.createElement(TokenSpotlightModal, { isMaster: true })
+    );
+    expect(masterHtml).toContain('aria-label="Alejar vista ampliada"');
+    expect(masterHtml).toContain('aria-label="Acercar vista ampliada"');
+    expect(masterHtml).toContain('aria-label="Volver al tamaño normal"');
+    expect(masterHtml).toContain('100 %');
+    expect(masterHtml).toContain('data-spotlight-zoom="100"');
+    expect(masterHtml).toContain('scale(1)');
+
+    // 3. TV y jugador remoto: nunca reciben controles de zoom ni zoom distinto de 100 %
+    const tvHtml = renderToStaticMarkup(
+      React.createElement(TokenSpotlightModal, { isMaster: false })
+    );
+    expect(tvHtml).toContain('data-spotlight-zoom="100"');
+    expect(tvHtml).toContain('scale(1)');
+    expect(tvHtml).not.toContain('Alejar vista ampliada');
+    expect(tvHtml).not.toContain('Acercar vista ampliada');
+    expect(tvHtml).not.toContain('Volver al tamaño normal');
+
+    const remoteHtml = renderToStaticMarkup(
+      React.createElement(TokenSpotlightModal, { isMaster: false, allowLocalDismiss: true })
+    );
+    expect(remoteHtml).toContain('data-spotlight-zoom="100"');
+    expect(remoteHtml).toContain('scale(1)');
+    expect(remoteHtml).not.toContain('Alejar vista ampliada');
+    expect(remoteHtml).not.toContain('Acercar vista ampliada');
+
+    // 4. El estado filtrado para TV y remotos no incluye zoom ni pan
+    const stateShown = useGameStore.getState().game;
+    const tvState = filterStateForPlayers(stateShown);
+    const remoteState = filterStateForRemote(stateShown);
+    expect((tvState.spotlight as any)?.zoom).toBeUndefined();
+    expect((tvState.spotlight as any)?.pan).toBeUndefined();
+    expect((remoteState.spotlight as any)?.zoom).toBeUndefined();
+    expect((remoteState.spotlight as any)?.pan).toBeUndefined();
+
+    // 5. Atajos +/−/0, rueda del ratón, arrastre con zoom > 100 % y reinicio en cada apertura
+    const modalSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src/ui/common/TokenSpotlightModal.tsx'),
+      'utf8'
+    );
+    expect(modalSrc).toContain("e.key === '+' || e.key === '=' || e.code === 'NumpadAdd'");
+    expect(modalSrc).toContain("e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract'");
+    expect(modalSrc).toContain('onWheel={handleWheelZoom}');
+    expect(modalSrc).toContain('onPointerDown={handleContentPointerDown}');
+    expect(modalSrc).toContain('setMasterZoom(SPOTLIGHT_ZOOM_MIN)');
+    expect(modalSrc).toContain('setMasterPan({ x: 0, y: 0 })');
   });
 });

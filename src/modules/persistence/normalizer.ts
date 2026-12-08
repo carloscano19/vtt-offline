@@ -1,5 +1,11 @@
 import { Entity, getDefaultSnapToGrid } from '../../types/entity';
-import { GameState, TokenSpotlightState, DeathAnimationEvent, DeathCinematicType } from '../../types/game';
+import {
+  GameState,
+  TokenSpotlightState,
+  DeathAnimationEvent,
+  DeathCinematicType,
+  PartyMemberStatus
+} from '../../types/game';
 import { normalizeTokenDtp } from '../dtp/tokenDtpHelpers';
 import { safeClip } from '../vision/safeClip';
 import { parseColor, colorToHex } from '../../utils/color';
@@ -18,8 +24,47 @@ const VALID_DEATH_TYPES = new Set<DeathCinematicType>([
  * Supabase (saved_games / games) o archivos .vttsave / .vtt.
  */
 export function stripEphemeralGameState(state: GameState): GameState {
-  const { spotlight: _spotlight, deathAnimations: _deathAnimations, ...persisted } = state;
+  const {
+    spotlight: _spotlight,
+    deathAnimations: _deathAnimations,
+    partyStatus: _partyStatus,
+    ...persisted
+  } = state;
   return persisted;
+}
+
+function normalizePartyStatus(raw: PartyMemberStatus[] | undefined): PartyMemberStatus[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: PartyMemberStatus[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || typeof item.id !== 'string') continue;
+    if (typeof item.pvMax !== 'number' || !Number.isFinite(item.pvMax) || item.pvMax <= 0) continue;
+    const pvMax = Math.max(1, Math.round(item.pvMax));
+    const pvCurrent = Math.max(
+      0,
+      Math.min(pvMax, Math.round(typeof item.pvCurrent === 'number' && Number.isFinite(item.pvCurrent) ? item.pvCurrent : 0))
+    );
+    const clean: PartyMemberStatus = {
+      id: item.id,
+      name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : 'Token sin nombre',
+      pvCurrent,
+      pvMax
+    };
+    if (typeof item.assetId === 'string' && item.assetId) {
+      clean.assetId = item.assetId;
+    }
+    if (typeof item.ppMax === 'number' && Number.isFinite(item.ppMax) && item.ppMax > 0) {
+      const ppMax = Math.max(1, Math.round(item.ppMax));
+      const ppCurrent = Math.max(
+        0,
+        Math.min(ppMax, Math.round(typeof item.ppCurrent === 'number' && Number.isFinite(item.ppCurrent) ? item.ppCurrent : ppMax))
+      );
+      clean.ppCurrent = ppCurrent;
+      clean.ppMax = ppMax;
+    }
+    out.push(clean);
+  }
+  return out;
 }
 
 function normalizeDeathAnimations(raw: DeathAnimationEvent[] | undefined): DeathAnimationEvent[] {
@@ -535,6 +580,8 @@ export function normalizeGameState(game: GameState): GameState {
         ? game.tokenNameVisibility
         : 'master_only',
       tokenStatusPosition: game.tokenStatusPosition === 'above' ? 'above' : 'center',
+      showPartyStatusToPlayers: game.showPartyStatusToPlayers !== false,
+      partyStatus: normalizePartyStatus(game.partyStatus),
       cloudSavedId: game.cloudSavedId ?? null,
       cloudSavedName: game.cloudSavedName ?? null,
       cloudSavedOwner: game.cloudSavedOwner ?? null,

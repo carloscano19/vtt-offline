@@ -11,6 +11,7 @@ import {
 } from '../../modules/performance/performanceMonitor';
 import { DiceRollOverlay } from '../dice/DiceRollOverlay';
 import { TokenSpotlightModal } from '../common/TokenSpotlightModal';
+import { PartyStatusHud } from './PartyStatusHud';
 import { Maximize2, Minimize2, Tv } from 'lucide-react';
 
 export const PlayersApp: React.FC = () => {
@@ -235,6 +236,9 @@ export const PlayersApp: React.FC = () => {
           <span>El máster tiene una versión anterior: actualízalo</span>
         </div>
       )}
+
+      {/* Panel compacto de estado del grupo (solo PJ visibles) */}
+      <PartyStatusHud />
 
       {/* Overlay de tiradas de dados en la esquina */}
       <DiceRollOverlay />

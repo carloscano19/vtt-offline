@@ -90,6 +90,17 @@ export interface TokenSpotlightState {
   openedAt: number;
 }
 
+/** Resumen estrictamente filtrado para mostrar PV/PP de los PJ visibles a TV y jugadores remotos. */
+export interface PartyMemberStatus {
+  id: string;
+  name: string;
+  assetId?: string;
+  pvCurrent: number;
+  pvMax: number;
+  ppCurrent?: number;
+  ppMax?: number;
+}
+
 export type DeathCinematicType =
   | 'blood_explosion'
   | 'bone_explosion'
@@ -134,6 +145,8 @@ export interface GameState {
   music: MusicState;
   tokenNameVisibility?: TokenNameVisibility;
   tokenStatusPosition?: TokenStatusPosition;
+  /** Mostrar el panel compacto de estado del grupo (PV/PP de PJs visibles) en TV y jugadores remotos (default true). */
+  showPartyStatusToPlayers?: boolean;
   createdAt: number;
   updatedAt: number;
   appVersion?: string;
@@ -147,6 +160,8 @@ export interface GameState {
   spotlight?: TokenSpotlightState | null;
   /** Eventos temporales de cinemáticas de muerte (no se persisten en Dexie, saved_games ni .vttsave). */
   deathAnimations?: DeathAnimationEvent[];
+  /** Resumen derivado temporal de PV/PP solo para PJ visibles enviado a TV y jugadores (no se persiste). */
+  partyStatus?: PartyMemberStatus[];
 }
 
 export type AssetType = 'image' | 'gif' | 'video' | 'map' | 'audio';

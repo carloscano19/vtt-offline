@@ -140,6 +140,7 @@ function createDefaultGame(): GameState {
     updatedAt: now,
     tokenNameVisibility: 'master_only',
     tokenStatusPosition: 'center',
+    showPartyStatusToPlayers: true,
     cloudSavedId: null,
     cloudSavedName: null,
     cloudSavedOwner: null,
@@ -185,6 +186,7 @@ interface GameStoreState {
   setGridConfig: (partial: Partial<GridConfig>) => void;
   setTokenNameVisibility: (visibility: TokenNameVisibility) => void;
   setTokenStatusPosition: (position: TokenStatusPosition) => void;
+  setShowPartyStatusToPlayers: (show: boolean) => void;
 
   // Entidades
   addEntity: (entity: Entity) => void;
@@ -384,6 +386,16 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       game: {
         ...state.game,
         tokenStatusPosition: position,
+        updatedAt: Date.now()
+      }
+    }));
+  },
+
+  setShowPartyStatusToPlayers: (show) => {
+    set((state) => ({
+      game: {
+        ...state.game,
+        showPartyStatusToPlayers: show,
         updatedAt: Date.now()
       }
     }));

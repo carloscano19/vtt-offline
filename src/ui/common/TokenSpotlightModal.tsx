@@ -1,12 +1,18 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { X, Tv, EyeOff, Loader2, ZoomIn, RotateCw } from 'lucide-react';
+import { X, Tv, EyeOff, Loader2, ZoomIn, RotateCw, RotateCcw, Minus, Plus } from 'lucide-react';
 import { useGameStore } from '../../stores/useGameStore';
 import { getAsset } from '../../db/dexie';
 import { syncChannel } from '../../modules/sync/syncChannel';
 import { applyChromaKeyToImageData } from '../../modules/filters/chromaKey';
 import {
+  clampSpotlightZoom,
   getEffectiveSpotlightRotation,
-  getMasterSpotlightDefaultRotation
+  getEffectiveSpotlightZoom,
+  getMasterSpotlightDefaultRotation,
+  SPOTLIGHT_ZOOM_MAX,
+  SPOTLIGHT_ZOOM_MIN,
+  SPOTLIGHT_ZOOM_STEP,
+  SPOTLIGHT_ZOOM_WHEEL_STEP
 } from '../../modules/settings/spotlightOrientation';
 import type { EntityChromaKey } from '../../types/entity';
 
@@ -43,6 +49,18 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
   const [masterRotationDeg, setMasterRotationDeg] = useState<number>(() =>
     isMaster ? getMasterSpotlightDefaultRotation() : 0
   );
+  // Zoom y desplazamiento (paneo) exclusivos del máster (siempre vuelven a 100 % al abrir)
+  const [masterZoom, setMasterZoom] = useState<number>(SPOTLIGHT_ZOOM_MIN);
+  const [masterPan, setMasterPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isPanning, setIsPanning] = useState(false);
+  const panDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    moved: boolean;
+  } | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -54,15 +72,41 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
           !(allowLocalDismiss && dismissedOpenedAt === spotlight.openedAt)))
   );
 
-  // Al abrir una vista ampliada en el máster, inicializar con la orientación por defecto (180° por defecto)
+  // Al abrir una vista ampliada en el máster, inicializar orientación por defecto (180°) y zoom 100 %
   useEffect(() => {
     if (!isVisible || !isMaster) return;
     setMasterRotationDeg(getMasterSpotlightDefaultRotation());
+    setMasterZoom(SPOTLIGHT_ZOOM_MIN);
+    setMasterPan({ x: 0, y: 0 });
+    setIsPanning(false);
+    panDragRef.current = null;
   }, [isVisible, isMaster, spotlight?.openedAt]);
 
   const handleRotateMaster = useCallback(() => {
     if (!isMaster) return;
     setMasterRotationDeg((deg) => deg + 90);
+  }, [isMaster]);
+
+  const applyMasterZoomDelta = useCallback(
+    (delta: number) => {
+      if (!isMaster) return;
+      setMasterZoom((prev) => {
+        const next = clampSpotlightZoom(prev + delta);
+        if (next <= SPOTLIGHT_ZOOM_MIN) {
+          setMasterPan({ x: 0, y: 0 });
+        }
+        return next;
+      });
+    },
+    [isMaster]
+  );
+
+  const handleResetMasterZoom = useCallback(() => {
+    if (!isMaster) return;
+    setMasterZoom(SPOTLIGHT_ZOOM_MIN);
+    setMasterPan({ x: 0, y: 0 });
+    setIsPanning(false);
+    panDragRef.current = null;
   }, [isMaster]);
 
   // Escuchar descargas de assets en segundo plano (TV y jugadores remotos)
@@ -242,7 +286,7 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
     };
   }, [isVisible, media, ckColor, ckTolerance]);
 
-  // Tecla Escape para cerrar y tecla R para girar 90° (solo máster)
+  // Tecla Escape para cerrar; tecla R para girar 90° y + / − / 0 para zoom (solo máster)
   useEffect(() => {
     if (!isVisible || !spotlight) return;
     if (!isMaster && !allowLocalDismiss) return;
@@ -259,32 +303,52 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
         return;
       }
 
+      if (!isMaster || e.ctrlKey || e.metaKey || e.altKey) {
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
       if (
-        isMaster &&
-        (e.key === 'r' || e.key === 'R') &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !e.altKey
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
       ) {
-        const target = e.target as HTMLElement | null;
-        if (
-          target &&
-          (target.tagName === 'INPUT' ||
-            target.tagName === 'TEXTAREA' ||
-            target.tagName === 'SELECT' ||
-            target.isContentEditable)
-        ) {
-          return;
-        }
+        return;
+      }
+
+      if (e.key === 'r' || e.key === 'R') {
         e.preventDefault();
         e.stopPropagation();
         handleRotateMaster();
+      } else if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') {
+        e.preventDefault();
+        e.stopPropagation();
+        applyMasterZoomDelta(SPOTLIGHT_ZOOM_STEP);
+      } else if (e.key === '-' || e.key === '_' || e.code === 'NumpadSubtract') {
+        e.preventDefault();
+        e.stopPropagation();
+        applyMasterZoomDelta(-SPOTLIGHT_ZOOM_STEP);
+      } else if (e.key === '0') {
+        e.preventDefault();
+        e.stopPropagation();
+        handleResetMasterZoom();
       }
     };
 
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [isVisible, isMaster, allowLocalDismiss, spotlight, closeSpotlight, handleRotateMaster]);
+  }, [
+    isVisible,
+    isMaster,
+    allowLocalDismiss,
+    spotlight,
+    closeSpotlight,
+    handleRotateMaster,
+    applyMasterZoomDelta,
+    handleResetMasterZoom
+  ]);
 
   if (!isVisible || !spotlight) {
     return null;
@@ -294,10 +358,65 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
   const displayName = spotlight.name?.trim();
   const effectiveRotation = getEffectiveSpotlightRotation(isMaster, masterRotationDeg);
   const appliedTransformDeg = isMaster ? masterRotationDeg : 0;
+  const effectiveZoom = getEffectiveSpotlightZoom(isMaster, masterZoom);
+  const zoomPercent = Math.round(effectiveZoom * 100);
+  const appliedPanX = isMaster && effectiveZoom > SPOTLIGHT_ZOOM_MIN ? masterPan.x : 0;
+  const appliedPanY = isMaster && effectiveZoom > SPOTLIGHT_ZOOM_MIN ? masterPan.y : 0;
   const isSideways = effectiveRotation === 90 || effectiveRotation === 270;
   const mediaSizeClass = isSideways
     ? 'max-w-[70vh] max-h-[70vw] object-contain rounded-xl drop-shadow-[0_14px_45px_rgba(0,0,0,0.85)]'
     : 'max-w-[84vw] max-h-[74vh] object-contain rounded-xl drop-shadow-[0_14px_45px_rgba(0,0,0,0.85)]';
+
+  const handleWheelZoom = (e: React.WheelEvent) => {
+    if (!isMaster) return;
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? SPOTLIGHT_ZOOM_WHEEL_STEP : -SPOTLIGHT_ZOOM_WHEEL_STEP;
+    applyMasterZoomDelta(delta);
+  };
+
+  const handleContentPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isMaster || effectiveZoom <= SPOTLIGHT_ZOOM_MIN || e.button !== 0) return;
+    e.stopPropagation();
+    panDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: masterPan.x,
+      origY: masterPan.y,
+      moved: false
+    };
+    setIsPanning(true);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if capture not supported
+    }
+  };
+
+  const handleContentPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = panDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+      drag.moved = true;
+    }
+    setMasterPan({ x: drag.origX + dx, y: drag.origY + dy });
+  };
+
+  const handleContentPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = panDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    panDragRef.current = null;
+    setIsPanning(false);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+  };
 
   const handleBackdropClick = () => {
     if (isMaster) {
@@ -309,8 +428,9 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center p-6 select-none animate-in fade-in duration-150"
+      className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center p-6 select-none animate-in fade-in duration-150 overflow-hidden"
       onClick={handleBackdropClick}
+      onWheel={handleWheelZoom}
       role="dialog"
       aria-modal="true"
       aria-label={displayName ? `Vista ampliada de ${displayName}` : 'Vista ampliada'}
@@ -318,7 +438,7 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
       {/* Barra superior (controles del Máster o cierre local de jugador remoto) */}
       {isMaster ? (
         <div
-          className="absolute top-4 inset-x-4 flex flex-wrap items-center justify-between gap-3 pointer-events-none"
+          className="absolute top-4 inset-x-4 z-20 flex flex-wrap items-center justify-between gap-3 pointer-events-none"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="pointer-events-auto flex items-center gap-2 bg-slate-900/90 border border-slate-700/80 rounded-full px-3.5 py-1.5 shadow-xl backdrop-blur-md text-xs">
@@ -335,7 +455,47 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
             )}
           </div>
 
-          <div className="pointer-events-auto flex items-center gap-2">
+          <div className="pointer-events-auto flex flex-wrap items-center gap-2">
+            {/* Controles de zoom (solo máster) */}
+            <div className="flex items-center rounded-lg bg-slate-900/95 border border-slate-600 shadow-xl overflow-hidden">
+              <button
+                type="button"
+                disabled={effectiveZoom <= SPOTLIGHT_ZOOM_MIN}
+                onClick={() => applyMasterZoomDelta(-SPOTLIGHT_ZOOM_STEP)}
+                className="px-2.5 py-2 text-xs font-bold text-slate-100 hover:bg-slate-800 disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer flex items-center"
+                title="Alejar (tecla −)"
+                aria-label="Alejar vista ampliada"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <span
+                className="px-2 text-xs font-mono font-semibold text-sky-300 min-w-[52px] text-center border-x border-slate-700/80"
+                title="Zoom actual (solo pantalla del máster)"
+              >
+                {zoomPercent} %
+              </span>
+              <button
+                type="button"
+                disabled={effectiveZoom >= SPOTLIGHT_ZOOM_MAX}
+                onClick={() => applyMasterZoomDelta(SPOTLIGHT_ZOOM_STEP)}
+                className="px-2.5 py-2 text-xs font-bold text-slate-100 hover:bg-slate-800 disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer flex items-center"
+                title="Acercar (tecla +)"
+                aria-label="Acercar vista ampliada"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={effectiveZoom <= SPOTLIGHT_ZOOM_MIN && appliedPanX === 0 && appliedPanY === 0}
+                onClick={handleResetMasterZoom}
+                className="px-2 py-2 text-xs text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 disabled:cursor-not-allowed border-l border-slate-700/80 transition-colors cursor-pointer flex items-center gap-1"
+                title="Volver al tamaño normal (100 % · tecla 0)"
+                aria-label="Volver al tamaño normal"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={handleRotateMaster}
@@ -404,17 +564,26 @@ export const TokenSpotlightModal: React.FC<TokenSpotlightModalProps> = ({
         </button>
       ) : null}
 
-      {/* Contenedor central de la imagen / vídeo + nombre (gira junto con la imagen solo en máster) */}
+      {/* Contenedor central de la imagen / vídeo + nombre (gira y hace zoom solo en máster) */}
       <div
         data-spotlight-content="true"
         data-spotlight-rotation={effectiveRotation}
+        data-spotlight-zoom={zoomPercent}
         style={
           isMaster
-            ? { transform: `rotate(${appliedTransformDeg}deg)` }
-            : { transform: 'rotate(0deg)' }
+            ? {
+                transform: `translate3d(${appliedPanX}px, ${appliedPanY}px, 0) scale(${effectiveZoom}) rotate(${appliedTransformDeg}deg)`
+              }
+            : { transform: 'translate3d(0px, 0px, 0) scale(1) rotate(0deg)' }
         }
-        className="flex flex-col items-center justify-center max-w-[88vw] max-h-[82vh] gap-4 transition-transform duration-300 ease-out"
+        className={`flex flex-col items-center justify-center max-w-[88vw] max-h-[82vh] gap-4 ${
+          isPanning ? 'transition-none cursor-grabbing' : 'transition-transform duration-300 ease-out'
+        } ${isMaster && effectiveZoom > SPOTLIGHT_ZOOM_MIN && !isPanning ? 'cursor-grab' : ''}`}
         onClick={(e) => e.stopPropagation()}
+        onPointerDown={handleContentPointerDown}
+        onPointerMove={handleContentPointerMove}
+        onPointerUp={handleContentPointerUp}
+        onPointerCancel={handleContentPointerUp}
       >
         {loading ? (
           <div className="flex flex-col items-center justify-center gap-3 text-slate-300 py-16">

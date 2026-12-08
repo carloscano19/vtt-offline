@@ -4,6 +4,26 @@ export const SPOTLIGHT_ROTATIONS: readonly SpotlightRotation[] = [0, 90, 180, 27
 export const DEFAULT_MASTER_SPOTLIGHT_ROTATION: SpotlightRotation = 180;
 export const SPOTLIGHT_ORIENTATION_STORAGE_KEY = 'vtt_master_spotlight_default_rotation';
 
+export const SPOTLIGHT_ZOOM_MIN = 1;
+export const SPOTLIGHT_ZOOM_MAX = 4;
+export const SPOTLIGHT_ZOOM_STEP = 0.5;
+export const SPOTLIGHT_ZOOM_WHEEL_STEP = 0.25;
+
+export function clampSpotlightZoom(zoom: number): number {
+  if (!Number.isFinite(zoom)) return SPOTLIGHT_ZOOM_MIN;
+  const clamped = Math.max(SPOTLIGHT_ZOOM_MIN, Math.min(SPOTLIGHT_ZOOM_MAX, zoom));
+  return Math.round(clamped * 100) / 100;
+}
+
+/**
+ * Devuelve el zoom efectivo para una pantalla.
+ * El zoom SOLO afecta a la pantalla del máster; TV y jugadores siempre ven 1 (100 %).
+ */
+export function getEffectiveSpotlightZoom(isMaster: boolean, masterZoom: number): number {
+  if (!isMaster) return SPOTLIGHT_ZOOM_MIN;
+  return clampSpotlightZoom(masterZoom);
+}
+
 export function normalizeSpotlightRotation(val: unknown): SpotlightRotation {
   const n = typeof val === 'number' ? val : Number(val);
   if (n === 0 || n === 90 || n === 180 || n === 270) return n;
