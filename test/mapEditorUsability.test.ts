@@ -18,6 +18,18 @@ import {
   createEditorWallShape,
   snapPortalToNearestWall
 } from '../src/modules/mapEditor/wallAndPortalEngine';
+import {
+  installEditorPinchZoomGuard,
+  isPageVisualViewportZoomed,
+  PAGE_ZOOMED_NOTICE_TEXT
+} from '../src/modules/mapEditor/editorPinchZoomGuard';
+import {
+  classifyTextureLoadFailure,
+  detectBlockedFoldersForEditor,
+  hasExpectedTextureAsset
+} from '../src/modules/mapEditor/editorTextureHealth';
+import { createEditorMapDocument } from '../src/modules/mapEditor/editorMapStorage';
+import { localEditorTextureLoader } from '../src/modules/mapEditor/localEditorTextureLoader';
 
 describe('Editor de Mapas — Usabilidad (trackpad/ratón, sin scroll lateral, encuadre, paneles, assets y texturas de puertas)', () => {
   it('1. Trackpad pellizco vs dos dedos pan vs rueda de ratón: zoom proporcional, acotado y centrado en el cursor', () => {
@@ -285,10 +297,196 @@ describe('Editor de Mapas — Usabilidad (trackpad/ratón, sin scroll lateral, e
     // Aislamiento estricto en los nuevos módulos de usabilidad (sin Supabase ni Biblioteca del juego)
     for (const rel of [
       'src/modules/mapEditor/canvasWheelNavigation.ts',
-      'src/modules/mapEditor/editorAssetActivation.ts'
+      'src/modules/mapEditor/editorAssetActivation.ts',
+      'src/modules/mapEditor/editorPinchZoomGuard.ts',
+      'src/modules/mapEditor/editorTextureHealth.ts'
     ]) {
       const src = fs.readFileSync(path.join(root, rel), 'utf8');
       expect(src).not.toMatch(/supabaseClient|from\s+['"].*cloudSync|from\s+['"].*cloudGameSync|db\.assets\b/);
     }
+  });
+
+  it('6. Bloqueo global del pinch-zoom nativo (Chrome/Safari): preventDefault sobre paneles sin zoom de mapa, zoom sobre lienzo y limpieza al cerrar', () => {
+    const fakeWindow = new EventTarget();
+    const fakePanelEl = { id: 'panel' } as unknown as HTMLElement;
+    const fakeCanvasChild = { id: 'pixi-canvas' } as unknown as HTMLElement;
+    const fakeCanvasEl = {
+      id: 'canvas-wrapper',
+      contains: (node: unknown) => node === fakeCanvasEl || node === fakeCanvasChild
+    } as unknown as HTMLElement;
+
+    let mapCamera: EditorCameraState = { x: 0, y: 0, zoom: 0.5 };
+    let canvasPinchCalls = 0;
+
+    const cleanup = installEditorPinchZoomGuard({
+      targetWindow: fakeWindow,
+      getCanvasElement: () => fakeCanvasEl,
+      onCanvasPinchWheel: (e) => {
+        canvasPinchCalls += 1;
+        mapCamera = applyWheelGestureToCamera(
+          mapCamera,
+          { deltaX: e.deltaX, deltaY: e.deltaY, deltaMode: e.deltaMode, ctrlKey: e.ctrlKey },
+          400,
+          300,
+          'pan'
+        ).camera;
+      }
+    });
+
+    const createFakeWheelEvent = (target: unknown, ctrlKey: boolean, deltaY: number) => {
+      const ev = new Event('wheel', { cancelable: true, bubbles: true }) as Event & {
+        ctrlKey: boolean;
+        deltaX: number;
+        deltaY: number;
+        deltaMode: number;
+      };
+      Object.defineProperty(ev, 'target', { value: target, configurable: true });
+      ev.ctrlKey = ctrlKey;
+      ev.deltaX = 0;
+      ev.deltaY = deltaY;
+      ev.deltaMode = 0;
+      return ev;
+    };
+
+    // A) Pellizco (ctrlKey = true) sobre un PANEL -> defaultPrevented = true y NO cambia zoom del mapa
+    const panelPinch = createFakeWheelEvent(fakePanelEl, true, -12);
+    fakeWindow.dispatchEvent(panelPinch);
+    expect(panelPinch.defaultPrevented).toBe(true);
+    expect(canvasPinchCalls).toBe(0);
+    expect(mapCamera.zoom).toBe(0.5);
+
+    // B) Wheel normal sin ctrlKey sobre un panel -> NO lo bloquea el guard (permite scroll vertical en el panel)
+    const panelScroll = createFakeWheelEvent(fakePanelEl, false, 40);
+    fakeWindow.dispatchEvent(panelScroll);
+    expect(panelScroll.defaultPrevented).toBe(false);
+    expect(mapCamera.zoom).toBe(0.5);
+
+    // C) Pellizco (ctrlKey = true) sobre el LIENZO -> defaultPrevented = true y SÍ hace zoom en el mapa
+    const canvasPinch = createFakeWheelEvent(fakeCanvasChild, true, -12);
+    fakeWindow.dispatchEvent(canvasPinch);
+    expect(canvasPinch.defaultPrevented).toBe(true);
+    expect(canvasPinchCalls).toBe(1);
+    expect(mapCamera.zoom).toBeGreaterThan(0.5);
+
+    // D) Eventos gesture* de Safari -> todos con defaultPrevented = true
+    for (const name of ['gesturestart', 'gesturechange', 'gestureend']) {
+      const gEv = new Event(name, { cancelable: true });
+      fakeWindow.dispatchEvent(gEv);
+      expect(gEv.defaultPrevented).toBe(true);
+    }
+
+    // E) Al cerrar el editor (cleanup), el listener global queda retirado
+    const zoomBeforeClose = mapCamera.zoom;
+    cleanup();
+    const afterClosePinch = createFakeWheelEvent(fakeCanvasChild, true, -20);
+    fakeWindow.dispatchEvent(afterClosePinch);
+    expect(afterClosePinch.defaultPrevented).toBe(false);
+    expect(canvasPinchCalls).toBe(1);
+    expect(mapCamera.zoom).toBe(zoomBeforeClose);
+
+    // F) Aviso visualViewport.scale > 1 + touch-action en lienzo y paneles
+    expect(isPageVisualViewportZoomed({ visualViewport: { scale: 1 } })).toBe(false);
+    expect(isPageVisualViewportZoomed({ visualViewport: { scale: 1.4 } })).toBe(true);
+    expect(PAGE_ZOOMED_NOTICE_TEXT).toContain('La página está ampliada');
+
+    const root = process.cwd();
+    const canvasSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/MapEditorCanvas.tsx'), 'utf8');
+    const explorerSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/LocalAssetExplorer.tsx'), 'utf8');
+    const toolsSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/MapEditorToolsPanel.tsx'), 'utf8');
+    const appSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/MapEditorApp.tsx'), 'utf8');
+
+    expect(canvasSrc).toContain("touchAction: 'none'");
+    expect(explorerSrc).toContain("touchAction: 'pan-y'");
+    expect(toolsSrc).toContain("touchAction: 'pan-y'");
+    expect(appSrc).toContain('installEditorPinchZoomGuard');
+    expect(appSrc).toContain('isPageVisualViewportZoomed');
+  });
+
+  it('7. Permiso de carpeta caducado (prompt): muestra aviso de Reconectar, evita sustitutos silenciosos, detecta archivo faltante y recarga texturas al reconectar', () => {
+    const doc = createEditorMapDocument({ name: 'Mapa con texturas locales' });
+    const faRef = {
+      folderId: 'folder_fa',
+      relativePath: 'textures/terrain/Grass_01.webp',
+      name: 'Grass 01'
+    };
+    const roadRef = {
+      folderId: 'folder_fa',
+      relativePath: 'textures/paths/Cobble_Road.webp',
+      name: 'Cobble Road'
+    };
+    doc.terrain.slots[0].assetRef = faRef;
+    doc.paths = [
+      {
+        id: 'p1',
+        points: [
+          { x: 100, y: 100 },
+          { x: 500, y: 200 }
+        ],
+        assetRef: roadRef,
+        widthPx: 256,
+        scale: 1,
+        flipSide: false,
+        closed: false,
+        opacity: 1,
+        zIndex: 0
+      }
+    ];
+
+    // Con permiso en 'prompt' tras recargar Chrome -> detecta la carpeta bloqueada
+    const statusesPrompt = {
+      folder_fa: { id: 'folder_fa', name: 'Forgotten Adventures', permission: 'prompt' as const }
+    };
+    const blocked = detectBlockedFoldersForEditor(doc, [], statusesPrompt);
+    expect(blocked).toHaveLength(1);
+    expect(blocked[0].name).toBe('Forgotten Adventures');
+    expect(blocked[0].permission).toBe('prompt');
+
+    // Diagnóstico de textura que falló por permiso vs archivo movido
+    expect(hasExpectedTextureAsset(roadRef)).toBe(true);
+    expect(classifyTextureLoadFailure(roadRef, statusesPrompt)).toEqual({
+      reason: 'permission_required',
+      folderId: 'folder_fa',
+      folderName: 'Forgotten Adventures'
+    });
+
+    // Tras pulsar Reconectar -> permiso pasa a 'granted', desaparece el bloqueo
+    const statusesGranted = {
+      folder_fa: { id: 'folder_fa', name: 'Forgotten Adventures', permission: 'granted' as const }
+    };
+    expect(detectBlockedFoldersForEditor(doc, [], statusesGranted)).toHaveLength(0);
+
+    // Si la carpeta SÍ está conectada pero un archivo concreto fue movido/borrado -> avisa con su nombre
+    const missingDiag = classifyTextureLoadFailure(roadRef, statusesGranted);
+    expect(missingDiag).toEqual({
+      reason: 'file_missing',
+      folderId: 'folder_fa',
+      folderName: 'Forgotten Adventures',
+      relativePath: 'textures/paths/Cobble_Road.webp',
+      fileName: 'Cobble_Road.webp'
+    });
+
+    // clearFolderCache existe en localEditorTextureLoader para recargar limpiamente al reconectar
+    expect(typeof localEditorTextureLoader.clearFolderCache).toBe('function');
+    localEditorTextureLoader.clearFolderCache('folder_fa');
+
+    // Verificación en Canvas, App y Explorador:
+    // - Aviso grande sobre el lienzo con botón Reconectar
+    // - Sin sustitutos marrón/gris en silencio para patrones y caminos
+    // - Botón "Reconectar carpeta" a ancho completo en el explorador estrecho
+    // - Al reconectar se incrementa textureReloadVersion y todas las capas recargan sus texturas
+    const root = process.cwd();
+    const canvasSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/MapEditorCanvas.tsx'), 'utf8');
+    const appSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/MapEditorApp.tsx'), 'utf8');
+    const explorerSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/LocalAssetExplorer.tsx'), 'utf8');
+
+    expect(canvasSrc).toContain('No tengo permiso para leer la carpeta');
+    expect(canvasSrc).toContain('onReconnectFolder');
+    expect(canvasSrc).toContain('No se pudo leer la textura');
+    expect(canvasSrc).not.toContain('0xd97706'); // eliminado sustituto marrón silencioso de caminos
+    expect(canvasSrc).not.toContain('0x475569'); // eliminado sustituto gris silencioso de patrones
+    expect(appSrc).toContain('clearFolderCache');
+    expect(appSrc).toContain('setTextureReloadVersion');
+    expect(explorerSrc).toContain('Reconectar carpeta');
+    expect(explorerSrc).toContain('w-full py-1 px-2 rounded bg-amber-600');
   });
 });

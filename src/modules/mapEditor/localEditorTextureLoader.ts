@@ -170,6 +170,21 @@ class LocalEditorTextureLoader {
     }
   }
 
+  public clearFolderCache(folderId: string): void {
+    const marker = `::${folderId}::`;
+    for (const [key, entry] of Array.from(this.cache.entries())) {
+      if (key.includes(marker)) {
+        this.cache.delete(key);
+        this.disposeEntry(entry);
+      }
+    }
+    for (const key of Array.from(this.inFlight.keys())) {
+      if (key.includes(marker)) {
+        this.inFlight.delete(key);
+      }
+    }
+  }
+
   public clearAll(): void {
     for (const entry of this.cache.values()) {
       this.disposeEntry(entry);

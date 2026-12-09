@@ -231,7 +231,7 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
     return (
       <aside
         aria-label="Herramientas del editor de mapas (plegado)"
-        style={{ overflowX: 'clip', overscrollBehavior: 'none' }}
+        style={{ overflowX: 'clip', overscrollBehavior: 'none', touchAction: 'pan-y' }}
         className="w-9 h-full bg-slate-900 border-l border-slate-800 flex flex-col items-center py-2.5 gap-3 shrink-0 select-none overflow-hidden"
       >
         <button
@@ -256,7 +256,7 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
   return (
     <aside
       aria-label="Herramientas del editor de mapas"
-      style={{ overflowX: 'clip', overscrollBehavior: 'none' }}
+      style={{ overflowX: 'clip', overscrollBehavior: 'none', touchAction: 'pan-y' }}
       className="w-[248px] xl:w-[264px] 2xl:w-[296px] max-w-[32vw] min-w-[220px] h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden shrink-0 text-xs text-slate-200 select-none"
     >
       {/* Cabecera compacta con botón de plegar (») */}

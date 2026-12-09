@@ -53,6 +53,7 @@ import {
   FullAssetPreview,
   localThumbnailService
 } from '../../modules/mapEditor/localThumbnailService';
+import type { EditorFolderStatusInfo } from '../../modules/mapEditor/editorTextureHealth';
 import { VirtualizedAssetGrid } from './VirtualizedAssetGrid';
 
 function formatBytesHuman(bytes: number): string {
@@ -66,6 +67,12 @@ function formatBytesHuman(bytes: number): string {
 export interface LocalAssetExplorerProps {
   /** Notifica los handles de carpetas con permiso 'granted' al lienzo del editor. */
   onFolderHandlesChange?: (handles: Record<string, EditorDirectoryHandleLike | undefined>) => void;
+  /** Notifica el estado de permisos y nombre de todas las carpetas locales guardadas. */
+  onFolderStatusesChange?: (statuses: Record<string, EditorFolderStatusInfo>) => void;
+  /** Permite al lienzo disparar la reconexión de una carpeta concreta sin salir del mapa. */
+  reconnectFolderRef?: React.MutableRefObject<((folderId: string) => Promise<boolean>) | null>;
+  /** Se invoca tras conceder permiso a una carpeta para recargar texturas del mapa al instante. */
+  onFolderReconnected?: (folderId: string) => void;
   /** Callback cuando el usuario selecciona o pulsa "Usar" en un asset para la herramienta activa. */
   onActivateAssetForTool?: (asset: EditorAssetRecord) => void;
   /** Etiqueta contextual del botón rápido de uso (ej. "Asignar a Ranura 1" o "Usar como Patrón"). */
@@ -77,6 +84,9 @@ export interface LocalAssetExplorerProps {
 
 export const LocalAssetExplorer: React.FC<LocalAssetExplorerProps> = ({
   onFolderHandlesChange,
+  onFolderStatusesChange,
+  reconnectFolderRef,
+  onFolderReconnected,
   onActivateAssetForTool,
   activateButtonLabel,
   collapsed = false,
@@ -128,6 +138,19 @@ export const LocalAssetExplorer: React.FC<LocalAssetExplorerProps> = ({
     }
     onFolderHandlesChange(grantedOnly);
   }, [folders, permissions, onFolderHandlesChange]);
+
+  useEffect(() => {
+    if (!onFolderStatusesChange) return;
+    const statuses: Record<string, EditorFolderStatusInfo> = {};
+    for (const f of folders) {
+      statuses[f.id] = {
+        id: f.id,
+        name: f.name,
+        permission: permissions[f.id] || 'prompt'
+      };
+    }
+    onFolderStatusesChange(statuses);
+  }, [folders, permissions, onFolderStatusesChange]);
 
   const reloadFromIndexedDb = useCallback(async () => {
     const [folderList, assetList] = await Promise.all([
@@ -317,16 +340,38 @@ export const LocalAssetExplorer: React.FC<LocalAssetExplorerProps> = ({
     }
   };
 
-  const handleReconnectFolder = async (folder: EditorFolderRecord) => {
-    const state = await requestFolderPermission(folder.handle as unknown as EditorDirectoryHandleLike);
-    setPermissions((prev) => ({ ...prev, [folder.id]: state }));
-    if (state === 'granted') {
-      localThumbnailService.clearFolderCache(folder.id);
-      setStatusMessage(`Carpeta «${folder.name}» reconectada.`);
-    } else {
-      setStatusMessage(`Permiso denegado para «${folder.name}».`);
-    }
-  };
+  const handleReconnectFolder = useCallback(
+    async (folder: EditorFolderRecord): Promise<boolean> => {
+      const state = await requestFolderPermission(
+        folder.handle as unknown as EditorDirectoryHandleLike
+      );
+      setPermissions((prev) => ({ ...prev, [folder.id]: state }));
+      if (state === 'granted') {
+        localThumbnailService.clearFolderCache(folder.id);
+        setStatusMessage(`Carpeta «${folder.name}» reconectada.`);
+        onFolderReconnected?.(folder.id);
+        return true;
+      } else {
+        setStatusMessage(`Permiso denegado para «${folder.name}».`);
+        return false;
+      }
+    },
+    [onFolderReconnected]
+  );
+
+  useEffect(() => {
+    if (!reconnectFolderRef) return;
+    reconnectFolderRef.current = async (folderId: string) => {
+      const target = folders.find((f) => f.id === folderId);
+      if (!target) return false;
+      return handleReconnectFolder(target);
+    };
+    return () => {
+      if (reconnectFolderRef) {
+        reconnectFolderRef.current = null;
+      }
+    };
+  }, [reconnectFolderRef, folders, handleReconnectFolder]);
 
   const handleReindexOrContinueFolder = async (folder: EditorFolderRecord) => {
     let perm = permissions[folder.id];
@@ -417,7 +462,7 @@ export const LocalAssetExplorer: React.FC<LocalAssetExplorerProps> = ({
     return (
       <aside
         aria-label="Explorador de assets locales (plegado)"
-        style={{ overflowX: 'clip', overscrollBehavior: 'none' }}
+        style={{ overflowX: 'clip', overscrollBehavior: 'none', touchAction: 'pan-y' }}
         className="w-9 h-full bg-slate-900 border-r border-slate-800 flex flex-col items-center py-2.5 gap-3 shrink-0 select-none overflow-hidden"
       >
         <button
@@ -442,7 +487,7 @@ export const LocalAssetExplorer: React.FC<LocalAssetExplorerProps> = ({
   return (
     <aside
       aria-label="Explorador de assets locales"
-      style={{ overflowX: 'clip', overscrollBehavior: 'none' }}
+      style={{ overflowX: 'clip', overscrollBehavior: 'none', touchAction: 'pan-y' }}
       className="w-[272px] xl:w-[292px] 2xl:w-[340px] max-w-[34vw] min-w-[230px] h-full bg-slate-900 border-r border-slate-800 flex flex-col overflow-hidden shrink-0"
     >
       {/* Cabecera de almacenamiento estrictamente local */}
@@ -558,19 +603,26 @@ export const LocalAssetExplorer: React.FC<LocalAssetExplorerProps> = ({
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between gap-1">
+                  {/* Botón Reconectar carpeta en su propia fila para verse entero siempre, incluso con panel estrecho */}
+                  {!isThisIndexing && perm !== 'granted' && (
+                    <button
+                      type="button"
+                      onClick={() => handleReconnectFolder(folder)}
+                      className="w-full py-1 px-2 rounded bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-semibold flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer shadow-sm"
+                    >
+                      <span>Reconectar carpeta</span>
+                    </button>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-1">
                     {isThisIndexing ? (
                       <span className="text-[10px] text-sky-300 font-medium animate-pulse">
                         ● Indexando…
                       </span>
                     ) : perm !== 'granted' ? (
-                      <button
-                        type="button"
-                        onClick={() => handleReconnectFolder(folder)}
-                        className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[10px] font-semibold cursor-pointer"
-                      >
-                        Reconectar carpeta
-                      </button>
+                      <span className="text-[10px] text-amber-300 font-medium">
+                        ● Sin permiso
+                      </span>
                     ) : (
                       <span className="text-[10px] text-emerald-400 font-medium">● Conectada</span>
                     )}

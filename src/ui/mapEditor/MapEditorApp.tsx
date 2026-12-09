@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -32,6 +32,15 @@ import {
   loadSavedWheelMode,
   saveWheelMode
 } from '../../modules/mapEditor/canvasWheelNavigation';
+import {
+  installEditorPinchZoomGuard,
+  isPageVisualViewportZoomed
+} from '../../modules/mapEditor/editorPinchZoomGuard';
+import {
+  detectBlockedFoldersForEditor,
+  EditorFolderStatusInfo,
+  EditorMissingTextureFile
+} from '../../modules/mapEditor/editorTextureHealth';
 import {
   cloneEditorCaveData,
   cloneEditorMapDocument,
@@ -102,7 +111,7 @@ export const MapEditorApp: React.FC = () => {
     saveWheelMode(mode);
   }, []);
 
-  // Bloquear desplazamiento lateral y efecto rebote (overscroll) en html/body mientras el editor está abierto
+  // Bloquear desplazamiento lateral, overscroll y zoom nativo de página (Chrome/Edge/Safari) mientras el editor está abierto
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const html = document.documentElement;
@@ -121,7 +130,25 @@ export const MapEditorApp: React.FC = () => {
     body.style.overscrollBehavior = 'none';
     body.style.overscrollBehaviorX = 'none';
 
+    const removePinchGuard = installEditorPinchZoomGuard({
+      getCanvasElement: () => canvasWrapperRef.current,
+      onCanvasPinchWheel: (e) => {
+        canvasPinchWheelRef.current?.(e);
+      }
+    });
+
+    const syncVisualViewportScale = () => {
+      setPageZoomedWarning(isPageVisualViewportZoomed());
+    };
+    syncVisualViewportScale();
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    vv?.addEventListener('resize', syncVisualViewportScale);
+    vv?.addEventListener('scroll', syncVisualViewportScale);
+
     return () => {
+      removePinchGuard();
+      vv?.removeEventListener('resize', syncVisualViewportScale);
+      vv?.removeEventListener('scroll', syncVisualViewportScale);
       html.style.overflowX = prevHtmlOverflowX;
       html.style.overscrollBehavior = prevHtmlOverscroll;
       html.style.overscrollBehaviorX = prevHtmlOverscrollX;
@@ -134,6 +161,16 @@ export const MapEditorApp: React.FC = () => {
   const [folderHandles, setFolderHandles] = useState<
     Record<string, EditorDirectoryHandleLike | undefined>
   >({});
+  const [folderStatuses, setFolderStatuses] = useState<Record<string, EditorFolderStatusInfo>>({});
+  const [textureReloadVersion, setTextureReloadVersion] = useState(0);
+  const [missingTextureFiles, setMissingTextureFiles] = useState<EditorMissingTextureFile[]>([]);
+  const [pageZoomedWarning, setPageZoomedWarning] = useState<boolean>(() =>
+    isPageVisualViewportZoomed()
+  );
+
+  const canvasWrapperRef = useRef<HTMLDivElement | null>(null);
+  const canvasPinchWheelRef = useRef<((e: WheelEvent) => void) | null>(null);
+  const reconnectFolderRef = useRef<((folderId: string) => Promise<boolean>) | null>(null);
 
   const [activeTool, setActiveTool] = useState<MapEditorToolId>('terrain_brush');
   const [brushSettings, setBrushSettings] = useState<TerrainBrushSettings>({
@@ -193,6 +230,7 @@ export const MapEditorApp: React.FC = () => {
     setSelectedWallId(null);
     setSelectedWallVertexIndex(null);
     setSelectedPortalId(null);
+    setMissingTextureFiles([]);
   }, []);
 
   const handleSelectWall = useCallback((id: string | null, vertexIndex?: number | null) => {
@@ -900,6 +938,59 @@ export const MapEditorApp: React.FC = () => {
     ]
   );
 
+  const handleFolderReconnected = useCallback(
+    (folderId: string) => {
+      localEditorTextureLoader.clearFolderCache(folderId);
+      setMissingTextureFiles((prev) => prev.filter((item) => item.folderId !== folderId));
+      setTextureReloadVersion((v) => v + 1);
+      setTerrainRevision((r) => r + 1);
+      setCaveRevision((r) => r + 1);
+      showNotice('Carpeta reconectada: recargando texturas del mapa…');
+    },
+    [showNotice]
+  );
+
+  const handleRequestReconnectFolder = useCallback(
+    (folderId: string) => {
+      const fn = reconnectFolderRef.current;
+      if (!fn) {
+        showNotice('Abre el panel de Assets de la izquierda para reconectar la carpeta.');
+        return;
+      }
+      fn(folderId).catch(() => {});
+    },
+    [showNotice]
+  );
+
+  const handleTextureMissingFile = useCallback((issue: EditorMissingTextureFile) => {
+    setMissingTextureFiles((prev) => {
+      if (prev.some((x) => x.key === issue.key)) return prev;
+      return [...prev, issue];
+    });
+  }, []);
+
+  const blockedFolders = useMemo(
+    () =>
+      detectBlockedFoldersForEditor(
+        mapDoc,
+        [
+          patternSettings.assetRef,
+          pathSettings.assetRef,
+          wallSettings.assetRef,
+          portalSettings.assetRef
+        ],
+        folderStatuses
+      ),
+    [
+      mapDoc,
+      patternSettings.assetRef,
+      pathSettings.assetRef,
+      wallSettings.assetRef,
+      portalSettings.assetRef,
+      folderStatuses
+    ]
+  );
+
   const canUndo = historyVersion >= 0 && historyRef.current.canUndo();
   const canRedo = historyVersion >= 0 && historyRef.current.canRedo();
   const snapActive = mapDoc?.snapToGrid ?? true;
@@ -926,7 +1017,7 @@ export const MapEditorApp: React.FC = () => {
     >
       {/* Barra superior propia del Editor de Mapas (compacta para pantallas desde 1280 px) */}
       <header
-        style={{ overflowX: 'clip', overscrollBehavior: 'none' }}
+        style={{ overflowX: 'clip', overscrollBehavior: 'none', touchAction: 'pan-y' }}
         className="h-11 px-2.5 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0 select-none overflow-hidden"
       >
         <div className="flex items-center gap-1.5 min-w-0">
@@ -1081,6 +1172,9 @@ export const MapEditorApp: React.FC = () => {
       >
         <LocalAssetExplorer
           onFolderHandlesChange={setFolderHandles}
+          onFolderStatusesChange={setFolderStatuses}
+          reconnectFolderRef={reconnectFolderRef}
+          onFolderReconnected={handleFolderReconnected}
           onActivateAssetForTool={handleActivateAssetForTool}
           activateButtonLabel={activateButtonLabel}
           collapsed={leftPanelCollapsed}
@@ -1126,6 +1220,16 @@ export const MapEditorApp: React.FC = () => {
             onToggleLineOfSight={handleToggleLineOfSight}
             wheelMode={wheelMode}
             onChangeWheelMode={handleChangeWheelMode}
+            canvasWrapperRef={canvasWrapperRef}
+            canvasPinchWheelRef={canvasPinchWheelRef}
+            folderStatuses={folderStatuses}
+            textureReloadVersion={textureReloadVersion}
+            blockedFolders={blockedFolders}
+            missingTextureFiles={missingTextureFiles}
+            onReconnectFolder={handleRequestReconnectFolder}
+            onTextureMissingFile={handleTextureMissingFile}
+            onDismissMissingFiles={() => setMissingTextureFiles([])}
+            pageZoomedWarning={pageZoomedWarning}
             onNotice={showNotice}
           />
         ) : (

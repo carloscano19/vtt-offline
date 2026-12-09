@@ -9,7 +9,7 @@ import {
   Texture,
   TilingSprite
 } from 'pixi.js';
-import { Crosshair, Eye, Grid as GridIcon, Magnet, ZoomIn, ZoomOut } from 'lucide-react';
+import { AlertTriangle, Crosshair, Eye, FolderKey, Grid as GridIcon, Magnet, X, ZoomIn, ZoomOut } from 'lucide-react';
 import type {
   EditorAssetRef,
   EditorMapRecord,
@@ -80,6 +80,13 @@ import {
   applyWheelGestureToCamera,
   EditorWheelMode
 } from '../../modules/mapEditor/canvasWheelNavigation';
+import {
+  classifyTextureLoadFailure,
+  EditorFolderStatusInfo,
+  EditorMissingTextureFile,
+  hasExpectedTextureAsset
+} from '../../modules/mapEditor/editorTextureHealth';
+import { PAGE_ZOOMED_NOTICE_TEXT } from '../../modules/mapEditor/editorPinchZoomGuard';
 import {
   applyCaveBrushStamp,
   applyCaveBrushStroke,
@@ -185,6 +192,16 @@ export interface MapEditorCanvasProps {
   onToggleLineOfSight: () => void;
   wheelMode: EditorWheelMode;
   onChangeWheelMode: (mode: EditorWheelMode) => void;
+  canvasWrapperRef?: React.MutableRefObject<HTMLDivElement | null>;
+  canvasPinchWheelRef?: React.MutableRefObject<((e: WheelEvent) => void) | null>;
+  folderStatuses: Record<string, EditorFolderStatusInfo | undefined>;
+  textureReloadVersion: number;
+  blockedFolders: EditorFolderStatusInfo[];
+  missingTextureFiles: EditorMissingTextureFile[];
+  onReconnectFolder: (folderId: string) => void;
+  onTextureMissingFile?: (issue: EditorMissingTextureFile) => void;
+  onDismissMissingFiles?: () => void;
+  pageZoomedWarning?: boolean;
   onNotice?: (message: string) => void;
 }
 
@@ -297,6 +314,16 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   onToggleLineOfSight,
   wheelMode,
   onChangeWheelMode,
+  canvasWrapperRef,
+  canvasPinchWheelRef,
+  folderStatuses,
+  textureReloadVersion,
+  blockedFolders,
+  missingTextureFiles,
+  onReconnectFolder,
+  onTextureMissingFile,
+  onDismissMissingFiles,
+  pageZoomedWarning = false,
   onNotice
 }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
@@ -339,6 +366,23 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const wallSettingsRef = useRef(wallSettings);
   const wheelModeRef = useRef<EditorWheelMode>(wheelMode);
   wheelModeRef.current = wheelMode;
+  const folderStatusesRef = useRef(folderStatuses);
+  folderStatusesRef.current = folderStatuses;
+  const onTextureMissingFileRef = useRef(onTextureMissingFile);
+  onTextureMissingFileRef.current = onTextureMissingFile;
+
+  const reportTextureFailure = useCallback((ref: EditorAssetRef | null | undefined) => {
+    const diag = classifyTextureLoadFailure(ref, folderStatusesRef.current);
+    if (diag.reason === 'file_missing') {
+      onTextureMissingFileRef.current?.({
+        key: `${diag.folderId}::${diag.relativePath}`,
+        folderId: diag.folderId,
+        folderName: diag.folderName,
+        relativePath: diag.relativePath,
+        fileName: diag.fileName
+      });
+    }
+  }, []);
   wallSettingsRef.current = wallSettings;
   const caveSettingsRef = useRef(caveSettings);
   caveSettingsRef.current = caveSettings;
@@ -1100,12 +1144,10 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     redrawOverlay();
   }, [fitMapToView, redrawLineOfSightOverlay, redrawOverlay]);
 
-  // Listener nativo `wheel` con `{ passive: false }`: trackpad pellizco/pan y ratón proporcional acotado
-  useEffect(() => {
-    const el = wrapperRef.current;
-    if (!el) return;
-
-    const onWheel = (e: WheelEvent) => {
+  const handleCanvasWheelEvent = useCallback(
+    (e: WheelEvent) => {
+      const el = wrapperRef.current;
+      if (!el) return;
       e.preventDefault();
       e.stopPropagation();
       const rect = el.getBoundingClientRect();
@@ -1132,13 +1174,30 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         redrawLineOfSightOverlay();
         redrawOverlay();
       }
-    };
+    },
+    [applyCameraTransform, redrawLineOfSightOverlay, redrawOverlay]
+  );
 
+  // Exponer el handler de pellizco al guard global de ventana (capture: true)
+  useEffect(() => {
+    if (!canvasPinchWheelRef) return;
+    canvasPinchWheelRef.current = handleCanvasWheelEvent;
+    return () => {
+      canvasPinchWheelRef.current = null;
+    };
+  }, [canvasPinchWheelRef, handleCanvasWheelEvent]);
+
+  // Listener nativo `wheel` con `{ passive: false }`: trackpad pellizco/pan y ratón proporcional acotado
+  useEffect(() => {
+    const el = wrapperRef.current;
+    if (!el) return;
+
+    const onWheel = handleCanvasWheelEvent;
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => {
       el.removeEventListener('wheel', onWheel);
     };
-  }, [applyCameraTransform, redrawLineOfSightOverlay, redrawOverlay]);
+  }, [handleCanvasWheelEvent]);
 
   // Reencuadrar automáticamente al abrir, crear o cambiar dimensiones de un mapa
   useEffect(() => {
@@ -1163,13 +1222,17 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     triggerFitMapToView
   ]);
 
-  // Fondo (gris neutro claro + borde marcado si no hay textura base) y cuadrícula
-  const baseSlotPath = mapDoc.terrain.slots[0]?.assetRef?.relativePath || '';
+  // Fondo (gris neutro claro + borde marcado si no hay textura base o falta permiso) y cuadrícula
+  const baseSlotRef = mapDoc.terrain.slots[0]?.assetRef || null;
+  const baseSlotPath = baseSlotRef?.relativePath || '';
+  const baseSlotGranted = Boolean(
+    baseSlotRef?.folderId && folderStatuses[baseSlotRef.folderId]?.permission === 'granted'
+  );
   useEffect(() => {
     if (!pixiReady || !mapBgRef.current || !gridGfxRef.current) return;
     const mapW = mapDoc.cols * mapDoc.pixelsPerGrid;
     const mapH = mapDoc.rows * mapDoc.pixelsPerGrid;
-    const hasBaseTexture = Boolean(baseSlotPath);
+    const hasBaseTexture = Boolean(baseSlotPath) && baseSlotGranted;
 
     const bg = mapBgRef.current;
     bg.clear();
@@ -1223,9 +1286,19 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       width: Math.max(10, Math.round(mapDoc.pixelsPerGrid * 0.06)),
       alpha: 0.92
     });
-  }, [pixiReady, mapDoc.cols, mapDoc.rows, mapDoc.pixelsPerGrid, mapDoc.showGrid, baseSlotPath, terrainRevision]);
+  }, [
+    pixiReady,
+    mapDoc.cols,
+    mapDoc.rows,
+    mapDoc.pixelsPerGrid,
+    mapDoc.showGrid,
+    baseSlotPath,
+    baseSlotGranted,
+    terrainRevision,
+    textureReloadVersion
+  ]);
 
-  // Sincronizar Terreno
+  // Sincronizar Terreno (sin dibujar suelo oscuro en silencio si falla la carga)
   useEffect(() => {
     if (!pixiReady || !terrainLayerRef.current) return;
     let cancelled = false;
@@ -1235,7 +1308,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
     const syncTerrain = async () => {
       const baseSlot = doc.terrain.slots[0];
-      if (baseSlot?.assetRef) {
+      if (hasExpectedTextureAsset(baseSlot?.assetRef)) {
         const tex = await localEditorTextureLoader.loadSeamlessTexture(
           baseSlot.assetRef,
           folderHandlesRef.current
@@ -1254,6 +1327,11 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           baseTerrainSpriteRef.current.tileScale.set(baseSlot.scale || 1);
           baseTerrainSpriteRef.current.visible = true;
           terrainLayerRef.current.sortChildren();
+        } else {
+          if (baseTerrainSpriteRef.current) {
+            baseTerrainSpriteRef.current.visible = false;
+          }
+          reportTextureFailure(baseSlot.assetRef);
         }
       } else if (baseTerrainSpriteRef.current) {
         baseTerrainSpriteRef.current.visible = false;
@@ -1263,7 +1341,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         const slot = doc.terrain.slots[s];
         const hasBlend = Boolean(doc.terrain.blendMaps[s]);
 
-        if (!slot?.assetRef || !hasBlend) {
+        if (!hasExpectedTextureAsset(slot?.assetRef) || !hasBlend) {
           const existing = slotGridsRef.current.get(s);
           if (existing) existing.container.visible = false;
           continue;
@@ -1274,7 +1352,12 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           folderHandlesRef.current
         );
         if (cancelled) return;
-        if (!tex) continue;
+        if (!tex) {
+          const existing = slotGridsRef.current.get(s);
+          if (existing) existing.container.visible = false;
+          reportTextureFailure(slot.assetRef);
+          continue;
+        }
 
         const grid = ensureSlotChunkGrid(s, tex, slot.scale || 1);
         if (grid) {
@@ -1288,7 +1371,16 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [pixiReady, mapDoc, terrainRevision, folderHandles, ensureSlotChunkGrid, uploadMaskDirtyRectForSlot]);
+  }, [
+    pixiReady,
+    mapDoc,
+    terrainRevision,
+    textureReloadVersion,
+    folderHandles,
+    ensureSlotChunkGrid,
+    uploadMaskDirtyRectForSlot,
+    reportTextureFailure
+  ]);
 
   // Sincronizar Cuevas (suelo interior desde ranura de terreno + borde oscuro rocoso exterior)
   useEffect(() => {
@@ -1358,6 +1450,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         floorContainer.addChild(floorSprite);
         floorContainer.addChild(maskGfx);
         floorSprite.mask = maskGfx;
+      } else if (hasExpectedTextureAsset(floorRef)) {
+        // La cueva esperaba una textura real que no se pudo leer: no rellenar con suelo oscuro en silencio
+        reportTextureFailure(floorRef);
       } else {
         const fallbackFloor = new Graphics();
         for (const loop of cave.contours) {
@@ -1393,7 +1488,19 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [pixiReady, mapDoc.caves, caveRevision, mapDoc.terrain.slots, mapDoc.cols, mapDoc.rows, mapDoc.pixelsPerGrid, folderHandles, redrawLineOfSightOverlay]);
+  }, [
+    pixiReady,
+    mapDoc.caves,
+    caveRevision,
+    textureReloadVersion,
+    mapDoc.terrain.slots,
+    mapDoc.cols,
+    mapDoc.rows,
+    mapDoc.pixelsPerGrid,
+    folderHandles,
+    redrawLineOfSightOverlay,
+    reportTextureFailure
+  ]);
 
   // Sincronizar Patrones de suelo (ahora con soporte de tramos curvos Bézier)
   useEffect(() => {
@@ -1466,17 +1573,11 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             container.addChild(maskGfx);
             tiling.mask = maskGfx;
           }
+          patternsLayerRef.current.addChild(container);
         } else {
-          const fallback = new Graphics();
-          fallback.moveTo(expandedPts[0].x, expandedPts[0].y);
-          for (let i = 1; i < expandedPts.length; i++) fallback.lineTo(expandedPts[i].x, expandedPts[i].y);
-          fallback.closePath();
-          fallback.fill({ color: 0x475569, alpha: 0.45 });
-          fallback.stroke({ color: 0x94a3b8, width: 3 });
-          container.addChild(fallback);
+          // No dibujar sustituto gris en silencio cuando falla la carga de la textura
+          reportTextureFailure(pat.assetRef);
         }
-
-        patternsLayerRef.current.addChild(container);
       }
 
       redrawOverlay();
@@ -1486,9 +1587,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [pixiReady, mapDoc.floorPatterns, folderHandles, redrawOverlay]);
+  }, [pixiReady, mapDoc.floorPatterns, folderHandles, textureReloadVersion, redrawOverlay, reportTextureFailure]);
 
-  // Sincronizar Caminos
+  // Sincronizar Caminos (sin sustituto marrón en silencio cuando falla la textura)
   useEffect(() => {
     if (!pixiReady || !pathsLayerRef.current) return;
     let cancelled = false;
@@ -1506,11 +1607,16 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         );
         if (cancelled || !pathsLayerRef.current) return;
 
+        if (!tex) {
+          reportTextureFailure(pathItem.assetRef);
+          continue;
+        }
+
         const ribbon = buildPathRibbonMeshData(pathItem.points, {
-          widthPx: pathItem.widthPx || tex?.height || DEFAULT_PATH_WIDTH_PX,
+          widthPx: pathItem.widthPx || tex.height || DEFAULT_PATH_WIDTH_PX,
           scale: pathItem.scale || 1,
-          textureWidth: tex?.width || 1024,
-          textureHeight: tex?.height || pathItem.widthPx || DEFAULT_PATH_WIDTH_PX,
+          textureWidth: tex.width || 1024,
+          textureHeight: tex.height || pathItem.widthPx || DEFAULT_PATH_WIDTH_PX,
           flipSide: pathItem.flipSide,
           closed: pathItem.closed,
           samplesPerSegment: 14,
@@ -1518,31 +1624,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         });
         if (!ribbon) continue;
 
-        if (tex) {
-          const geometry = new MeshGeometry({
-            positions: ribbon.positions,
-            uvs: ribbon.uvs,
-            indices: ribbon.indices
-          });
-          const mesh = new Mesh({ geometry, texture: tex });
-          mesh.alpha = pathItem.opacity ?? 1;
-          pathsLayerRef.current.addChild(mesh);
-        } else {
-          const fallback = new Graphics();
-          const pts = ribbon.sampledPoints;
-          if (pts.length >= 2) {
-            fallback.moveTo(pts[0].x, pts[0].y);
-            for (let i = 1; i < pts.length; i++) fallback.lineTo(pts[i].x, pts[i].y);
-            fallback.stroke({
-              color: 0xd97706,
-              width: ribbon.effectiveWidthPx * 0.5,
-              alpha: 0.45,
-              cap: 'round',
-              join: 'round'
-            });
-          }
-          pathsLayerRef.current.addChild(fallback);
-        }
+        const geometry = new MeshGeometry({
+          positions: ribbon.positions,
+          uvs: ribbon.uvs,
+          indices: ribbon.indices
+        });
+        const mesh = new Mesh({ geometry, texture: tex });
+        mesh.alpha = pathItem.opacity ?? 1;
+        pathsLayerRef.current.addChild(mesh);
       }
 
       redrawOverlay();
@@ -1552,7 +1641,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [pixiReady, mapDoc.paths, folderHandles, redrawOverlay]);
+  }, [pixiReady, mapDoc.paths, folderHandles, textureReloadVersion, redrawOverlay, reportTextureFailure]);
 
   // Sincronizar Paredes (recortadas automáticamente alrededor de los portales + sombra suave opcional)
   useEffect(() => {
@@ -1574,6 +1663,12 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           folderHandlesRef.current
         );
         if (cancelled || !wallsLayerRef.current) return;
+
+        if (!tex && hasExpectedTextureAsset(wall.assetRef)) {
+          // No dibujar pared gris sustituta en silencio si faltan permisos o falló la textura
+          reportTextureFailure(wall.assetRef);
+          continue;
+        }
 
         // Sombra suave proyectada hacia el suelo (activable)
         if (wall.castShadow) {
@@ -1628,7 +1723,16 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [pixiReady, mapDoc.walls, mapDoc.portals, folderHandles, redrawLineOfSightOverlay, redrawOverlay]);
+  }, [
+    pixiReady,
+    mapDoc.walls,
+    mapDoc.portals,
+    folderHandles,
+    textureReloadVersion,
+    redrawLineOfSightOverlay,
+    redrawOverlay,
+    reportTextureFailure
+  ]);
 
   // Sincronizar Puertas y Ventanas (portals): precarga todas las texturas antes de reemplazar hijos
   useEffect(() => {
@@ -1641,7 +1745,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
       const loadedTextures = await Promise.all(
         portalsList.map((portal) =>
-          portal.assetRef?.folderId && portal.assetRef?.relativePath
+          hasExpectedTextureAsset(portal.assetRef)
             ? localEditorTextureLoader.loadPortalTexture(portal.assetRef, folderHandlesRef.current)
             : Promise.resolve(null)
         )
@@ -1656,6 +1760,12 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         const hostWall = wallsList.find((w) => w.id === portal.wallId);
         const hostThickness = hostWall?.thicknessPx || DEFAULT_WALL_THICKNESS_PX;
 
+        if (!tex && hasExpectedTextureAsset(portal.assetRef)) {
+          // No dibujar rectángulo marrón/azul sustituto en silencio si la textura no pudo leerse
+          reportTextureFailure(portal.assetRef);
+          return;
+        }
+
         const container = new Container();
         container.position.set(portal.x, portal.y);
 
@@ -1669,7 +1779,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           spr.alpha = layout.alpha;
           container.addChild(spr);
         } else {
-          // Dibujo arquitectónico de respaldo si aún no hay textura o carpeta reconectada
+          // Dibujo arquitectónico solo cuando el portal no tiene ninguna textura asignada
           const fallback = new Container();
           fallback.rotation = portal.angleRad + (portal.flipped180 ? Math.PI : 0);
           const g = new Graphics();
@@ -1720,7 +1830,16 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [pixiReady, mapDoc.portals, mapDoc.walls, folderHandles, redrawLineOfSightOverlay, redrawOverlay]);
+  }, [
+    pixiReady,
+    mapDoc.portals,
+    mapDoc.walls,
+    folderHandles,
+    textureReloadVersion,
+    redrawLineOfSightOverlay,
+    redrawOverlay,
+    reportTextureFailure
+  ]);
 
   useEffect(() => {
     redrawLineOfSightOverlay();
@@ -3032,7 +3151,12 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
   return (
     <div
-      ref={wrapperRef}
+      ref={(node) => {
+        wrapperRef.current = node;
+        if (canvasWrapperRef) {
+          canvasWrapperRef.current = node;
+        }
+      }}
       style={{ overflowX: 'clip', overscrollBehavior: 'none', touchAction: 'none' }}
       className={`flex-1 min-w-0 h-full relative overflow-hidden bg-slate-950 select-none ${cursorClass}`}
       onPointerDown={handlePointerDown}
@@ -3061,6 +3185,108 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       <div className="absolute top-3 left-1/2 -translate-x-1/2 pointer-events-none px-3 py-1 rounded-full bg-slate-900/85 border border-slate-700/80 text-[11px] text-slate-300 shadow whitespace-nowrap max-w-[92%] truncate">
         {mapDoc.cols}×{mapDoc.rows} casillas · {mapDoc.pixelsPerGrid} px/casilla · S imán · F encajar · V visión
       </div>
+
+      {/* Aviso discreto si la página ya estaba ampliada en el visualViewport */}
+      {pageZoomedWarning && (
+        <div
+          role="status"
+          className="absolute top-11 left-1/2 -translate-x-1/2 z-20 px-3 py-1.5 rounded-lg bg-amber-950/95 border border-amber-500/70 text-[11px] text-amber-100 shadow-lg flex items-center gap-2 max-w-[92%]"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          <span>{PAGE_ZOOMED_NOTICE_TEXT}</span>
+        </div>
+      )}
+
+      {/* Aviso grande y claro sobre el lienzo cuando caducó el permiso de alguna carpeta local */}
+      {blockedFolders.length > 0 && (
+        <div
+          role="alert"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute inset-x-6 top-1/2 -translate-y-1/2 mx-auto max-w-lg z-30 rounded-xl bg-slate-950/95 border-2 border-amber-500/85 p-5 shadow-2xl text-slate-100 space-y-3"
+        >
+          <div className="flex items-start gap-3">
+            <div className="p-2 rounded-lg bg-amber-500/20 border border-amber-500/50 text-amber-300 shrink-0">
+              <FolderKey className="w-6 h-6" />
+            </div>
+            <div className="space-y-1 min-w-0">
+              <h3 className="text-sm font-bold text-amber-200">
+                Permiso de carpeta local necesario
+              </h3>
+              {blockedFolders.length === 1 ? (
+                <p className="text-xs text-slate-200 leading-relaxed">
+                  No tengo permiso para leer la carpeta «<strong>{blockedFolders[0].name}</strong>». Pulsa{' '}
+                  <strong>Reconectar</strong> para recargar todas las texturas del mapa al instante.
+                </p>
+              ) : (
+                <p className="text-xs text-slate-200 leading-relaxed">
+                  No tengo permiso para leer {blockedFolders.length} carpetas usadas en este mapa. Pulsa{' '}
+                  <strong>Reconectar</strong> en cada una para recargar las texturas.
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            {blockedFolders.map((folder) => (
+              <button
+                key={folder.id}
+                type="button"
+                onClick={() => onReconnectFolder(folder.id)}
+                className="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold flex items-center gap-1.5 shadow cursor-pointer transition-colors"
+              >
+                <FolderKey className="w-4 h-4 shrink-0" />
+                <span>
+                  {blockedFolders.length === 1
+                    ? 'Reconectar'
+                    : `Reconectar «${folder.name}»`}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Aviso de archivo de textura concreto faltante (carpeta conectada, archivo movido/borrado) */}
+      {blockedFolders.length === 0 && missingTextureFiles.length > 0 && (
+        <div
+          role="alert"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute top-12 left-1/2 -translate-x-1/2 z-25 max-w-md w-[90%] rounded-lg bg-rose-950/95 border border-rose-500/80 px-3.5 py-2.5 shadow-xl text-rose-100 text-xs flex items-start justify-between gap-2"
+        >
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <div className="space-y-0.5 min-w-0">
+              <div className="font-bold">
+                {missingTextureFiles.length === 1
+                  ? `No se pudo leer la textura «${missingTextureFiles[0].fileName}»`
+                  : `No se pudieron leer ${missingTextureFiles.length} texturas`}
+              </div>
+              <div className="text-[11px] text-rose-200/90 break-words">
+                {missingTextureFiles.length === 1
+                  ? `Comprueba si el archivo fue movido o borrado en «${missingTextureFiles[0].folderName}».`
+                  : missingTextureFiles
+                      .slice(0, 4)
+                      .map((f) => `«${f.fileName}»`)
+                      .join(', ') +
+                    (missingTextureFiles.length > 4
+                      ? ` y ${missingTextureFiles.length - 4} más.`
+                      : '.')}
+              </div>
+            </div>
+          </div>
+          {onDismissMissingFiles && (
+            <button
+              type="button"
+              onClick={onDismissMissingFiles}
+              aria-label="Cerrar aviso de texturas faltantes"
+              className="p-1 rounded hover:bg-rose-900 text-rose-300 hover:text-white cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Leyenda cuando "Líneas de visión" está activo */}
       {mapDoc.showLineOfSight && (
