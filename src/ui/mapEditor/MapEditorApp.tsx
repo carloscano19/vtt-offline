@@ -164,6 +164,7 @@ export const MapEditorApp: React.FC = () => {
     Record<string, EditorDirectoryHandleLike | undefined>
   >({});
   const [folderStatuses, setFolderStatuses] = useState<Record<string, EditorFolderStatusInfo>>({});
+  const [indexedAssets, setIndexedAssets] = useState<EditorAssetRecord[]>([]);
   const [textureReloadVersion, setTextureReloadVersion] = useState(0);
   const [missingTextureFiles, setMissingTextureFiles] = useState<EditorMissingTextureFile[]>([]);
   const [pageZoomedWarning, setPageZoomedWarning] = useState<boolean>(() =>
@@ -246,17 +247,15 @@ export const MapEditorApp: React.FC = () => {
     [clearSelections]
   );
 
-  // Pulsar una ranura de terreno la selecciona, muestra Terreno en el explorador y despliega si está vacía
-  const handleSelectTerrainSlot = useCallback(
-    (slotIndex: number) => {
-      setBrushSettings((prev) => ({ ...prev, activeSlotIndex: slotIndex }));
-      setExplorerSyncVersion((v) => v + 1);
-      const curr = mapDocRef.current;
-      if (curr && !curr.terrain.slots[slotIndex]?.assetRef) {
-        setLeftPanelCollapsed(false);
-      }
-    },
-    []
+  // Pulsar una ranura de terreno la selecciona y sincroniza el explorador (el selector inline está en el propio panel derecho)
+  const handleSelectTerrainSlot = useCallback((slotIndex: number) => {
+    setBrushSettings((prev) => ({ ...prev, activeSlotIndex: slotIndex }));
+    setExplorerSyncVersion((v) => v + 1);
+  }, []);
+
+  const terrainAssets = useMemo(
+    () => indexedAssets.filter((a) => getEffectiveAssetToolType(a) === 'terrain'),
+    [indexedAssets]
   );
 
   const handleSelectWall = useCallback((id: string | null, vertexIndex?: number | null) => {
@@ -587,6 +586,41 @@ export const MapEditorApp: React.FC = () => {
     setTerrainRevision((r) => r + 1);
     scheduleAutosave(nextDoc);
   };
+
+  // Asignar una textura de Terreno a una ranura concreta desde el selector inline del panel derecho
+  const handleAssignTerrainAssetToSlot = useCallback(
+    (slotIndex: number, asset: EditorAssetRecord) => {
+      const curr = mapDocRef.current;
+      if (!curr) return;
+      const assetRef = {
+        folderId: asset.folderId,
+        relativePath: asset.relativePath,
+        name: asset.cleanName
+      };
+      pushUndoSnapshot();
+      const nextSlots = curr.terrain.slots.map((s) =>
+        s.index === slotIndex ? { ...s, assetRef } : s
+      );
+      const nextDoc: EditorMapRecord = {
+        ...curr,
+        terrain: { ...curr.terrain, slots: nextSlots }
+      };
+      setMapDoc(nextDoc);
+      setBrushSettings((prev) => ({ ...prev, activeSlotIndex: slotIndex }));
+      setActiveTool('terrain_brush');
+      setExplorerSyncVersion((v) => v + 1);
+      setTerrainRevision((r) => r + 1);
+      setCaveRevision((r) => r + 1);
+      scheduleAutosave(nextDoc);
+      localEditorTextureLoader.loadSeamlessTexture(assetRef, folderHandles).catch(() => {});
+      showNotice(
+        slotIndex === 0
+          ? `Suelo base «${asset.cleanName}» asignado.`
+          : `«${asset.cleanName}» asignado a Ranura ${slotIndex + 1} · Pincel listo.`
+      );
+    },
+    [folderHandles, pushUndoSnapshot, scheduleAutosave, showNotice]
+  );
 
   const handleFillWholeMapWithActiveSlot = () => {
     if (!mapDoc) return;
@@ -944,6 +978,7 @@ export const MapEditorApp: React.FC = () => {
         setTerrainRevision((r) => r + 1);
         setCaveRevision((r) => r + 1);
         scheduleAutosave(nextDoc);
+        localEditorTextureLoader.loadSeamlessTexture(assetRef, folderHandles).catch(() => {});
         if (isCaveMode) {
           showNotice(`«${asset.cleanName}» asignado al suelo de la cueva (Ranura ${slotIndex + 1}).`);
         } else {
@@ -1220,6 +1255,7 @@ export const MapEditorApp: React.FC = () => {
         <LocalAssetExplorer
           onFolderHandlesChange={setFolderHandles}
           onFolderStatusesChange={setFolderStatuses}
+          onIndexedAssetsChange={setIndexedAssets}
           reconnectFolderRef={reconnectFolderRef}
           onFolderReconnected={handleFolderReconnected}
           onActivateAssetForTool={handleActivateAssetForTool}
@@ -1269,6 +1305,9 @@ export const MapEditorApp: React.FC = () => {
             onToggleGrid={handleToggleGrid}
             onToggleSnap={handleToggleSnap}
             onToggleLineOfSight={handleToggleLineOfSight}
+            onChangeBrushSize={(sizeCells) =>
+              setBrushSettings((prev) => ({ ...prev, sizeCells }))
+            }
             wheelMode={wheelMode}
             onChangeWheelMode={handleChangeWheelMode}
             canvasWrapperRef={canvasWrapperRef}
@@ -1299,6 +1338,9 @@ export const MapEditorApp: React.FC = () => {
               setBrushSettings((prev) => ({ ...prev, ...patch }))
             }
             onSelectTerrainSlot={handleSelectTerrainSlot}
+            onAssignTerrainAssetToSlot={handleAssignTerrainAssetToSlot}
+            terrainAssets={terrainAssets}
+            folderHandles={folderHandles}
             onUpdateSlotScale={handleUpdateSlotScale}
             onClearTerrainSlot={handleClearTerrainSlot}
             onFillWholeMapWithActiveSlot={handleFillWholeMapWithActiveSlot}

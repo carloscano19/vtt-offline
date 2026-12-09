@@ -603,6 +603,7 @@ describe('Editor de Mapas — Fase 1: Dungeondraft, documentos de mapa, terreno,
       'src/ui/mapEditor/MapEditorApp.tsx',
       'src/ui/mapEditor/MapEditorCanvas.tsx',
       'src/ui/mapEditor/MapEditorToolsPanel.tsx',
+      'src/ui/mapEditor/TerrainPanelSection.tsx',
       'src/ui/mapEditor/EditorMapsModal.tsx',
       'src/ui/mapEditor/LocalAssetExplorer.tsx',
       'src/ui/mapEditor/VirtualizedAssetGrid.tsx',
@@ -615,7 +616,10 @@ describe('Editor de Mapas — Fase 1: Dungeondraft, documentos de mapa, terreno,
     }
 
     const appSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/MapEditorApp.tsx'), 'utf8');
-    const panelSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/MapEditorToolsPanel.tsx'), 'utf8');
+    const panelSrc =
+      fs.readFileSync(path.join(root, 'src/ui/mapEditor/MapEditorToolsPanel.tsx'), 'utf8') +
+      '\n' +
+      fs.readFileSync(path.join(root, 'src/ui/mapEditor/TerrainPanelSection.tsx'), 'utf8');
     const canvasSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/MapEditorCanvas.tsx'), 'utf8');
 
     expect(appSrc).toContain('Nuevo mapa');

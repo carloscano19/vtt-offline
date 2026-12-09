@@ -88,6 +88,10 @@ import {
 } from '../../modules/mapEditor/editorTextureHealth';
 import { PAGE_ZOOMED_NOTICE_TEXT } from '../../modules/mapEditor/editorPinchZoomGuard';
 import {
+  resolveTerrainPointerBrushMode,
+  stepTerrainBrushSize
+} from '../../modules/mapEditor/terrainPanelHelpers';
+import {
   applyCaveBrushStamp,
   applyCaveBrushStroke,
   rebuildCaveContoursAndSolids,
@@ -190,6 +194,7 @@ export interface MapEditorCanvasProps {
   onToggleGrid: () => void;
   onToggleSnap: () => void;
   onToggleLineOfSight: () => void;
+  onChangeBrushSize?: (nextSizeCells: number) => void;
   wheelMode: EditorWheelMode;
   onChangeWheelMode: (mode: EditorWheelMode) => void;
   canvasWrapperRef?: React.MutableRefObject<HTMLDivElement | null>;
@@ -312,6 +317,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   onToggleGrid,
   onToggleSnap,
   onToggleLineOfSight,
+  onChangeBrushSize,
   wheelMode,
   onChangeWheelMode,
   canvasWrapperRef,
@@ -343,6 +349,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const patternTempTexturesRef = useRef<Texture[]>([]);
   const gridGfxRef = useRef<Graphics | null>(null);
   const losOverlayGfxRef = useRef<Graphics | null>(null);
+  const brushPreviewContainerRef = useRef<Container | null>(null);
+  const brushPreviewTilingRef = useRef<TilingSprite | null>(null);
+  const brushPreviewMaskRef = useRef<Graphics | null>(null);
   const overlayGfxRef = useRef<Graphics | null>(null);
 
   const [pixiReady, setPixiReady] = useState(false);
@@ -352,6 +361,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const cameraRef = useRef({ x: 0, y: 0, zoom: 0.15 });
   const spaceRef = useRef(false);
   const shiftRef = useRef(false);
+  const altRef = useRef(false);
 
   const mapDocRef = useRef(mapDoc);
   mapDocRef.current = mapDoc;
@@ -403,7 +413,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
   // Estado interactivo de puntero
   const panDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
-  const paintingRef = useRef<{ lastMx: number; lastMy: number; dirty: boolean } | null>(null);
+  const paintingRef = useRef<{ lastMx: number; lastMy: number; dirty: boolean; mode: 'paint' | 'erase' } | null>(null);
   const cavePaintingRef = useRef<{ lastMx: number; lastMy: number; dirty: boolean } | null>(null);
   const rectDraftRef = useRef<{ x0: number; y0: number; x1: number; y1: number; target: 'pattern' | 'wall' } | null>(null);
   const polyDraftRef = useRef<EditorPoint2D[]>([]);
@@ -988,18 +998,68 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       g.fill({ color: col, alpha: 0.9 });
     }
 
-    // 4. Cursores de pincel (terreno o cueva)
+    // 4. Cursores de pincel (terreno con vista previa circular de textura, o goma/cueva)
     const tool = activeToolRef.current;
+    const previewContainer = brushPreviewContainerRef.current;
+    const previewTiling = brushPreviewTilingRef.current;
+    const previewMask = brushPreviewMaskRef.current;
+    let showingTexturePreview = false;
+
     if (hoverWorldRef.current && !spaceRef.current) {
       if (tool === 'terrain_brush' || tool === 'terrain_erase') {
         const radiusWorld = (brushRef.current.sizeCells * doc.pixelsPerGrid) / 2;
         const innerR = radiusWorld * (0.04 + brushRef.current.hardness * 0.88);
-        const color = tool === 'terrain_erase' ? 0xfb7185 : 0x38bdf8;
+        const isErasingPreview =
+          tool === 'terrain_erase' ||
+          altRef.current ||
+          paintingRef.current?.mode === 'erase';
+
+        // Vista previa de la textura dentro del círculo del pincel para ranuras >= 2
+        if (
+          !isErasingPreview &&
+          brushRef.current.activeSlotIndex >= 1 &&
+          previewContainer &&
+          previewTiling &&
+          previewMask
+        ) {
+          const activeSlot = doc.terrain.slots[brushRef.current.activeSlotIndex];
+          if (hasExpectedTextureAsset(activeSlot?.assetRef)) {
+            const cachedTex = localEditorTextureLoader.getCachedTextureSync(
+              activeSlot.assetRef,
+              'tile'
+            );
+            if (cachedTex) {
+              const cx = hoverWorldRef.current.x;
+              const cy = hoverWorldRef.current.y;
+              const scale = activeSlot.scale || 1;
+              previewTiling.texture = cachedTex;
+              previewTiling.position.set(cx - radiusWorld, cy - radiusWorld);
+              previewTiling.width = radiusWorld * 2;
+              previewTiling.height = radiusWorld * 2;
+              previewTiling.tileScale.set(scale);
+              previewTiling.tilePosition.set(-(cx - radiusWorld), -(cy - radiusWorld));
+              previewTiling.alpha = Math.max(0.45, Math.min(0.82, brushRef.current.opacity));
+
+              previewMask.clear();
+              previewMask.circle(cx, cy, radiusWorld);
+              previewMask.fill({ color: 0xffffff });
+              previewContainer.visible = true;
+              showingTexturePreview = true;
+            } else {
+              // Precargar en segundo plano para mostrar la vista previa en cuanto llegue
+              localEditorTextureLoader
+                .loadSeamlessTexture(activeSlot.assetRef, folderHandlesRef.current)
+                .catch(() => {});
+            }
+          }
+        }
+
+        const color = isErasingPreview ? 0xfb7185 : 0x38bdf8;
         g.circle(hoverWorldRef.current.x, hoverWorldRef.current.y, radiusWorld);
-        g.stroke({ color, width: invStroke, alpha: 0.9 });
+        g.stroke({ color, width: invStroke * 1.15, alpha: 0.95 });
         if (innerR > 4 && brushRef.current.hardness < 0.95) {
           g.circle(hoverWorldRef.current.x, hoverWorldRef.current.y, innerR);
-          g.stroke({ color, width: invStroke * 0.7, alpha: 0.4 });
+          g.stroke({ color, width: invStroke * 0.7, alpha: 0.45 });
         }
       } else if (tool === 'cave_brush' || tool === 'cave_erase') {
         const radiusWorld = (caveSettingsRef.current.sizeCells * doc.pixelsPerGrid) / 2;
@@ -1008,6 +1068,10 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         g.fill({ color, alpha: 0.12 });
         g.stroke({ color, width: invStroke * 1.2, alpha: 0.92 });
       }
+    }
+
+    if (previewContainer && !showingTexturePreview) {
+      previewContainer.visible = false;
     }
 
     // 5. Indicador de imán activo
@@ -1078,6 +1142,18 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
         const gridGfx = new Graphics();
         const losOverlayGfx = new Graphics();
+        const brushPreviewContainer = new Container();
+        brushPreviewContainer.label = 'TerrainBrushPreviewLayer';
+        brushPreviewContainer.visible = false;
+        const brushPreviewTiling = new TilingSprite({
+          texture: Texture.WHITE,
+          width: 64,
+          height: 64
+        });
+        const brushPreviewMask = new Graphics();
+        brushPreviewContainer.addChild(brushPreviewTiling);
+        brushPreviewContainer.addChild(brushPreviewMask);
+        brushPreviewTiling.mask = brushPreviewMask;
         const overlayGfx = new Graphics();
 
         world.addChild(mapBg);
@@ -1090,6 +1166,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         world.addChild(portalsLayer);
         world.addChild(gridGfx);
         world.addChild(losOverlayGfx);
+        world.addChild(brushPreviewContainer);
         world.addChild(overlayGfx);
 
         app.stage.addChild(world);
@@ -1106,6 +1183,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         portalsLayerRef.current = portalsLayer;
         gridGfxRef.current = gridGfx;
         losOverlayGfxRef.current = losOverlayGfx;
+        brushPreviewContainerRef.current = brushPreviewContainer;
+        brushPreviewTilingRef.current = brushPreviewTiling;
+        brushPreviewMaskRef.current = brushPreviewMask;
         overlayGfxRef.current = overlayGfx;
 
         setPixiReady(true);
@@ -1873,6 +1953,26 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         return;
       }
 
+      if (e.key === 'Alt') {
+        if (!altRef.current) {
+          altRef.current = true;
+          redrawOverlay();
+        }
+        return;
+      }
+
+      // Teclas [ y ] para cambiar el tamaño del pincel de terreno
+      if (!e.ctrlKey && !e.metaKey && (e.key === '[' || e.key === ']')) {
+        const nextSize = stepTerrainBrushSize(brushRef.current.sizeCells, e.key);
+        if (nextSize !== null && activeToolRef.current.startsWith('terrain_')) {
+          e.preventDefault();
+          brushRef.current = { ...brushRef.current, sizeCells: nextSize };
+          onChangeBrushSize?.(nextSize);
+          redrawOverlay();
+          return;
+        }
+      }
+
       if (e.code === 'Space') {
         if (!spaceRef.current) {
           spaceRef.current = true;
@@ -2025,6 +2125,10 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.key === 'Shift') shiftRef.current = false;
+      if (e.key === 'Alt') {
+        altRef.current = false;
+        redrawOverlay();
+      }
       if (e.code === 'Space') {
         spaceRef.current = false;
         setSpacePressed(false);
@@ -2050,16 +2154,22 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     onToggleGrid,
     onToggleSnap,
     onToggleLineOfSight,
+    onChangeBrushSize,
     triggerFitMapToView,
     redrawLivePathPreview,
     redrawOverlay
   ]);
 
   const applyLiveBrushAt = useCallback(
-    async (wx: number, wy: number, prevMask: { mx: number; my: number } | null) => {
+    async (
+      wx: number,
+      wy: number,
+      prevMask: { mx: number; my: number } | null,
+      modeOverride?: 'paint' | 'erase'
+    ) => {
       const doc = mapDocRef.current;
       const tool = activeToolRef.current;
-      const mode: 'paint' | 'erase' = tool === 'terrain_erase' ? 'erase' : 'paint';
+      const mode: 'paint' | 'erase' = modeOverride ?? (tool === 'terrain_erase' ? 'erase' : 'paint');
       const slotIndex = mode === 'erase' ? 0 : brushRef.current.activeSlotIndex;
 
       if (mode === 'paint' && slotIndex >= 1) {
@@ -2271,15 +2381,29 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       return;
     }
 
-    if (e.button !== 0) return;
     const rawWorld = screenToWorld(e.clientX, e.clientY);
     const doc = mapDocRef.current;
     const tool = activeToolRef.current;
 
-    // ── TERRENO ───────────────────────────────────────────────────────────────
+    // ── TERRENO (clic izquierdo pinta; clic derecho o Alt+arrastrar borra volviendo al suelo base) ──
     if (tool === 'terrain_brush' || tool === 'terrain_erase') {
-      if (tool === 'terrain_brush' && !doc.terrain.slots[brushRef.current.activeSlotIndex]?.assetRef) {
-        onNotice?.(`Selecciona una textura de Terreno para la Ranura ${brushRef.current.activeSlotIndex + 1}.`);
+      const brushMode = resolveTerrainPointerBrushMode(
+        tool,
+        e.button,
+        e.altKey,
+        brushRef.current.activeSlotIndex
+      );
+      if (!brushMode) return;
+      if (e.button === 2) {
+        e.preventDefault();
+      }
+      if (
+        brushMode === 'paint' &&
+        !doc.terrain.slots[brushRef.current.activeSlotIndex]?.assetRef
+      ) {
+        onNotice?.(
+          `Elige primero una textura para la Ranura ${brushRef.current.activeSlotIndex + 1} en el panel derecho.`
+        );
         return;
       }
       onBeforeMutate();
@@ -2293,16 +2417,19 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         doc.terrain.maskWidth,
         doc.terrain.maskHeight
       );
-      paintingRef.current = { lastMx: mx, lastMy: my, dirty: false };
-      applyLiveBrushAt(rawWorld.x, rawWorld.y, null).then((res) => {
+      paintingRef.current = { lastMx: mx, lastMy: my, dirty: false, mode: brushMode };
+      applyLiveBrushAt(rawWorld.x, rawWorld.y, null, brushMode).then((res) => {
         if (res && paintingRef.current) {
           paintingRef.current.lastMx = res.mx;
           paintingRef.current.lastMy = res.my;
           if (res.dirty) paintingRef.current.dirty = true;
         }
       });
+      redrawOverlay();
       return;
     }
+
+    if (e.button !== 0) return;
 
     if (tool === 'terrain_fill') {
       const slotIdx = brushRef.current.activeSlotIndex;
@@ -2655,7 +2782,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
     if (paintingRef.current) {
       const prev = { mx: paintingRef.current.lastMx, my: paintingRef.current.lastMy };
-      applyLiveBrushAt(rawWorld.x, rawWorld.y, prev).then((res) => {
+      const strokeMode = paintingRef.current.mode;
+      applyLiveBrushAt(rawWorld.x, rawWorld.y, prev, strokeMode).then((res) => {
         if (res && paintingRef.current) {
           paintingRef.current.lastMx = res.mx;
           paintingRef.current.lastMy = res.my;

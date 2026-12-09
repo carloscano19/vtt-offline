@@ -39,6 +39,19 @@ import {
 } from '../src/modules/mapEditor/editorTextureHealth';
 import { createEditorMapDocument } from '../src/modules/mapEditor/editorMapStorage';
 import { localEditorTextureLoader } from '../src/modules/mapEditor/localEditorTextureLoader';
+import {
+  applyTerrainBrushStroke,
+  worldToMaskCoords
+} from '../src/modules/mapEditor/terrainBrushEngine';
+import {
+  getTerrainWorkflowGuide,
+  resolveTerrainPointerBrushMode,
+  resolveTerrainSlotCardClick,
+  stepTerrainBrushSize,
+  TERRAIN_BRUSH_MAX_CELLS,
+  TERRAIN_BRUSH_MIN_CELLS,
+  TERRAIN_GUIDE_STEPS_TEXT
+} from '../src/modules/mapEditor/terrainPanelHelpers';
 
 describe('Editor de Mapas — Usabilidad (trackpad/ratón, sin scroll lateral, encuadre, paneles, assets y texturas de puertas)', () => {
   it('1. Trackpad pellizco vs dos dedos pan vs rueda de ratón: zoom proporcional, acotado y centrado en el cursor', () => {
@@ -658,7 +671,7 @@ describe('Editor de Mapas — Usabilidad (trackpad/ratón, sin scroll lateral, e
     });
     expect(onlyRugs.map((a) => a.id)).toEqual(['a1']);
 
-    // Verificación en UI: sin árbol de categorías mezclado, con "Ver todo", "Elige una textura en la izquierda →" y deselección al cambiar herramienta
+    // Verificación en UI: sin árbol de categorías mezclado, con "Ver todo", panel de Terreno inline y deselección al cambiar herramienta
     const root = process.cwd();
     const explorerSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/LocalAssetExplorer.tsx'), 'utf8');
     const toolsSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/MapEditorToolsPanel.tsx'), 'utf8');
@@ -668,9 +681,135 @@ describe('Editor de Mapas — Usabilidad (trackpad/ratón, sin scroll lateral, e
     expect(explorerSrc).toContain('Subcategorías y etiquetas');
     expect(explorerSrc).not.toContain('selectedCategory');
     expect(explorerSrc).not.toContain('Todas las categorías');
-    expect(toolsSrc).toContain('Elige una textura en la izquierda →');
+    expect(toolsSrc).toContain('TerrainPanelSection');
     expect(appSrc).toContain('handleSelectTool');
     expect(appSrc).toContain('shouldApplyTextureToSelectedElement');
     expect(appSrc).toContain('getTextureChangedUndoNotice');
+  });
+
+  it('9. Panel de Terreno estilo Dungeondraft: ranuras con miniatura, selector inline, arrastrar pinta, clic derecho/Alt borra, [ y ] tamaño y guía visible', () => {
+    const doc = createEditorMapDocument({ name: 'Mapa Terreno DD', cols: 20, rows: 15, pixelsPerGrid: 256 });
+
+    // A) Guía visible paso 1 (sin suelo base)
+    const g1 = getTerrainWorkflowGuide(doc.terrain.slots, 0);
+    expect(g1.currentStep).toBe(1);
+    expect(g1.stepsText).toBe(TERRAIN_GUIDE_STEPS_TEXT);
+
+    // B) Clic en Ranura 1 vacía -> abre la rejilla inline de Terreno para la Ranura 1
+    const clickEmptyBase = resolveTerrainSlotCardClick(doc.terrain.slots, 0, null);
+    expect(clickEmptyBase.nextActiveSlotIndex).toBe(0);
+    expect(clickEmptyBase.openPickerForSlot).toBe(0);
+
+    // Asignar textura de césped a Suelo base (Ranura 1) -> pasa al paso 2
+    doc.terrain.slots[0].assetRef = {
+      folderId: 'f1',
+      relativePath: 'textures/terrain/Grass_01.webp',
+      name: 'Grass 01'
+    };
+    const g2 = getTerrainWorkflowGuide(doc.terrain.slots, 0);
+    expect(g2.currentStep).toBe(2);
+
+    // C) Clic en Ranura 2 vacía -> abre la rejilla inline de Terreno para la Ranura 2
+    const clickEmptySlot2 = resolveTerrainSlotCardClick(doc.terrain.slots, 1, null);
+    expect(clickEmptySlot2.nextActiveSlotIndex).toBe(1);
+    expect(clickEmptySlot2.openPickerForSlot).toBe(1);
+
+    // Al elegir una miniatura de tierra -> se asigna a la Ranura 2 y el Pincel queda activo
+    doc.terrain.slots[1].assetRef = {
+      folderId: 'f1',
+      relativePath: 'textures/terrain/Dirt_Path.webp',
+      name: 'Dirt Path'
+    };
+    const clickFilledSlot2 = resolveTerrainSlotCardClick(doc.terrain.slots, 1, 1);
+    expect(clickFilledSlot2.nextActiveSlotIndex).toBe(1);
+    expect(clickFilledSlot2.openPickerForSlot).toBeNull();
+    expect(clickFilledSlot2.activateBrushTool).toBe(true);
+
+    const g3 = getTerrainWorkflowGuide(doc.terrain.slots, 1);
+    expect(g3.currentStep).toBe(3);
+
+    // D) Arrastrar con clic izquierdo pinta en el mapa de mezcla de la Ranura 2 (blendMaps[1])
+    const paintMode = resolveTerrainPointerBrushMode('terrain_brush', 0, false, 1);
+    expect(paintMode).toBe('paint');
+
+    const startMask = worldToMaskCoords(
+      600,
+      600,
+      doc.cols,
+      doc.rows,
+      doc.pixelsPerGrid,
+      doc.terrain.maskWidth,
+      doc.terrain.maskHeight
+    );
+    const endMask = worldToMaskCoords(
+      1400,
+      600,
+      doc.cols,
+      doc.rows,
+      doc.pixelsPerGrid,
+      doc.terrain.maskWidth,
+      doc.terrain.maskHeight
+    );
+
+    const dirtyPaint = applyTerrainBrushStroke(doc.terrain, {
+      x0: startMask.mx,
+      y0: startMask.my,
+      x1: endMask.mx,
+      y1: endMask.my,
+      radiusMaskPx: 18,
+      slotIndex: 1,
+      hardness: 0.5,
+      opacity: 1,
+      mode: paintMode!
+    });
+    expect(dirtyPaint).not.toBeNull();
+    const midIdx = Math.round(startMask.my) * doc.terrain.maskWidth + Math.round((startMask.mx + endMask.mx) / 2);
+    expect(doc.terrain.blendMaps[1][midIdx]).toBeGreaterThan(200);
+
+    // E) Clic derecho (button = 2) o Alt + arrastrar (altKey = true) borra (vuelve al suelo base)
+    const rightClickMode = resolveTerrainPointerBrushMode('terrain_brush', 2, false, 1);
+    const altClickMode = resolveTerrainPointerBrushMode('terrain_brush', 0, true, 1);
+    expect(rightClickMode).toBe('erase');
+    expect(altClickMode).toBe('erase');
+
+    applyTerrainBrushStroke(doc.terrain, {
+      x0: startMask.mx,
+      y0: startMask.my,
+      x1: endMask.mx,
+      y1: endMask.my,
+      radiusMaskPx: 24,
+      slotIndex: 0,
+      hardness: 1,
+      opacity: 1,
+      mode: rightClickMode!
+    });
+    expect(doc.terrain.blendMaps[1][midIdx]).toBe(0);
+
+    // F) Teclas [ y ] cambian el tamaño del pincel acotado a [0.5, 10]
+    expect(stepTerrainBrushSize(2.5, ']')).toBe(3);
+    expect(stepTerrainBrushSize(2.5, '[')).toBe(2);
+    expect(stepTerrainBrushSize(TERRAIN_BRUSH_MIN_CELLS, '[')).toBe(TERRAIN_BRUSH_MIN_CELLS);
+    expect(stepTerrainBrushSize(TERRAIN_BRUSH_MAX_CELLS, ']')).toBe(TERRAIN_BRUSH_MAX_CELLS);
+    expect(stepTerrainBrushSize(2.5, 'a')).toBeNull();
+
+    // G) Verificación en UI y aislamiento local (sin Supabase ni Biblioteca del juego)
+    const root = process.cwd();
+    const panelSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/TerrainPanelSection.tsx'), 'utf8');
+    const helpersSrc = fs.readFileSync(path.join(root, 'src/modules/mapEditor/terrainPanelHelpers.ts'), 'utf8');
+    const canvasSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/MapEditorCanvas.tsx'), 'utf8');
+
+    expect(panelSrc).toContain('Suelo base');
+    expect(panelSrc).toContain('Cambiar');
+    expect(panelSrc).toContain('Rellenar todo');
+    expect(panelSrc).toContain('1. Elige un suelo base');
+    expect(panelSrc).toContain('2. Elige otra textura en la ranura 2');
+    expect(panelSrc).toContain('3. Pinta arrastrando sobre el mapa');
+    expect(canvasSrc).toContain('TerrainBrushPreviewLayer');
+    expect(canvasSrc).toContain('stepTerrainBrushSize');
+    expect(canvasSrc).toContain('resolveTerrainPointerBrushMode');
+
+    for (const src of [panelSrc, helpersSrc]) {
+      expect(src).not.toMatch(/supabaseClient|from\s+['"].*cloudSync|from\s+['"].*cloudGameSync|db\.assets\b/);
+    }
   });
 });

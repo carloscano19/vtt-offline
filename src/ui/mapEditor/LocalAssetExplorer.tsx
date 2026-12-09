@@ -70,6 +70,8 @@ export interface LocalAssetExplorerProps {
   onFolderHandlesChange?: (handles: Record<string, EditorDirectoryHandleLike | undefined>) => void;
   /** Notifica el estado de permisos y nombre de todas las carpetas locales guardadas. */
   onFolderStatusesChange?: (statuses: Record<string, EditorFolderStatusInfo>) => void;
+  /** Notifica los assets locales indexados para selectores inline (p. ej. panel de Terreno). */
+  onIndexedAssetsChange?: (assets: EditorAssetRecord[]) => void;
   /** Permite al lienzo disparar la reconexión de una carpeta concreta sin salir del mapa. */
   reconnectFolderRef?: React.MutableRefObject<((folderId: string) => Promise<boolean>) | null>;
   /** Se invoca tras conceder permiso a una carpeta para recargar texturas del mapa al instante. */
@@ -94,6 +96,7 @@ export interface LocalAssetExplorerProps {
 export const LocalAssetExplorer: React.FC<LocalAssetExplorerProps> = ({
   onFolderHandlesChange,
   onFolderStatusesChange,
+  onIndexedAssetsChange,
   reconnectFolderRef,
   onFolderReconnected,
   onActivateAssetForTool,
@@ -172,6 +175,10 @@ export const LocalAssetExplorer: React.FC<LocalAssetExplorerProps> = ({
     }
     onFolderStatusesChange(statuses);
   }, [folders, permissions, onFolderStatusesChange]);
+
+  useEffect(() => {
+    onIndexedAssetsChange?.(assets);
+  }, [assets, onIndexedAssetsChange]);
 
   const reloadFromIndexedDb = useCallback(async () => {
     const [folderList, assetList] = await Promise.all([
