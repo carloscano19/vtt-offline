@@ -48,6 +48,7 @@ export interface MapEditorToolsPanelProps {
   onSelectTool: (tool: MapEditorToolId) => void;
   brushSettings: TerrainBrushSettings;
   onChangeBrushSettings: (patch: Partial<TerrainBrushSettings>) => void;
+  onSelectTerrainSlot: (slotIndex: number) => void;
   onUpdateSlotScale: (slotIndex: number, scale: number) => void;
   onClearTerrainSlot: (slotIndex: number) => void;
   onFillWholeMapWithActiveSlot: () => void;
@@ -95,6 +96,7 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
   onSelectTool,
   brushSettings,
   onChangeBrushSettings,
+  onSelectTerrainSlot,
   onUpdateSlotScale,
   onClearTerrainSlot,
   onFillWholeMapWithActiveSlot,
@@ -494,7 +496,7 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                   return (
                     <div
                       key={slot.index}
-                      onClick={() => onChangeBrushSettings({ activeSlotIndex: slot.index })}
+                      onClick={() => onSelectTerrainSlot(slot.index)}
                       className={`rounded-lg border p-2 space-y-1.5 cursor-pointer transition-colors ${
                         isActive
                           ? 'bg-sky-950/45 border-sky-400'
@@ -516,13 +518,21 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                             <div className="text-[11px] font-semibold text-white truncate">
                               {slot.assetRef?.name ||
                                 (slot.assetRef?.relativePath.split('/').pop() ??
-                                  (isBase ? 'Suelo base (sin textura)' : 'Ranura vacía'))}
+                                  (isBase ? 'Suelo base (vacía)' : `Ranura ${slot.index + 1} (vacía)`))}
                             </div>
-                            {isBase && (
+                            {!slot.assetRef ? (
+                              <div
+                                className={`text-[10px] font-medium ${
+                                  isActive ? 'text-sky-300' : 'text-slate-400'
+                                }`}
+                              >
+                                Elige una textura en la izquierda →
+                              </div>
+                            ) : isBase ? (
                               <div className="text-[9px] text-emerald-400 font-medium">
                                 Suelo base (cubre todo el mapa)
                               </div>
-                            )}
+                            ) : null}
                           </div>
                         </div>
 

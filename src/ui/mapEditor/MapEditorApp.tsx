@@ -24,8 +24,10 @@ import type {
 import type { EditorDirectoryHandleLike } from '../../modules/mapEditor/localAssetIndexer';
 import { getEffectiveAssetToolType } from '../../modules/mapEditor/editorAssetSearch';
 import {
+  getTextureChangedUndoNotice,
   inferPortalKindFromAssetName,
-  resolveAssetActivationAction
+  resolveAssetActivationAction,
+  shouldApplyTextureToSelectedElement
 } from '../../modules/mapEditor/editorAssetActivation';
 import {
   EditorWheelMode,
@@ -173,6 +175,7 @@ export const MapEditorApp: React.FC = () => {
   const reconnectFolderRef = useRef<((folderId: string) => Promise<boolean>) | null>(null);
 
   const [activeTool, setActiveTool] = useState<MapEditorToolId>('terrain_brush');
+  const [explorerSyncVersion, setExplorerSyncVersion] = useState(0);
   const [brushSettings, setBrushSettings] = useState<TerrainBrushSettings>({
     activeSlotIndex: 0,
     sizeCells: 2.5,
@@ -232,6 +235,29 @@ export const MapEditorApp: React.FC = () => {
     setSelectedPortalId(null);
     setMissingTextureFiles([]);
   }, []);
+
+  // Cambiar de pestaña o herramienta deselecciona cualquier elemento y sincroniza el explorador
+  const handleSelectTool = useCallback(
+    (nextTool: MapEditorToolId) => {
+      clearSelections();
+      setActiveTool(nextTool);
+      setExplorerSyncVersion((v) => v + 1);
+    },
+    [clearSelections]
+  );
+
+  // Pulsar una ranura de terreno la selecciona, muestra Terreno en el explorador y despliega si está vacía
+  const handleSelectTerrainSlot = useCallback(
+    (slotIndex: number) => {
+      setBrushSettings((prev) => ({ ...prev, activeSlotIndex: slotIndex }));
+      setExplorerSyncVersion((v) => v + 1);
+      const curr = mapDocRef.current;
+      if (curr && !curr.terrain.slots[slotIndex]?.assetRef) {
+        setLeftPanelCollapsed(false);
+      }
+    },
+    []
+  );
 
   const handleSelectWall = useCallback((id: string | null, vertexIndex?: number | null) => {
     setSelectedWallId(id);
@@ -808,7 +834,10 @@ export const MapEditorApp: React.FC = () => {
     showNotice('Portal borrado: la pared se ha recompuesto automáticamente.');
   };
 
-  // Asignación rápida de assets del explorador local: cambia de herramienta automáticamente o avisa si aún no existe
+  // Asignación rápida de assets del explorador local:
+  // - Terreno -> asigna a la ranura activa y deja activo el Pincel (o suelo de cueva si estás en Cuevas).
+  // - Patrones / Caminos / Paredes / Puertas -> solo modifica un elemento existente si estás en modo "Editar" (`*_select`),
+  //   mostrando aviso con Ctrl+Z; en cualquier otro caso la fija como textura activa para el próximo trazo.
   const handleActivateAssetForTool = useCallback(
     (asset: EditorAssetRecord) => {
       const curr = mapDocRef.current;
@@ -827,37 +856,43 @@ export const MapEditorApp: React.FC = () => {
         name: asset.cleanName
       };
 
-      if (decision.nextTool && decision.nextTool !== activeTool) {
+      const switchedTool = Boolean(decision.nextTool && decision.nextTool !== activeTool);
+      if (switchedTool && decision.nextTool) {
+        clearSelections();
         setActiveTool(decision.nextTool);
+        setExplorerSyncVersion((v) => v + 1);
       }
 
       if (decision.action === 'wall') {
         setWallSettings((prev) => ({ ...prev, assetRef }));
         localEditorTextureLoader.loadPathTexture(assetRef, folderHandles).catch(() => {});
-        if (selectedWallId) {
+        if (!switchedTool && shouldApplyTextureToSelectedElement(activeTool, 'wall', selectedWallId)) {
           const nextWalls = (curr.walls || []).map((w) =>
             w.id === selectedWallId ? { ...w, assetRef } : w
           );
           handleWallsChange(nextWalls, true);
+          showNotice(getTextureChangedUndoNotice('wall'));
+        } else {
+          showNotice(`Pared «${asset.cleanName}» lista para dibujar.`);
         }
-        showNotice(`Pared «${asset.cleanName}» seleccionada.`);
         return;
       }
 
       if (decision.action === 'portal') {
         const inferredKind = inferPortalKindFromAssetName(asset.cleanName, asset.relativePath);
         setPortalSettings((prev) => ({ ...prev, assetRef, kind: inferredKind }));
-        // Precargar textura del portal inmediatamente para que al colocarlo se dibuje sin demora
         localEditorTextureLoader.loadPortalTexture(assetRef, folderHandles).catch(() => {});
-        if (selectedPortalId) {
+        if (!switchedTool && shouldApplyTextureToSelectedElement(activeTool, 'portal', selectedPortalId)) {
           const nextPortals = (curr.portals || []).map((p) =>
             p.id === selectedPortalId ? updatePortalProperties(p, { assetRef }) : p
           );
           handlePortalsChange(nextPortals, true);
+          showNotice(getTextureChangedUndoNotice('portal'));
+        } else {
+          showNotice(
+            `${inferredKind === 'window' ? 'Ventana' : 'Puerta'} «${asset.cleanName}» lista para colocar.`
+          );
         }
-        showNotice(
-          `${inferredKind === 'window' ? 'Ventana' : 'Puerta'} «${asset.cleanName}» seleccionada.`
-        );
         return;
       }
 
@@ -877,7 +912,7 @@ export const MapEditorApp: React.FC = () => {
           })
           .catch(() => {});
 
-        if (selectedPathId) {
+        if (!switchedTool && shouldApplyTextureToSelectedElement(activeTool, 'path', selectedPathId)) {
           pushUndoSnapshot();
           const nextPaths = (curr.paths || []).map((p) =>
             p.id === selectedPathId ? { ...p, assetRef } : p
@@ -885,13 +920,18 @@ export const MapEditorApp: React.FC = () => {
           const nextDoc = { ...curr, paths: nextPaths };
           setMapDoc(nextDoc);
           scheduleAutosave(nextDoc);
+          showNotice(getTextureChangedUndoNotice('path'));
+        } else {
+          showNotice(`Camino «${asset.cleanName}» listo para dibujar.`);
         }
-        showNotice(`Camino «${asset.cleanName}» seleccionado.`);
         return;
       }
 
       if (decision.action === 'terrain') {
-        const slotIndex = brushSettings.activeSlotIndex;
+        const isCaveMode = activeTool.startsWith('cave_');
+        const slotIndex = isCaveMode
+          ? curr.caves?.floorSlotIndex ?? 0
+          : brushSettings.activeSlotIndex;
         pushUndoSnapshot();
         const nextSlots = curr.terrain.slots.map((s) =>
           s.index === slotIndex ? { ...s, assetRef } : s
@@ -904,13 +944,17 @@ export const MapEditorApp: React.FC = () => {
         setTerrainRevision((r) => r + 1);
         setCaveRevision((r) => r + 1);
         scheduleAutosave(nextDoc);
-        showNotice(`«${asset.cleanName}» asignado a Terreno · Ranura ${slotIndex + 1}.`);
+        if (isCaveMode) {
+          showNotice(`«${asset.cleanName}» asignado al suelo de la cueva (Ranura ${slotIndex + 1}).`);
+        } else {
+          showNotice(`«${asset.cleanName}» asignado a Ranura ${slotIndex + 1} · Pincel listo.`);
+        }
         return;
       }
 
       if (decision.action === 'pattern') {
         setPatternSettings((prev) => ({ ...prev, assetRef }));
-        if (selectedPatternId) {
+        if (!switchedTool && shouldApplyTextureToSelectedElement(activeTool, 'pattern', selectedPatternId)) {
           const nextPatterns = curr.floorPatterns.map((p) =>
             p.id === selectedPatternId ? { ...p, assetRef } : p
           );
@@ -918,8 +962,10 @@ export const MapEditorApp: React.FC = () => {
           const nextDoc = { ...curr, floorPatterns: nextPatterns };
           setMapDoc(nextDoc);
           scheduleAutosave(nextDoc);
+          showNotice(getTextureChangedUndoNotice('pattern'));
+        } else {
+          showNotice(`Patrón «${asset.cleanName}» listo para dibujar.`);
         }
-        showNotice(`Patrón «${asset.cleanName}» seleccionado.`);
       }
     },
     [
@@ -930,6 +976,7 @@ export const MapEditorApp: React.FC = () => {
       selectedPathId,
       selectedWallId,
       selectedPortalId,
+      clearSelections,
       handleWallsChange,
       handlePortalsChange,
       pushUndoSnapshot,
@@ -1177,6 +1224,10 @@ export const MapEditorApp: React.FC = () => {
           onFolderReconnected={handleFolderReconnected}
           onActivateAssetForTool={handleActivateAssetForTool}
           activateButtonLabel={activateButtonLabel}
+          activeTool={activeTool}
+          activeTerrainSlotIndex={brushSettings.activeSlotIndex}
+          caveFloorSlotIndex={mapDoc?.caves?.floorSlotIndex ?? 0}
+          toolSyncVersion={explorerSyncVersion}
           collapsed={leftPanelCollapsed}
           onToggleCollapse={() => setLeftPanelCollapsed((c) => !c)}
         />
@@ -1205,7 +1256,7 @@ export const MapEditorApp: React.FC = () => {
             onSelectPortal={setSelectedPortalId}
             onPickTerrainSlot={(slotIndex) => {
               setBrushSettings((prev) => ({ ...prev, activeSlotIndex: slotIndex }));
-              setActiveTool('terrain_brush');
+              handleSelectTool('terrain_brush');
               showNotice(`Cuentagotas: Ranura ${slotIndex + 1} seleccionada.`);
             }}
             onBeforeMutate={pushUndoSnapshot}
@@ -1242,11 +1293,12 @@ export const MapEditorApp: React.FC = () => {
           <MapEditorToolsPanel
             mapDoc={mapDoc}
             activeTool={activeTool}
-            onSelectTool={setActiveTool}
+            onSelectTool={handleSelectTool}
             brushSettings={brushSettings}
             onChangeBrushSettings={(patch) =>
               setBrushSettings((prev) => ({ ...prev, ...patch }))
             }
+            onSelectTerrainSlot={handleSelectTerrainSlot}
             onUpdateSlotScale={handleUpdateSlotScale}
             onClearTerrainSlot={handleClearTerrainSlot}
             onFillWholeMapWithActiveSlot={handleFillWholeMapWithActiveSlot}

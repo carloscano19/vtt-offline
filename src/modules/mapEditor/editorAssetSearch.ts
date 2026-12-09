@@ -1,5 +1,6 @@
 /**
- * editorAssetSearch.ts — Árbol de categorías y búsqueda instantánea sobre assets locales del editor.
+ * editorAssetSearch.ts — Filtros unificados por tipo de herramienta, subcategorías/etiquetas
+ * y búsqueda instantánea sobre assets locales del editor.
  *
  * Funciones puras y rápidas pensadas para escalar a decenas de miles de registros en memoria.
  */
@@ -33,14 +34,212 @@ export interface ToolTypeCountNode {
   count: number;
 }
 
+export interface ToolSubfilterNode {
+  key: string;
+  label: string;
+  count: number;
+}
+
 export interface EditorAssetFilterOptions {
   query?: string;
   category?: EditorAssetCategory | 'All';
   toolType?: EditorAssetToolType | 'All';
+  subfilterKey?: string | null;
   folderPath?: string | null;
   folderId?: string | null;
   mode?: 'all' | 'favorites' | 'recent';
   recentLimit?: number;
+}
+
+const GENERIC_SUBFILTER_KEYS = new Set([
+  'textures',
+  'texture',
+  'terrain',
+  'terrains',
+  'pattern',
+  'patterns',
+  'path',
+  'paths',
+  'wall',
+  'walls',
+  'portal',
+  'portals',
+  'tileset',
+  'tilesets',
+  'object',
+  'objects',
+  'default',
+  'misc',
+  'miscellaneous',
+  'other',
+  'general',
+  'all',
+  'colorable',
+  'custom',
+  'assets',
+  'asset',
+  'fa',
+  'dungeondraft',
+  'dd',
+  'pack',
+  'packs'
+]);
+
+const SUBFILTER_TRANSLATIONS_ES: Record<string, string> = {
+  rug: 'Alfombras',
+  rugs: 'Alfombras',
+  carpet: 'Alfombras',
+  carpets: 'Alfombras',
+  fence: 'Vallas',
+  fences: 'Vallas',
+  rope: 'Cuerdas',
+  ropes: 'Cuerdas',
+  chain: 'Cadenas',
+  chains: 'Cadenas',
+  cliff: 'Acantilados',
+  cliffs: 'Acantilados',
+  road: 'Carreteras',
+  roads: 'Carreteras',
+  river: 'Ríos',
+  rivers: 'Ríos',
+  stream: 'Arroyos',
+  streams: 'Arroyos',
+  bridge: 'Puentes',
+  bridges: 'Puentes',
+  stair: 'Escaleras',
+  stairs: 'Escaleras',
+  door: 'Puertas',
+  doors: 'Puertas',
+  window: 'Ventanas',
+  windows: 'Ventanas',
+  gate: 'Portones',
+  gates: 'Portones',
+  grass: 'Hierba',
+  stone: 'Piedra',
+  stones: 'Piedras',
+  rock: 'Rocas',
+  rocks: 'Rocas',
+  wood: 'Madera',
+  wooden: 'Madera',
+  plank: 'Tablones',
+  planks: 'Tablones',
+  brick: 'Ladrillos',
+  bricks: 'Ladrillos',
+  cobble: 'Adoquín',
+  cobblestone: 'Adoquín',
+  tile: 'Baldosas',
+  tiles: 'Baldosas',
+  floor: 'Suelos',
+  floors: 'Suelos',
+  water: 'Agua',
+  snow: 'Nieve',
+  ice: 'Hielo',
+  sand: 'Arena',
+  dirt: 'Tierra',
+  mud: 'Barro',
+  lava: 'Lava',
+  moss: 'Musgo',
+  cave: 'Cueva',
+  caves: 'Cuevas',
+  hedge: 'Setos',
+  hedges: 'Setos',
+  foliage: 'Vegetación',
+  plant: 'Plantas',
+  plants: 'Plantas',
+  tree: 'Árboles',
+  trees: 'Árboles',
+  nature: 'Naturaleza',
+  furniture: 'Muebles',
+  tavern: 'Taberna',
+  dungeon: 'Mazmorra',
+  camp: 'Campamento',
+  market: 'Mercado',
+  lighting: 'Iluminación',
+  light: 'Iluminación',
+  lights: 'Iluminación',
+  debris: 'Escombros',
+  ruins: 'Ruinas',
+  track: 'Vías',
+  tracks: 'Vías',
+  rail: 'Raíles',
+  rails: 'Raíles',
+  curb: 'Bordillos',
+  curbs: 'Bordillos',
+  shadow: 'Sombras',
+  shadows: 'Sombras',
+  blood: 'Sangre',
+  metal: 'Metal',
+  iron: 'Hierro'
+};
+
+export function translateSubfilterLabelEs(rawLabel: string): string {
+  const cleaned = rawLabel
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  const norm = normalizeSearchString(cleaned);
+  if (SUBFILTER_TRANSLATIONS_ES[norm]) {
+    return SUBFILTER_TRANSLATIONS_ES[norm];
+  }
+  // Capitalizar primera letra manteniendo resto legible
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+/**
+ * Extrae las subcategorías y etiquetas útiles de un asset (desde subcarpetas y `.dungeondraft_tags`)
+ * descartando carpetas genéricas como `textures`, `paths`, `terrain`, etc.
+ */
+export function extractAssetSubfilters(asset: EditorAssetRecord): Array<{ key: string; label: string }> {
+  const found = new Map<string, string>();
+  const addCandidate = (raw: string | undefined | null) => {
+    if (!raw) return;
+    const cleaned = raw.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!cleaned || cleaned.length < 2) return;
+    const norm = normalizeSearchString(cleaned);
+    if (!norm || GENERIC_SUBFILTER_KEYS.has(norm) || /^\d+$/.test(norm)) return;
+    const label = translateSubfilterLabelEs(cleaned);
+    const labelKey = normalizeSearchString(label);
+    if (!found.has(labelKey)) {
+      found.set(labelKey, label);
+    }
+  };
+
+  // 1. Subcarpetas reales en relativePath (ignorando el archivo final y carpetas raíz de pack/tool)
+  const relSegments = (asset.relativePath || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter(Boolean);
+  if (relSegments.length >= 2) {
+    const dirSegments = relSegments.slice(0, -1);
+    const texIdx = dirSegments.findIndex((s) => normalizeSearchString(s) === 'textures');
+    const usefulDirs = texIdx >= 0 ? dirSegments.slice(texIdx + 2) : dirSegments;
+    for (const seg of usefulDirs) {
+      addCandidate(seg);
+    }
+  }
+
+  // 2. Subcategoría deducida
+  addCandidate(asset.subcategory);
+
+  // 3. Etiquetas oficiales de `.dungeondraft_tags`
+  if (Array.isArray(asset.ddTags)) {
+    for (const tag of asset.ddTags) {
+      addCandidate(tag);
+    }
+  }
+
+  // 4. Si no había ni subcarpeta ni ddTags (packs planos o sueltos), aprovechar etiquetas semánticas conocidas
+  if (found.size === 0 && Array.isArray(asset.tags)) {
+    for (const tag of asset.tags) {
+      const norm = normalizeSearchString(tag);
+      if (SUBFILTER_TRANSLATIONS_ES[norm]) {
+        addCandidate(tag);
+      }
+    }
+  }
+
+  return Array.from(found.entries()).map(([key, label]) => ({ key, label }));
 }
 
 export function getEffectiveAssetToolType(asset: EditorAssetRecord): EditorAssetToolType {
@@ -64,7 +263,38 @@ export function buildToolTypeCounts(assets: readonly EditorAssetRecord[]): ToolT
 }
 
 /**
- * Construye el árbol de categorías y sus subcarpetas con conteos.
+ * Construye la lista de subcategorías y etiquetas disponibles para un tipo de herramienta concreto
+ * (o para todos si `toolType === 'All'`), sacadas de las subcarpetas y de `.dungeondraft_tags`.
+ */
+export function buildToolSubfilters(
+  assets: readonly EditorAssetRecord[],
+  toolType: EditorAssetToolType | 'All'
+): ToolSubfilterNode[] {
+  const buckets = new Map<string, { label: string; count: number }>();
+
+  for (const asset of assets) {
+    if (toolType !== 'All' && getEffectiveAssetToolType(asset) !== toolType) continue;
+    const subs = extractAssetSubfilters(asset);
+    for (const s of subs) {
+      const prev = buckets.get(s.key);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        buckets.set(s.key, { label: s.label, count: 1 });
+      }
+    }
+  }
+
+  return Array.from(buckets.entries())
+    .map(([key, info]) => ({ key, label: info.label, count: info.count }))
+    .sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      return a.label.localeCompare(b.label, 'es', { sensitivity: 'base' });
+    });
+}
+
+/**
+ * Construye el árbol de categorías y sus subcarpetas con conteos (conservado para compatibilidad de índice).
  */
 export function buildCategoryTree(assets: readonly EditorAssetRecord[]): CategoryTreeNode[] {
   const byCategory = new Map<
@@ -115,8 +345,8 @@ export function buildCategoryTree(assets: readonly EditorAssetRecord[]): Categor
 }
 
 /**
- * Filtra assets locales por modo (todos / favoritos / recientes), carpeta, categoría, subcarpeta
- * y consulta de texto multi-palabra (sobre nombre limpio, ruta relativa, categoría y etiquetas).
+ * Filtra assets locales por modo (todos / favoritos / recientes), carpeta, tipo de herramienta,
+ * subcategoría/etiqueta (o categoría/subcarpeta) y consulta de texto multi-palabra.
  */
 export function filterEditorAssets(
   assets: readonly EditorAssetRecord[],
@@ -126,6 +356,7 @@ export function filterEditorAssets(
     query = '',
     category = 'All',
     toolType = 'All',
+    subfilterKey = null,
     folderPath = null,
     folderId = null,
     mode = 'all',
@@ -134,6 +365,7 @@ export function filterEditorAssets(
 
   const trimmedQuery = normalizeSearchString(query.trim());
   const queryTokens = trimmedQuery ? trimmedQuery.split(/\s+/).filter(Boolean) : [];
+  const normSubfilter = subfilterKey ? normalizeSearchString(subfilterKey) : null;
 
   const filtered: EditorAssetRecord[] = [];
 
@@ -144,6 +376,11 @@ export function filterEditorAssets(
     if (category && category !== 'All' && asset.category !== category) continue;
     if (toolType && toolType !== 'All' && getEffectiveAssetToolType(asset) !== toolType) continue;
     if (folderPath && asset.folderPath !== folderPath) continue;
+
+    if (normSubfilter) {
+      const subs = extractAssetSubfilters(asset);
+      if (!subs.some((s) => s.key === normSubfilter)) continue;
+    }
 
     if (queryTokens.length > 0) {
       const ddTagsStr = Array.isArray(asset.ddTags) ? asset.ddTags.join(' ') : '';

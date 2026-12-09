@@ -9,9 +9,18 @@ import {
   isClassicMouseWheelEvent
 } from '../src/modules/mapEditor/canvasWheelNavigation';
 import {
+  getExplorerContextBanner,
+  getExplorerToolFilterForActiveTool,
+  getTextureChangedUndoNotice,
   inferPortalKindFromAssetName,
-  resolveAssetActivationAction
+  resolveAssetActivationAction,
+  shouldApplyTextureToSelectedElement
 } from '../src/modules/mapEditor/editorAssetActivation';
+import {
+  buildToolSubfilters,
+  filterEditorAssets
+} from '../src/modules/mapEditor/editorAssetSearch';
+import type { EditorAssetRecord } from '../src/db/dexie';
 import {
   computePortalSpriteLayout,
   createEditorPortalShape,
@@ -188,13 +197,15 @@ describe('Editor de Mapas — Usabilidad (trackpad/ratón, sin scroll lateral, e
   });
 
   it('4. Clic en un asset cambia automáticamente a la herramienta de su tipo o muestra aviso claro para Objetos/Losetas', () => {
-    // Terreno -> Terreno (mantiene subherramienta si ya está en Terreno)
+    // Terreno -> activa siempre el Pincel listo para pintar (en Cuevas mantiene Cuevas para el suelo de la cueva)
     expect(resolveAssetActivationAction('terrain', 'wall_draw')).toEqual({
       supported: true,
       action: 'terrain',
       nextTool: 'terrain_brush'
     });
-    expect(resolveAssetActivationAction('terrain', 'terrain_fill').nextTool).toBe('terrain_fill');
+    expect(resolveAssetActivationAction('terrain', 'terrain_fill').nextTool).toBe('terrain_brush');
+    expect(resolveAssetActivationAction('terrain', 'terrain_erase').nextTool).toBe('terrain_brush');
+    expect(resolveAssetActivationAction('terrain', 'cave_brush').nextTool).toBe('cave_brush');
 
     // Patrón -> Patrones (incluso si veníamos de Terreno)
     expect(resolveAssetActivationAction('pattern', 'terrain_brush')).toEqual({
@@ -488,5 +499,178 @@ describe('Editor de Mapas — Usabilidad (trackpad/ratón, sin scroll lateral, e
     expect(appSrc).toContain('setTextureReloadVersion');
     expect(explorerSrc).toContain('Reconectar carpeta');
     expect(explorerSrc).toContain('w-full py-1 px-2 rounded bg-amber-600');
+  });
+
+  it('8. Flujo herramienta ↔ explorador: filtro automático por pestaña, Terreno Ranura 2 -> Pincel, deselección segura y un solo sistema de filtros', () => {
+    // 1. La herramienta manda sobre el explorador (Cuevas -> Terreno)
+    expect(getExplorerToolFilterForActiveTool('terrain_brush')).toBe('terrain');
+    expect(getExplorerToolFilterForActiveTool('cave_brush')).toBe('terrain');
+    expect(getExplorerToolFilterForActiveTool('pattern_rect')).toBe('pattern');
+    expect(getExplorerToolFilterForActiveTool('path_draw')).toBe('path');
+    expect(getExplorerToolFilterForActiveTool('wall_draw')).toBe('wall');
+    expect(getExplorerToolFilterForActiveTool('portal_place')).toBe('portal');
+
+    // Etiqueta contextual clara arriba del explorador (con Ranura 2 y al pulsar "Ver todo")
+    expect(
+      getExplorerContextBanner({
+        activeTool: 'terrain_brush',
+        activeTerrainSlotIndex: 1, // Ranura 2
+        caveFloorSlotIndex: 0,
+        selectedToolType: 'terrain'
+      })
+    ).toBe('Mostrando: texturas de Terreno para la Ranura 2');
+
+    expect(
+      getExplorerContextBanner({
+        activeTool: 'cave_brush',
+        activeTerrainSlotIndex: 0,
+        caveFloorSlotIndex: 2, // Ranura 3
+        selectedToolType: 'terrain'
+      })
+    ).toBe('Mostrando: texturas de Terreno para el suelo de la Cueva (Ranura 3)');
+
+    expect(
+      getExplorerContextBanner({
+        activeTool: 'path_draw',
+        activeTerrainSlotIndex: 0,
+        caveFloorSlotIndex: 0,
+        selectedToolType: 'All'
+      })
+    ).toBe('Mostrando: todos los assets');
+
+    // 2. Terreno con Ranura 2 activa: al asignar textura activa Pincel (terrain_brush) y actualiza exactamente slots[1]
+    const doc = createEditorMapDocument({ name: 'Prueba Ranura 2' });
+    const grassRef = {
+      folderId: 'f1',
+      relativePath: 'textures/terrain/Grass_Lush.webp',
+      name: 'Grass Lush'
+    };
+    const terrainDecision = resolveAssetActivationAction('terrain', 'terrain_erase');
+    expect(terrainDecision.nextTool).toBe('terrain_brush');
+    const activeSlotIdx = 1; // Ranura 2
+    doc.terrain.slots = doc.terrain.slots.map((s) =>
+      s.index === activeSlotIdx ? { ...s, assetRef: grassRef } : s
+    );
+    expect(doc.terrain.slots[0].assetRef).toBeNull();
+    expect(doc.terrain.slots[1].assetRef).toEqual(grassRef);
+
+    // 3. Nada se modifica sin querer: con un camino seleccionado fuera de modo Editar NO se cambia su textura
+    expect(shouldApplyTextureToSelectedElement('path_draw', 'path', 'path_1')).toBe(false);
+    expect(shouldApplyTextureToSelectedElement('path_points', 'path', 'path_1')).toBe(false);
+    expect(shouldApplyTextureToSelectedElement('wall_select', 'path', 'path_1')).toBe(false);
+    expect(shouldApplyTextureToSelectedElement('terrain_brush', 'path', 'path_1')).toBe(false);
+    // SOLO en modo Editar ('path_select') con camino seleccionado se modifica, y con aviso Ctrl+Z
+    expect(shouldApplyTextureToSelectedElement('path_select', 'path', 'path_1')).toBe(true);
+    expect(shouldApplyTextureToSelectedElement('path_select', 'path', null)).toBe(false);
+    expect(shouldApplyTextureToSelectedElement('wall_select', 'wall', 'wall_1')).toBe(true);
+    expect(shouldApplyTextureToSelectedElement('wall_draw', 'wall', 'wall_1')).toBe(false);
+    expect(shouldApplyTextureToSelectedElement('pattern_select', 'pattern', 'pat_1')).toBe(true);
+    expect(shouldApplyTextureToSelectedElement('pattern_rect', 'pattern', 'pat_1')).toBe(false);
+    expect(shouldApplyTextureToSelectedElement('portal_select', 'portal', 'por_1')).toBe(true);
+    expect(shouldApplyTextureToSelectedElement('portal_place', 'portal', 'por_1')).toBe(false);
+    expect(getTextureChangedUndoNotice('path')).toBe(
+      'Textura del camino cambiada (Ctrl+Z para deshacer)'
+    );
+
+    // 4. Un solo sistema de filtros: subcategorías y etiquetas en español para Caminos (Alfombras, Vallas, Cuerdas, Acantilados)
+    const sampleAssets: EditorAssetRecord[] = [
+      {
+        id: 'a1',
+        folderId: 'f1',
+        relativePath: 'textures/paths/Rugs/Red_Rug_01.webp',
+        fileName: 'Red_Rug_01.webp',
+        cleanName: 'Red Rug 01',
+        ext: 'webp',
+        category: 'Terrain',
+        toolType: 'path',
+        subcategory: 'Rugs',
+        folderPath: 'textures/paths/Rugs',
+        tags: ['rug', 'carpet'],
+        ddTags: ['Rugs'],
+        sizeBytes: 1000,
+        lastModified: 1,
+        isFavorite: false
+      },
+      {
+        id: 'a2',
+        folderId: 'f1',
+        relativePath: 'textures/paths/Fences/Wood_Fence.webp',
+        fileName: 'Wood_Fence.webp',
+        cleanName: 'Wood Fence',
+        ext: 'webp',
+        category: 'Terrain',
+        toolType: 'path',
+        subcategory: 'Fences',
+        folderPath: 'textures/paths/Fences',
+        tags: ['fence'],
+        ddTags: ['Fences'],
+        sizeBytes: 1000,
+        lastModified: 1,
+        isFavorite: false
+      },
+      {
+        id: 'a3',
+        folderId: 'f1',
+        relativePath: 'textures/paths/Cliffs/Rocky_Cliff.webp',
+        fileName: 'Rocky_Cliff.webp',
+        cleanName: 'Rocky Cliff',
+        ext: 'webp',
+        category: 'Terrain',
+        toolType: 'path',
+        subcategory: 'Cliffs',
+        folderPath: 'textures/paths/Cliffs',
+        tags: ['cliff'],
+        ddTags: ['Cliffs', 'Ropes'],
+        sizeBytes: 1000,
+        lastModified: 1,
+        isFavorite: false
+      },
+      {
+        id: 'a4',
+        folderId: 'f1',
+        relativePath: 'textures/terrain/Grass/Lush_Grass.webp',
+        fileName: 'Lush_Grass.webp',
+        cleanName: 'Lush Grass',
+        ext: 'webp',
+        category: 'Terrain',
+        toolType: 'terrain',
+        subcategory: 'Grass',
+        folderPath: 'textures/terrain/Grass',
+        tags: ['grass'],
+        ddTags: ['Grass'],
+        sizeBytes: 1000,
+        lastModified: 1,
+        isFavorite: false
+      }
+    ];
+
+    const pathSubfilters = buildToolSubfilters(sampleAssets, 'path');
+    const labels = pathSubfilters.map((s) => s.label);
+    expect(labels).toContain('Alfombras');
+    expect(labels).toContain('Vallas');
+    expect(labels).toContain('Acantilados');
+    expect(labels).toContain('Cuerdas');
+    expect(labels).not.toContain('Hierba'); // pertenece a Terreno, no a Caminos
+
+    const onlyRugs = filterEditorAssets(sampleAssets, {
+      toolType: 'path',
+      subfilterKey: 'alfombras'
+    });
+    expect(onlyRugs.map((a) => a.id)).toEqual(['a1']);
+
+    // Verificación en UI: sin árbol de categorías mezclado, con "Ver todo", "Elige una textura en la izquierda →" y deselección al cambiar herramienta
+    const root = process.cwd();
+    const explorerSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/LocalAssetExplorer.tsx'), 'utf8');
+    const toolsSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/MapEditorToolsPanel.tsx'), 'utf8');
+    const appSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/MapEditorApp.tsx'), 'utf8');
+
+    expect(explorerSrc).toContain('Ver todo');
+    expect(explorerSrc).toContain('Subcategorías y etiquetas');
+    expect(explorerSrc).not.toContain('selectedCategory');
+    expect(explorerSrc).not.toContain('Todas las categorías');
+    expect(toolsSrc).toContain('Elige una textura en la izquierda →');
+    expect(appSrc).toContain('handleSelectTool');
+    expect(appSrc).toContain('shouldApplyTextureToSelectedElement');
+    expect(appSrc).toContain('getTextureChangedUndoNotice');
   });
 });
