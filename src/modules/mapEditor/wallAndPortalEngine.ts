@@ -564,6 +564,13 @@ export function snapPortalToNearestWall(
   return best;
 }
 
+export const NO_WALL_FOR_PORTAL_MESSAGE =
+  'Las puertas se colocan sobre una pared: dibuja una pared primero';
+
+export function isFreestandingPortal(portal: Pick<EditorPortalShape, 'wallId' | 'freestanding'>): boolean {
+  return Boolean(portal.freestanding || !portal.wallId);
+}
+
 export interface CreatePortalOnWallOptions {
   snap: PortalWallSnapResult;
   assetRef: EditorAssetRef;
@@ -581,6 +588,7 @@ export function createEditorPortalShape(opts: CreatePortalOnWallOptions): Editor
   return {
     id: `ed_portal_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     wallId: opts.snap.wallId,
+    freestanding: false,
     x: opts.snap.x,
     y: opts.snap.y,
     angleRad: opts.snap.angleRad,
@@ -600,20 +608,163 @@ export function createEditorPortalShape(opts: CreatePortalOnWallOptions): Editor
   };
 }
 
+export interface CreateFreestandingPortalOptions {
+  x: number;
+  y: number;
+  angleRad: number;
+  assetRef: EditorAssetRef;
+  widthPx: number;
+  kind: EditorPortalKind;
+  isOpen: boolean;
+  flipped180?: boolean;
+  zIndex?: number;
+}
+
+/**
+ * Crea una puerta o ventana suelta (sin pared anfitriona) con posición y ángulo libres,
+ * guardada como portal con `bounds` listo para exportar al VTT (.dd2vtt).
+ */
+export function createFreestandingPortalShape(
+  opts: CreateFreestandingPortalOptions
+): EditorPortalShape {
+  const widthPx = Math.max(32, opts.widthPx || DEFAULT_PORTAL_WIDTH_PX);
+  const kind: EditorPortalKind = opts.kind === 'window' ? 'window' : 'door';
+  const isOpen = Boolean(opts.isOpen);
+  const angleRad = Number.isFinite(opts.angleRad) ? opts.angleRad : 0;
+  return {
+    id: `ed_portal_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    wallId: null,
+    freestanding: true,
+    x: opts.x,
+    y: opts.y,
+    angleRad,
+    wallArcPos: 0,
+    widthPx,
+    kind,
+    isOpen,
+    flipped180: Boolean(opts.flipped180),
+    assetRef: {
+      folderId: opts.assetRef.folderId,
+      relativePath: opts.assetRef.relativePath,
+      ...(opts.assetRef.name ? { name: opts.assetRef.name } : {})
+    },
+    bounds: computePortalBounds(opts.x, opts.y, angleRad, widthPx),
+    blocksLight: kind === 'door' && !isOpen,
+    zIndex: opts.zIndex ?? 0
+  };
+}
+
+export type PortalPlacementPreview =
+  | {
+      mode: 'snapped_wall';
+      x: number;
+      y: number;
+      angleRad: number;
+      bounds: [EditorPoint2D, EditorPoint2D];
+      snap: PortalWallSnapResult;
+      warningMessage: null;
+    }
+  | {
+      mode: 'freestanding';
+      x: number;
+      y: number;
+      angleRad: number;
+      bounds: [EditorPoint2D, EditorPoint2D];
+      snap: null;
+      warningMessage: null;
+    }
+  | {
+      mode: 'no_wall_nearby';
+      x: number;
+      y: number;
+      angleRad: number;
+      bounds: null;
+      snap: null;
+      warningMessage: string;
+    };
+
+/**
+ * Calcula la vista previa fantasma (o aviso de falta de pared) para colocar un portal:
+ * - Si `freestanding` está activo: posición libre (con imán a cuadrícula si procede) y giro libre.
+ * - Si no: se imanta a la pared más cercana; si no hay pared cerca, devuelve el aviso claro.
+ */
+export function resolvePortalPlacementPreview(options: {
+  walls: readonly EditorWallShape[];
+  rawWorld: EditorPoint2D;
+  snappedWorld: EditorPoint2D;
+  widthPx: number;
+  freestanding: boolean;
+  freestandingAngleRad: number;
+  maxSnapDistancePx?: number;
+}): PortalPlacementPreview {
+  const widthPx = Math.max(32, options.widthPx || DEFAULT_PORTAL_WIDTH_PX);
+  if (options.freestanding) {
+    const angleRad = Number.isFinite(options.freestandingAngleRad)
+      ? options.freestandingAngleRad
+      : 0;
+    return {
+      mode: 'freestanding',
+      x: options.snappedWorld.x,
+      y: options.snappedWorld.y,
+      angleRad,
+      bounds: computePortalBounds(options.snappedWorld.x, options.snappedWorld.y, angleRad, widthPx),
+      snap: null,
+      warningMessage: null
+    };
+  }
+
+  const snap = snapPortalToNearestWall(
+    options.walls,
+    options.rawWorld.x,
+    options.rawWorld.y,
+    widthPx,
+    options.maxSnapDistancePx ?? 240
+  );
+  if (snap) {
+    return {
+      mode: 'snapped_wall',
+      x: snap.x,
+      y: snap.y,
+      angleRad: snap.angleRad,
+      bounds: snap.bounds,
+      snap,
+      warningMessage: null
+    };
+  }
+
+  return {
+    mode: 'no_wall_nearby',
+    x: options.rawWorld.x,
+    y: options.rawWorld.y,
+    angleRad: 0,
+    bounds: null,
+    snap: null,
+    warningMessage: NO_WALL_FOR_PORTAL_MESSAGE
+  };
+}
+
 export function updatePortalProperties(
   portal: EditorPortalShape,
-  patch: Partial<Pick<EditorPortalShape, 'widthPx' | 'kind' | 'isOpen' | 'flipped180' | 'assetRef'>>
+  patch: Partial<
+    Pick<EditorPortalShape, 'widthPx' | 'kind' | 'isOpen' | 'flipped180' | 'assetRef' | 'angleRad' | 'x' | 'y'>
+  >
 ): EditorPortalShape {
   const kind = patch.kind ?? portal.kind;
   const isOpen = patch.isOpen ?? portal.isOpen;
   const widthPx = patch.widthPx ?? portal.widthPx;
+  const x = patch.x ?? portal.x;
+  const y = patch.y ?? portal.y;
+  const angleRad = patch.angleRad ?? portal.angleRad;
   return {
     ...portal,
     ...patch,
+    x,
+    y,
+    angleRad,
     kind,
     isOpen,
     widthPx,
-    bounds: computePortalBounds(portal.x, portal.y, portal.angleRad, widthPx),
+    bounds: computePortalBounds(x, y, angleRad, widthPx),
     blocksLight: kind === 'door' && !isOpen
   };
 }
@@ -655,7 +806,8 @@ export function syncWallsSolidSegmentsWithPortals(
 }
 
 /**
- * Reproyecta portales cuando su pared anfitriona se edita (descarta portales huérfanos si la pared ya no existe).
+ * Reproyecta portales cuando su pared anfitriona se edita (conserva intactos los portales sueltos
+ * sin pared y descarta portales de pared huérfanos si su pared fue eliminada).
  */
 export function reprojectPortalsAfterWallEdit(
   walls: readonly EditorWallShape[],
@@ -664,7 +816,17 @@ export function reprojectPortalsAfterWallEdit(
   const wallIds = new Set(walls.map((w) => w.id));
   const updated: EditorPortalShape[] = [];
   for (const portal of portals) {
-    if (!wallIds.has(portal.wallId)) continue;
+    if (isFreestandingPortal(portal)) {
+      updated.push({
+        ...portal,
+        wallId: null,
+        freestanding: true,
+        bounds: computePortalBounds(portal.x, portal.y, portal.angleRad, portal.widthPx),
+        blocksLight: portal.kind === 'door' && !portal.isOpen
+      });
+      continue;
+    }
+    if (!portal.wallId || !wallIds.has(portal.wallId)) continue;
     const snapped = snapPortalToNearestWall(
       walls,
       portal.x,

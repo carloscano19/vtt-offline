@@ -213,7 +213,9 @@ export const MapEditorApp: React.FC = () => {
     kind: 'door',
     widthPx: DEFAULT_PORTAL_WIDTH_PX,
     isOpen: false,
-    flipped180: false
+    flipped180: false,
+    freestanding: false,
+    angleDeg: 0
   });
 
   const [selectedPatternId, setSelectedPatternId] = useState<string | null>(null);
@@ -1307,6 +1309,10 @@ export const MapEditorApp: React.FC = () => {
             onToggleLineOfSight={handleToggleLineOfSight}
             onChangeBrushSize={(sizeCells) =>
               setBrushSettings((prev) => ({ ...prev, sizeCells }))
+            }
+            onSelectTool={handleSelectTool}
+            onChangePortalSettings={(patch) =>
+              setPortalSettings((prev) => ({ ...prev, ...patch }))
             }
             wheelMode={wheelMode}
             onChangeWheelMode={handleChangeWheelMode}

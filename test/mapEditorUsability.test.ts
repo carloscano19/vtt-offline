@@ -1,6 +1,8 @@
+import 'fake-indexeddb/auto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { db } from '../src/db/dexie';
 import {
   applyWheelGestureToCamera,
   EDITOR_MAX_ZOOM,
@@ -22,11 +24,19 @@ import {
 } from '../src/modules/mapEditor/editorAssetSearch';
 import type { EditorAssetRecord } from '../src/db/dexie';
 import {
+  computeMapLineOfSightOverlay,
   computePortalSpriteLayout,
   createEditorPortalShape,
   createEditorWallShape,
-  snapPortalToNearestWall
+  createFreestandingPortalShape,
+  isFreestandingPortal,
+  NO_WALL_FOR_PORTAL_MESSAGE,
+  reprojectPortalsAfterWallEdit,
+  resolvePortalPlacementPreview,
+  snapPortalToNearestWall,
+  updatePortalProperties
 } from '../src/modules/mapEditor/wallAndPortalEngine';
+import { snapPointToGridAndShapes } from '../src/modules/mapEditor/shapeEditingEngine';
 import {
   installEditorPinchZoomGuard,
   isPageVisualViewportZoomed,
@@ -37,7 +47,12 @@ import {
   detectBlockedFoldersForEditor,
   hasExpectedTextureAsset
 } from '../src/modules/mapEditor/editorTextureHealth';
-import { createEditorMapDocument } from '../src/modules/mapEditor/editorMapStorage';
+import {
+  createAndSaveEditorMap,
+  createEditorMapDocument,
+  getEditorMap,
+  saveEditorMap
+} from '../src/modules/mapEditor/editorMapStorage';
 import { localEditorTextureLoader } from '../src/modules/mapEditor/localEditorTextureLoader';
 import {
   applyTerrainBrushStroke,
@@ -811,5 +826,142 @@ describe('Editor de Mapas — Usabilidad (trackpad/ratón, sin scroll lateral, e
     for (const src of [panelSrc, helpersSrc]) {
       expect(src).not.toMatch(/supabaseClient|from\s+['"].*cloudSync|from\s+['"].*cloudGameSync|db\.assets\b/);
     }
+  });
+
+  it('10. Puertas sin paredes: aviso junto al cursor con "Ir a Paredes", vista previa fantasma imantada y Puerta suelta (sin pared) guardada como portal', async () => {
+    await db.editorMaps.clear();
+
+    // A) Sin paredes en el mapa y freestanding = false -> aviso claro y NO se crea ningún portal
+    const noWallPreview = resolvePortalPlacementPreview({
+      walls: [],
+      rawWorld: { x: 640, y: 512 },
+      snappedWorld: { x: 640, y: 512 },
+      widthPx: 256,
+      freestanding: false,
+      freestandingAngleRad: 0
+    });
+    expect(noWallPreview.mode).toBe('no_wall_nearby');
+    expect(noWallPreview.snap).toBeNull();
+    expect(noWallPreview.warningMessage).toBe(NO_WALL_FOR_PORTAL_MESSAGE);
+    expect(noWallPreview.warningMessage).toBe(
+      'Las puertas se colocan sobre una pared: dibuja una pared primero'
+    );
+
+    // B) Con paredes: al acercar el cursor, la vista previa fantasma se imanta a la pared más cercana (posición y ángulo)
+    const wallNear = createEditorWallShape({
+      points: [
+        { x: 256, y: 512 },
+        { x: 1280, y: 512 }
+      ],
+      closed: false,
+      assetRef: { folderId: 'f1', relativePath: 'textures/walls/stone.webp', name: 'Stone' }
+    });
+    const wallFar = createEditorWallShape({
+      points: [
+        { x: 256, y: 1500 },
+        { x: 1280, y: 1500 }
+      ],
+      closed: false,
+      assetRef: { folderId: 'f1', relativePath: 'textures/walls/stone.webp', name: 'Stone' }
+    });
+
+    const ghostSnapped = resolvePortalPlacementPreview({
+      walls: [wallNear, wallFar],
+      rawWorld: { x: 760, y: 545 },
+      snappedWorld: { x: 760, y: 545 },
+      widthPx: 256,
+      freestanding: false,
+      freestandingAngleRad: 0
+    });
+    expect(ghostSnapped.mode).toBe('snapped_wall');
+    if (ghostSnapped.mode === 'snapped_wall') {
+      expect(ghostSnapped.snap.wallId).toBe(wallNear.id);
+      expect(ghostSnapped.x).toBeCloseTo(760, 1);
+      expect(ghostSnapped.y).toBeCloseTo(512, 1);
+      expect(Math.abs(ghostSnapped.angleRad)).toBeLessThan(0.01);
+      expect(ghostSnapped.bounds[0].x).toBeCloseTo(760 - 128, 1);
+      expect(ghostSnapped.bounds[1].x).toBeCloseTo(760 + 128, 1);
+    }
+
+    // C) Puerta suelta (sin pared): colocación libre con imán a la cuadrícula y giro libre (60°), guardada en Dexie como portal
+    const snappedPos = snapPointToGridAndShapes(
+      { x: 520, y: 760 },
+      { enabled: true, pixelsPerGrid: 256 }
+    );
+    const angleRad = (60 * Math.PI) / 180;
+    const freePreview = resolvePortalPlacementPreview({
+      walls: [],
+      rawWorld: { x: 520, y: 760 },
+      snappedWorld: { x: snappedPos.x, y: snappedPos.y },
+      widthPx: 256,
+      freestanding: true,
+      freestandingAngleRad: angleRad
+    });
+    expect(freePreview.mode).toBe('freestanding');
+    expect(freePreview.x).toBe(512);
+    expect(freePreview.y).toBe(768);
+    expect(freePreview.angleRad).toBeCloseTo(angleRad, 5);
+
+    const doorRef = {
+      folderId: 'f1',
+      relativePath: 'textures/portals/Oak_Door_01.png',
+      name: 'Oak Door 01'
+    };
+    const freeDoor = createFreestandingPortalShape({
+      x: freePreview.x,
+      y: freePreview.y,
+      angleRad: freePreview.angleRad,
+      assetRef: doorRef,
+      widthPx: 256,
+      kind: 'door',
+      isOpen: false,
+      flipped180: false
+    });
+    expect(isFreestandingPortal(freeDoor)).toBe(true);
+    expect(freeDoor.wallId).toBeNull();
+    expect(freeDoor.assetRef).toEqual(doorRef);
+    expect(freeDoor.blocksLight).toBe(true);
+    expect(freeDoor.bounds).toHaveLength(2);
+
+    // Girar libremente la puerta suelta recalcula bounds
+    const rotatedFree = updatePortalProperties(freeDoor, { angleRad: Math.PI / 2 });
+    expect(rotatedFree.bounds[0].x).toBeCloseTo(512, 1);
+    expect(rotatedFree.bounds[0].y).toBeCloseTo(768 - 128, 1);
+    expect(rotatedFree.bounds[1].y).toBeCloseTo(768 + 128, 1);
+
+    // No se borra si se editan/eliminan paredes (reprojectPortalsAfterWallEdit conserva las puertas sueltas)
+    const keptAfterWallEdit = reprojectPortalsAfterWallEdit([], [rotatedFree]);
+    expect(keptAfterWallEdit).toHaveLength(1);
+    expect(keptAfterWallEdit[0].id).toBe(rotatedFree.id);
+
+    // Se exporta/visualiza como portal normal en Líneas de visión
+    const los = computeMapLineOfSightOverlay({ walls: [], portals: [rotatedFree] });
+    expect(los.doors).toHaveLength(1);
+    expect(los.doors[0].id).toBe(rotatedFree.id);
+
+    // Persistencia en Dexie (editorMaps): conserva posición, ángulo, textura y freestanding
+    const mapDoc = await createAndSaveEditorMap({ name: 'Mapa Puerta Suelta' });
+    mapDoc.portals = [rotatedFree];
+    await saveEditorMap(mapDoc);
+
+    const reopened = await getEditorMap(mapDoc.id);
+    expect(reopened?.portals).toHaveLength(1);
+    const savedPortal = reopened!.portals![0];
+    expect(isFreestandingPortal(savedPortal)).toBe(true);
+    expect(savedPortal.x).toBe(512);
+    expect(savedPortal.y).toBe(768);
+    expect(savedPortal.angleRad).toBeCloseTo(Math.PI / 2, 5);
+    expect(savedPortal.assetRef).toEqual(doorRef);
+
+    // Verificación en UI: aviso con botón "Ir a Paredes", capa fantasma de textura y opción "Puerta suelta (sin pared)"
+    const root = process.cwd();
+    const canvasSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/MapEditorCanvas.tsx'), 'utf8');
+    const toolsSrc = fs.readFileSync(path.join(root, 'src/ui/mapEditor/MapEditorToolsPanel.tsx'), 'utf8');
+
+    expect(canvasSrc).toContain('NO_WALL_FOR_PORTAL_MESSAGE');
+    expect(canvasSrc).toContain('Ir a Paredes');
+    expect(canvasSrc).toContain('PortalGhostPreviewLayer');
+    expect(toolsSrc).toContain('Puerta suelta (sin pared)');
+    expect(toolsSrc).toContain('Ir a Paredes');
   });
 });

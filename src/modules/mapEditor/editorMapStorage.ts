@@ -211,9 +211,11 @@ export function cloneEditorPortals(
   return (portals || []).map((p) => {
     const kind = p.kind === 'window' ? 'window' : 'door';
     const isOpen = Boolean(p.isOpen);
+    const freestanding = Boolean(p.freestanding || !p.wallId);
     return {
       id: p.id,
-      wallId: p.wallId,
+      wallId: freestanding ? null : String(p.wallId),
+      freestanding,
       x: Number(p.x) || 0,
       y: Number(p.y) || 0,
       angleRad: Number(p.angleRad) || 0,

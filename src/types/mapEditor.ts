@@ -115,7 +115,10 @@ export type EditorPortalKind = 'door' | 'window';
 
 export interface EditorPortalShape {
   id: string;
-  wallId: string;
+  /** ID de la pared anfitriona, o `null` si es una puerta suelta (sin pared). */
+  wallId: string | null;
+  /** True si es una puerta/portal libre colocada sin pared anfitriona. */
+  freestanding?: boolean;
   x: number;
   y: number;
   angleRad: number;

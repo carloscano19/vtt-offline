@@ -67,14 +67,19 @@ import {
   computePortalSpriteLayout,
   createEditorPortalShape,
   createEditorWallShape,
+  createFreestandingPortalShape,
   DEFAULT_PORTAL_WIDTH_PX,
   DEFAULT_WALL_THICKNESS_PX,
   findTopmostPortalAt,
   findTopmostWallAt,
-  PortalWallSnapResult,
+  isFreestandingPortal,
+  NO_WALL_FOR_PORTAL_MESSAGE,
+  PortalPlacementPreview,
+  resolvePortalPlacementPreview,
   snapPortalToNearestWall,
   translateEditorWall,
-  updateEditorWallPoint
+  updateEditorWallPoint,
+  updatePortalProperties
 } from '../../modules/mapEditor/wallAndPortalEngine';
 import {
   applyWheelGestureToCamera,
@@ -160,6 +165,8 @@ export interface PortalDraftSettings {
   widthPx: number;
   isOpen: boolean;
   flipped180: boolean;
+  freestanding: boolean;
+  angleDeg: number;
 }
 
 export interface MapEditorCanvasProps {
@@ -195,6 +202,8 @@ export interface MapEditorCanvasProps {
   onToggleSnap: () => void;
   onToggleLineOfSight: () => void;
   onChangeBrushSize?: (nextSizeCells: number) => void;
+  onSelectTool?: (tool: MapEditorToolId) => void;
+  onChangePortalSettings?: (patch: Partial<PortalDraftSettings>) => void;
   wheelMode: EditorWheelMode;
   onChangeWheelMode: (mode: EditorWheelMode) => void;
   canvasWrapperRef?: React.MutableRefObject<HTMLDivElement | null>;
@@ -318,6 +327,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   onToggleSnap,
   onToggleLineOfSight,
   onChangeBrushSize,
+  onSelectTool,
+  onChangePortalSettings,
   wheelMode,
   onChangeWheelMode,
   canvasWrapperRef,
@@ -346,6 +357,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const pathLiveLayerRef = useRef<Container | null>(null);
   const wallsLayerRef = useRef<Container | null>(null);
   const portalsLayerRef = useRef<Container | null>(null);
+  const portalGhostLayerRef = useRef<Container | null>(null);
   const patternTempTexturesRef = useRef<Texture[]>([]);
   const gridGfxRef = useRef<Graphics | null>(null);
   const losOverlayGfxRef = useRef<Graphics | null>(null);
@@ -357,6 +369,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const [pixiReady, setPixiReady] = useState(false);
   const [zoomPercent, setZoomPercent] = useState(15);
   const [spacePressed, setSpacePressed] = useState(false);
+  const [noWallHint, setNoWallHint] = useState<{ x: number; y: number; pinned: boolean } | null>(null);
 
   const cameraRef = useRef({ x: 0, y: 0, zoom: 0.15 });
   const spaceRef = useRef(false);
@@ -420,7 +433,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const wallDraftRef = useRef<EditorPoint2D[]>([]);
   const pathFreehandRef = useRef<EditorPoint2D[] | null>(null);
   const pathPointsDraftRef = useRef<EditorPoint2D[]>([]);
-  const portalHoverSnapRef = useRef<PortalWallSnapResult | null>(null);
+  const portalHoverPreviewRef = useRef<PortalPlacementPreview | null>(null);
 
   const shapeDragRef = useRef<{
     shapeType: 'pattern' | 'path' | 'wall';
@@ -975,26 +988,90 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       });
     }
 
-    // 3d. Vista previa de portal ajustado a pared (contorno hueco limpio para no ocultar la textura)
-    if (activeToolRef.current === 'portal_place' && portalHoverSnapRef.current) {
-      const sn = portalHoverSnapRef.current;
-      const col = portalSettingsRef.current.kind === 'window' ? 0x4ade80 : 0x38bdf8;
-      const halfW = Math.max(16, (portalSettingsRef.current.widthPx || DEFAULT_PORTAL_WIDTH_PX) / 2);
-      const halfH = Math.max(22, DEFAULT_WALL_THICKNESS_PX * 0.6);
-      const cos = Math.cos(sn.angleRad);
-      const sin = Math.sin(sn.angleRad);
+    // 3d. Vista previa fantasma de portal (con textura real, posición y ángulo antes de hacer clic)
+    const ghostLayer = portalGhostLayerRef.current;
+    if (ghostLayer) {
+      ghostLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
+    }
+    const ghostPreview = portalHoverPreviewRef.current;
+    if (
+      activeToolRef.current === 'portal_place' &&
+      ghostPreview &&
+      (ghostPreview.mode === 'snapped_wall' || ghostPreview.mode === 'freestanding')
+    ) {
+      const ps = portalSettingsRef.current;
+      const col = ps.kind === 'window' ? 0x4ade80 : 0x38bdf8;
+      const widthPx = Math.max(32, ps.widthPx || DEFAULT_PORTAL_WIDTH_PX);
+      const halfW = widthPx / 2;
+      const hostWall =
+        ghostPreview.mode === 'snapped_wall'
+          ? (doc.walls || []).find((w) => w.id === ghostPreview.snap.wallId)
+          : null;
+      const hostThick = hostWall?.thicknessPx || DEFAULT_WALL_THICKNESS_PX;
+      const halfH = Math.max(22, hostThick * 0.6);
+
+      // Sprite fantasma con la textura elegida (orientada y escalada exactamente como quedará)
+      if (ghostLayer) {
+        const ghostContainer = new Container();
+        ghostContainer.position.set(ghostPreview.x, ghostPreview.y);
+        const cachedPortalTex = hasExpectedTextureAsset(ps.assetRef)
+          ? localEditorTextureLoader.getCachedTextureSync(ps.assetRef, 'sprite')
+          : null;
+
+        if (cachedPortalTex) {
+          const layout = computePortalSpriteLayout(
+            {
+              x: ghostPreview.x,
+              y: ghostPreview.y,
+              angleRad: ghostPreview.angleRad,
+              widthPx,
+              isOpen: ps.isOpen,
+              flipped180: ps.flipped180
+            },
+            cachedPortalTex.width,
+            cachedPortalTex.height,
+            hostThick
+          );
+          const spr = new Sprite(cachedPortalTex);
+          spr.anchor.set(0.5);
+          spr.rotation = layout.rotationRad;
+          spr.width = layout.width;
+          spr.height = layout.height;
+          spr.alpha = 0.66;
+          ghostContainer.addChild(spr);
+        } else {
+          if (hasExpectedTextureAsset(ps.assetRef)) {
+            localEditorTextureLoader
+              .loadPortalTexture(ps.assetRef, folderHandlesRef.current)
+              .then(() => redrawOverlay())
+              .catch(() => {});
+          }
+          const fallback = new Container();
+          fallback.rotation = ghostPreview.angleRad + (ps.flipped180 ? Math.PI : 0);
+          const fg = new Graphics();
+          fg.rect(-halfW, -halfH * 0.75, widthPx, halfH * 1.5);
+          fg.fill({ color: ps.kind === 'window' ? 0x38bdf8 : 0x92400e, alpha: 0.45 });
+          fg.stroke({ color: col, width: 3, alpha: 0.85 });
+          fallback.addChild(fg);
+          ghostContainer.addChild(fallback);
+        }
+        ghostLayer.addChild(ghostContainer);
+      }
+
+      // Contorno guía fantasma alrededor de la puerta/ventana
+      const cos = Math.cos(ghostPreview.angleRad);
+      const sin = Math.sin(ghostPreview.angleRad);
       const corners = [
-        { x: sn.x - cos * halfW - sin * halfH, y: sn.y - sin * halfW + cos * halfH },
-        { x: sn.x + cos * halfW - sin * halfH, y: sn.y + sin * halfW + cos * halfH },
-        { x: sn.x + cos * halfW + sin * halfH, y: sn.y + sin * halfW - cos * halfH },
-        { x: sn.x - cos * halfW + sin * halfH, y: sn.y - sin * halfW - cos * halfH }
+        { x: ghostPreview.x - cos * halfW - sin * halfH, y: ghostPreview.y - sin * halfW + cos * halfH },
+        { x: ghostPreview.x + cos * halfW - sin * halfH, y: ghostPreview.y + sin * halfW + cos * halfH },
+        { x: ghostPreview.x + cos * halfW + sin * halfH, y: ghostPreview.y + sin * halfW - cos * halfH },
+        { x: ghostPreview.x - cos * halfW + sin * halfH, y: ghostPreview.y - sin * halfW - cos * halfH }
       ];
       g.moveTo(corners[0].x, corners[0].y);
       for (let i = 1; i < corners.length; i++) g.lineTo(corners[i].x, corners[i].y);
       g.closePath();
-      g.fill({ color: col, alpha: 0.18 });
       g.stroke({ color: col, width: invStroke * 1.5, alpha: 0.92 });
-      g.circle(sn.x, sn.y, Math.max(5, 6 / zoom));
+      g.circle(ghostPreview.x, ghostPreview.y, Math.max(5, 6 / zoom));
       g.fill({ color: col, alpha: 0.9 });
     }
 
@@ -1140,6 +1217,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         const portalsLayer = new Container();
         portalsLayer.label = 'PortalsLayer';
 
+        const portalGhostLayer = new Container();
+        portalGhostLayer.label = 'PortalGhostPreviewLayer';
+
         const gridGfx = new Graphics();
         const losOverlayGfx = new Graphics();
         const brushPreviewContainer = new Container();
@@ -1164,6 +1244,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         world.addChild(pathLiveLayer);
         world.addChild(wallsLayer);
         world.addChild(portalsLayer);
+        world.addChild(portalGhostLayer);
         world.addChild(gridGfx);
         world.addChild(losOverlayGfx);
         world.addChild(brushPreviewContainer);
@@ -1181,6 +1262,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         pathLiveLayerRef.current = pathLiveLayer;
         wallsLayerRef.current = wallsLayer;
         portalsLayerRef.current = portalsLayer;
+        portalGhostLayerRef.current = portalGhostLayer;
         gridGfxRef.current = gridGfx;
         losOverlayGfxRef.current = losOverlayGfx;
         brushPreviewContainerRef.current = brushPreviewContainer;
@@ -1926,6 +2008,12 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   }, [pixiReady, mapDoc.showLineOfSight, mapDoc.walls, mapDoc.caves, mapDoc.portals, redrawLineOfSightOverlay]);
 
   useEffect(() => {
+    if (activeTool !== 'portal_place' || portalSettings.freestanding) {
+      setNoWallHint(null);
+    }
+    if (activeTool !== 'portal_place') {
+      portalHoverPreviewRef.current = null;
+    }
     redrawOverlay();
   }, [
     selectedPatternId,
@@ -1936,6 +2024,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     activeTool,
     brushSettings,
     caveSettings,
+    portalSettings,
     mapDoc.snapToGrid,
     redrawOverlay
   ]);
@@ -1981,6 +2070,36 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         }
         e.preventDefault();
         return;
+      }
+
+      // Teclas Q / E (-15° / +15°) y R (+90°) para girar una puerta suelta antes de colocarla
+      if (
+        !e.ctrlKey &&
+        !e.metaKey &&
+        activeToolRef.current === 'portal_place' &&
+        portalSettingsRef.current.freestanding
+      ) {
+        const lower = e.key.toLowerCase();
+        const deltaDeg = lower === 'q' ? -15 : lower === 'e' ? 15 : lower === 'r' ? 90 : 0;
+        if (deltaDeg !== 0) {
+          e.preventDefault();
+          const nextDeg = (((portalSettingsRef.current.angleDeg || 0) + deltaDeg) % 360 + 360) % 360;
+          portalSettingsRef.current = { ...portalSettingsRef.current, angleDeg: nextDeg };
+          onChangePortalSettings?.({ angleDeg: nextDeg });
+          if (portalHoverPreviewRef.current?.mode === 'freestanding') {
+            const rad = (nextDeg * Math.PI) / 180;
+            portalHoverPreviewRef.current = resolvePortalPlacementPreview({
+              walls: mapDocRef.current.walls || [],
+              rawWorld: { x: portalHoverPreviewRef.current.x, y: portalHoverPreviewRef.current.y },
+              snappedWorld: { x: portalHoverPreviewRef.current.x, y: portalHoverPreviewRef.current.y },
+              widthPx: portalSettingsRef.current.widthPx,
+              freestanding: true,
+              freestandingAngleRad: rad
+            });
+          }
+          redrawOverlay();
+          return;
+        }
       }
 
       if ((e.key === 'g' || e.key === 'G') && !e.ctrlKey && !e.metaKey) {
@@ -2155,6 +2274,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     onToggleSnap,
     onToggleLineOfSight,
     onChangeBrushSize,
+    onChangePortalSettings,
     triggerFitMapToView,
     redrawLivePathPreview,
     redrawOverlay
@@ -2564,25 +2684,55 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     // ── PUERTAS Y VENTANAS (PORTALS) ──────────────────────────────────────────
     if (tool === 'portal_place') {
       const ps = portalSettingsRef.current;
-      if (!ps.assetRef) {
-        onNotice?.('Elige primero una textura de Puertas y ventanas en el explorador izquierdo.');
-        return;
-      }
-      const snap = snapPortalToNearestWall(doc.walls || [], rawWorld.x, rawWorld.y, ps.widthPx, 240);
-      if (!snap) {
-        onNotice?.('Acerca el cursor a una pared para colocar la puerta o ventana.');
-        return;
-      }
-      const existing = doc.portals || [];
-      const created = createEditorPortalShape({
-        snap,
-        assetRef: ps.assetRef,
+      const snappedWorld = resolveInteractivePoint(rawWorld);
+      const preview = resolvePortalPlacementPreview({
+        walls: doc.walls || [],
+        rawWorld,
+        snappedWorld,
         widthPx: ps.widthPx,
-        kind: ps.kind,
-        isOpen: ps.isOpen,
-        flipped180: ps.flipped180,
-        zIndex: existing.length
+        freestanding: ps.freestanding,
+        freestandingAngleRad: ((ps.angleDeg || 0) * Math.PI) / 180,
+        maxSnapDistancePx: 240
       });
+
+      if (preview.mode === 'no_wall_nearby') {
+        // Sin paredes cerca: anclar el aviso junto al cursor con botón "Ir a Paredes" y NO crear nada
+        const rect = wrapperRef.current?.getBoundingClientRect();
+        if (rect) {
+          setNoWallHint({
+            x: Math.max(12, Math.min(rect.width - 290, e.clientX - rect.left + 16)),
+            y: Math.max(48, Math.min(rect.height - 120, e.clientY - rect.top + 16)),
+            pinned: true
+          });
+        }
+        return;
+      }
+
+      const existing = doc.portals || [];
+      const portalAssetRef = ps.assetRef || { folderId: '', relativePath: '' };
+      const created =
+        preview.mode === 'freestanding'
+          ? createFreestandingPortalShape({
+              x: preview.x,
+              y: preview.y,
+              angleRad: preview.angleRad,
+              assetRef: portalAssetRef,
+              widthPx: ps.widthPx,
+              kind: ps.kind,
+              isOpen: ps.isOpen,
+              flipped180: ps.flipped180,
+              zIndex: existing.length
+            })
+          : createEditorPortalShape({
+              snap: preview.snap,
+              assetRef: portalAssetRef,
+              widthPx: ps.widthPx,
+              kind: ps.kind,
+              isOpen: ps.isOpen,
+              flipped180: ps.flipped180,
+              zIndex: existing.length
+            });
+      setNoWallHint(null);
       onPortalsChange([...existing, created], true);
       onSelectPortal(created.id);
       return;
@@ -2833,6 +2983,19 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
     if (portalDragRef.current) {
       const drag = portalDragRef.current;
+      if (isFreestandingPortal(drag.initialPortal)) {
+        const freePt = resolveInteractivePoint(rawWorld);
+        if (!drag.pushedUndo) {
+          onBeforeMutate();
+          drag.pushedUndo = true;
+        }
+        const nextPortals = (doc.portals || []).map((p) =>
+          p.id === drag.portalId ? updatePortalProperties(p, { x: freePt.x, y: freePt.y }) : p
+        );
+        onPortalsChange(nextPortals, false);
+        redrawOverlay();
+        return;
+      }
       const snap = snapPortalToNearestWall(
         doc.walls || [],
         rawWorld.x,
@@ -2993,15 +3156,35 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     }
 
     if (tool === 'portal_place') {
-      portalHoverSnapRef.current = snapPortalToNearestWall(
-        doc.walls || [],
-        rawWorld.x,
-        rawWorld.y,
-        portalSettingsRef.current.widthPx,
-        240
-      );
+      const ps = portalSettingsRef.current;
+      const preview = resolvePortalPlacementPreview({
+        walls: doc.walls || [],
+        rawWorld,
+        snappedWorld: ps.freestanding ? resolveInteractivePoint(rawWorld) : rawWorld,
+        widthPx: ps.widthPx,
+        freestanding: ps.freestanding,
+        freestandingAngleRad: ((ps.angleDeg || 0) * Math.PI) / 180,
+        maxSnapDistancePx: 240
+      });
+      portalHoverPreviewRef.current = preview;
+
+      if (preview.mode === 'no_wall_nearby') {
+        const rect = wrapperRef.current?.getBoundingClientRect();
+        if (rect) {
+          setNoWallHint((prev) => {
+            if (prev?.pinned) return prev;
+            return {
+              x: Math.max(12, Math.min(rect.width - 290, e.clientX - rect.left + 18)),
+              y: Math.max(48, Math.min(rect.height - 120, e.clientY - rect.top + 18)),
+              pinned: false
+            };
+          });
+        }
+      } else {
+        setNoWallHint(null);
+      }
     } else {
-      portalHoverSnapRef.current = null;
+      portalHoverPreviewRef.current = null;
     }
 
     if (pathPointsDraftRef.current.length > 0) {
@@ -3294,7 +3477,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       onPointerLeave={() => {
         hoverWorldRef.current = null;
         snapIndicatorRef.current = null;
-        portalHoverSnapRef.current = null;
+        portalHoverPreviewRef.current = null;
+        setNoWallHint((prev) => (prev?.pinned ? prev : null));
         redrawOverlay();
       }}
       onDoubleClick={handleDoubleClick}
@@ -3323,6 +3507,52 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         >
           <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
           <span>{PAGE_ZOOMED_NOTICE_TEXT}</span>
+        </div>
+      )}
+
+      {/* Aviso junto al cursor cuando intentas colocar una puerta sin ninguna pared cerca */}
+      {activeTool === 'portal_place' && !portalSettings.freestanding && noWallHint && (
+        <div
+          role="status"
+          aria-label="Aviso de puertas sin paredes"
+          style={{ left: `${noWallHint.x}px`, top: `${noWallHint.y}px` }}
+          onPointerDown={(e) => e.stopPropagation()}
+          className={`absolute z-25 max-w-[276px] rounded-xl bg-slate-950/95 border border-cyan-500/75 px-3 py-2.5 shadow-2xl text-xs text-slate-100 space-y-2 ${
+            noWallHint.pinned ? 'pointer-events-auto' : 'pointer-events-none'
+          }`}
+        >
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <p className="text-[11px] leading-snug text-slate-100 font-medium">
+              {NO_WALL_FOR_PORTAL_MESSAGE}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 pointer-events-auto">
+            {onSelectTool && (
+              <button
+                type="button"
+                onClick={() => {
+                  setNoWallHint(null);
+                  onSelectTool('wall_draw');
+                }}
+                className="px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer shadow-sm"
+              >
+                Ir a Paredes
+              </button>
+            )}
+            {onChangePortalSettings && (
+              <button
+                type="button"
+                onClick={() => {
+                  setNoWallHint(null);
+                  onChangePortalSettings({ freestanding: true });
+                }}
+                className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-600 text-cyan-200 text-[10px] font-semibold cursor-pointer"
+              >
+                Puerta suelta
+              </button>
+            )}
+          </div>
         </div>
       )}
 

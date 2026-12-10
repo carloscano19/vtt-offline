@@ -43,6 +43,7 @@ import type {
   TerrainBrushSettings,
   WallDraftSettings
 } from './MapEditorCanvas';
+import { isFreestandingPortal } from '../../modules/mapEditor/wallAndPortalEngine';
 import { TerrainPanelSection } from './TerrainPanelSection';
 
 export interface MapEditorToolsPanelProps {
@@ -192,6 +193,12 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
   const activePortalWidth = selectedPortal ? selectedPortal.widthPx : portalSettings.widthPx;
   const activePortalIsOpen = selectedPortal ? selectedPortal.isOpen : portalSettings.isOpen;
   const activePortalFlipped = selectedPortal ? selectedPortal.flipped180 : portalSettings.flipped180;
+  const activePortalFreestanding = selectedPortal
+    ? isFreestandingPortal(selectedPortal)
+    : portalSettings.freestanding;
+  const activePortalAngleDeg = selectedPortal
+    ? Math.round((((selectedPortal.angleRad * 180) / Math.PI) % 360 + 360) % 360)
+    : Math.round(((portalSettings.angleDeg % 360) + 360) % 360);
 
   const caveFloorSlotIndex = mapDoc.caves?.floorSlotIndex ?? 0;
   const caveIrregularity = mapDoc.caves?.irregularity ?? 0.55;
@@ -1145,9 +1152,44 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
               </div>
               <p className="text-[10px] text-slate-400 leading-snug">
                 {activeTool === 'portal_place'
-                  ? 'Acerca el cursor a cualquier pared: se imanta automáticamente, corta ese tramo y guarda el portal.'
-                  : 'Arrastra un portal para deslizarlo por la pared, gíralo 180° o bórralo (el muro se recompone solo).'}
+                  ? portalSettings.freestanding
+                    ? 'Modo puerta suelta: haz clic en cualquier punto del mapa (S: imán, Q/E o R: girar).'
+                    : 'Acerca el cursor a una pared para ver la vista previa imantada y haz clic para cortar el muro.'
+                  : 'Arrastra un portal para deslizarlo por la pared (o moverlo libremente si es suelto).'}
               </p>
+
+              {/* Opción Puerta suelta (sin pared) */}
+              <label className="flex items-start gap-2 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-cyan-500/60 px-2.5 py-2 text-[11px] text-slate-100 cursor-pointer transition-colors">
+                <input
+                  type="checkbox"
+                  checked={portalSettings.freestanding}
+                  onChange={(e) => onChangePortalSettings({ freestanding: e.target.checked })}
+                  className="accent-cyan-500 w-3.5 h-3.5 mt-0.5 shrink-0"
+                />
+                <span className="leading-snug">
+                  <strong className="block text-cyan-200">Puerta suelta (sin pared)</strong>
+                  <span className="text-[10px] text-slate-400">
+                    Coloca un portal libre en cualquier punto con giro libre (se exporta al VTT).
+                  </span>
+                </span>
+              </label>
+
+              {/* Aviso rápido cuando no hay paredes y no está en modo puerta suelta */}
+              {wallsList.length === 0 && !portalSettings.freestanding && (
+                <div className="rounded-lg bg-amber-950/50 border border-amber-500/60 p-2 space-y-1.5 text-[10px] text-amber-100">
+                  <p className="leading-snug">
+                    Este mapa aún no tiene paredes. Dibuja una pared primero o activa <strong>Puerta suelta</strong>.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onSelectTool('wall_draw')}
+                    className="w-full py-1 px-2 rounded bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <BrickWall className="w-3.5 h-3.5" />
+                    <span>Ir a Paredes</span>
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Textura de portal activa */}
@@ -1249,6 +1291,54 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                 />
               </div>
 
+              {/* Ángulo (giro libre para puertas sueltas) */}
+              {activePortalFreestanding && (
+                <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
+                  <div className="flex justify-between text-[11px]">
+                    <span className="text-slate-300">
+                      Ángulo <span className="text-[10px] text-slate-500">(Q / E / R)</span>
+                    </span>
+                    <span className="font-mono text-cyan-300">{activePortalAngleDeg}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Ángulo de la puerta suelta"
+                    min={0}
+                    max={360}
+                    step={5}
+                    value={activePortalAngleDeg}
+                    onChange={(e) => {
+                      const deg = Number(e.target.value);
+                      if (selectedPortal) {
+                        onUpdateSelectedPortal({ angleRad: (deg * Math.PI) / 180 });
+                      } else {
+                        onChangePortalSettings({ angleDeg: deg });
+                      }
+                    }}
+                    className="w-full accent-cyan-500"
+                  />
+                  <div className="grid grid-cols-3 gap-1">
+                    {([-45, 45, 90] as const).map((delta) => (
+                      <button
+                        key={delta}
+                        type="button"
+                        onClick={() => {
+                          const nextDeg = (((activePortalAngleDeg + delta) % 360) + 360) % 360;
+                          if (selectedPortal) {
+                            onUpdateSelectedPortal({ angleRad: (nextDeg * Math.PI) / 180 });
+                          } else {
+                            onChangePortalSettings({ angleDeg: nextDeg });
+                          }
+                        }}
+                        className="py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-semibold text-slate-200 cursor-pointer"
+                      >
+                        {delta > 0 ? `+${delta}°` : `${delta}°`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Girar 180° */}
               <button
                 type="button"
@@ -1270,7 +1360,11 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                   className="w-full py-1.5 px-2 rounded-lg bg-rose-900/70 hover:bg-rose-800 border border-rose-600/60 text-rose-100 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  <span>Borrar portal (cierra el muro)</span>
+                  <span>
+                    {isFreestandingPortal(selectedPortal)
+                      ? 'Borrar puerta suelta'
+                      : 'Borrar portal (cierra el muro)'}
+                  </span>
                 </button>
               )}
             </div>
@@ -1308,6 +1402,7 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                           </div>
                           <div className="text-[9px] text-slate-400">
                             {portal.isOpen ? 'Abierta' : 'Cerrada'} · {Math.round(portal.widthPx)} px
+                            {isFreestandingPortal(portal) ? ' · Suelta' : ''}
                             {portal.flipped180 ? ' · 180°' : ''}
                           </div>
                         </div>
