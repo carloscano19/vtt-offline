@@ -90,6 +90,8 @@ export interface LocalAssetExplorerProps {
   toolSyncVersion?: number;
   /** Permite plegar el explorador en pantallas de portátil (1280 px). */
   collapsed?: boolean;
+  /** En el diseño por niveles, cuando está cerrado no ocupa ancho pero mantiene handles e índice activos. */
+  hideWhenCollapsed?: boolean;
   onToggleCollapse?: () => void;
 }
 
@@ -106,6 +108,7 @@ export const LocalAssetExplorer: React.FC<LocalAssetExplorerProps> = ({
   caveFloorSlotIndex = 0,
   toolSyncVersion = 0,
   collapsed = false,
+  hideWhenCollapsed = false,
   onToggleCollapse
 }) => {
   const fsSupported = isFileSystemAccessSupported();
@@ -505,6 +508,9 @@ export const LocalAssetExplorer: React.FC<LocalAssetExplorerProps> = ({
     : null;
 
   if (collapsed) {
+    if (hideWhenCollapsed) {
+      return null;
+    }
     return (
       <aside
         aria-label="Explorador de assets locales (plegado)"
