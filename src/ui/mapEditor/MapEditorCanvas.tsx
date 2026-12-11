@@ -9,10 +9,14 @@ import {
   Texture,
   TilingSprite
 } from 'pixi.js';
-import { AlertTriangle, Crosshair, Eye, FolderKey, Grid as GridIcon, Magnet, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { AlertTriangle, Crosshair, Eye, FolderKey, Grid as GridIcon, Magnet, Sparkles, X, ZoomIn, ZoomOut } from 'lucide-react';
 import type {
   EditorAssetRef,
+  EditorFloorTileCell,
+  EditorLevelId,
   EditorMapRecord,
+  EditorObjectInstance,
+  EditorObjectLayer,
   EditorPathShape,
   EditorPoint2D,
   EditorPortalKind,
@@ -103,6 +107,26 @@ import {
   worldToCaveMaskCoords
 } from '../../modules/mapEditor/caveEngine';
 import { localEditorTextureLoader } from '../../modules/mapEditor/localEditorTextureLoader';
+import {
+  FirstStepsGuideState,
+  getObjectLayerForLevel
+} from '../../modules/mapEditor/editorLevels';
+import {
+  createSingleObjectInstance,
+  deleteObjectsByIds,
+  duplicateObjects,
+  eraseFloorTileAtCell,
+  findObjectsInSelectionBox,
+  findTopmostObjectAt,
+  getObjectGizmoHandles,
+  ObjectBrushSettings,
+  paintFloorTileAtCell,
+  rotateObjectsBy,
+  scatterObjectsAlongStroke,
+  setObjectRotation,
+  setObjectScale,
+  translateObjects
+} from '../../modules/mapEditor/objectBrushEngine';
 
 export type MapEditorToolId =
   | 'terrain_brush'
@@ -175,11 +199,13 @@ export interface PortalDraftSettings {
 
 export interface MapEditorCanvasProps {
   mapDoc: EditorMapRecord;
+  activeLevel: EditorLevelId;
   terrainRevision: number;
   caveRevision: number;
   folderHandles: Record<string, EditorDirectoryHandleLike | undefined>;
   activeTool: MapEditorToolId;
   brushSettings: TerrainBrushSettings;
+  objectBrushSettings: ObjectBrushSettings;
   patternSettings: FloorPatternDraftSettings;
   pathSettings: PathDraftSettings;
   wallSettings: WallDraftSettings;
@@ -190,23 +216,28 @@ export interface MapEditorCanvasProps {
   selectedWallId: string | null;
   selectedWallVertexIndex: number | null;
   selectedPortalId: string | null;
+  selectedObjectIds: string[];
   onSelectPattern: (id: string | null) => void;
   onSelectPath: (id: string | null) => void;
   onSelectWall: (id: string | null, vertexIndex?: number | null) => void;
   onSelectPortal: (id: string | null) => void;
+  onSelectObjects: (ids: string[]) => void;
   onPickTerrainSlot: (slotIndex: number) => void;
   onBeforeMutate: () => void;
   onTerrainMutated: () => void;
   onCaveMutated: () => void;
   onFloorPatternsChange: (nextPatterns: FloorPatternShape[], recordUndo?: boolean) => void;
+  onFloorTilesChange: (nextTiles: EditorFloorTileCell[], recordUndo?: boolean) => void;
   onPathsChange: (nextPaths: EditorPathShape[], recordUndo?: boolean) => void;
   onWallsChange: (nextWalls: EditorWallShape[], recordUndo?: boolean) => void;
   onPortalsChange: (nextPortals: EditorPortalShape[], recordUndo?: boolean) => void;
+  onObjectsChange: (nextObjects: EditorObjectInstance[], recordUndo?: boolean) => void;
   onToggleGrid: () => void;
   onToggleSnap: () => void;
   onToggleLineOfSight: () => void;
   onChangeBrushSize?: (nextSizeCells: number) => void;
   onSelectTool?: (tool: MapEditorToolId) => void;
+  onSelectLevel?: (level: EditorLevelId) => void;
   onChangePortalSettings?: (patch: Partial<PortalDraftSettings>) => void;
   wheelMode: EditorWheelMode;
   onChangeWheelMode: (mode: EditorWheelMode) => void;
@@ -220,6 +251,8 @@ export interface MapEditorCanvasProps {
   onTextureMissingFile?: (issue: EditorMissingTextureFile) => void;
   onDismissMissingFiles?: () => void;
   pageZoomedWarning?: boolean;
+  firstStepsGuide?: FirstStepsGuideState | null;
+  onDismissFirstStepsGuide?: () => void;
   onNotice?: (message: string) => void;
 }
 
@@ -300,11 +333,13 @@ function createSoftPolygonMaskTexture(
 
 export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   mapDoc,
+  activeLevel,
   terrainRevision,
   caveRevision,
   folderHandles,
   activeTool,
   brushSettings,
+  objectBrushSettings,
   patternSettings,
   pathSettings,
   wallSettings,
@@ -315,23 +350,28 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   selectedWallId,
   selectedWallVertexIndex,
   selectedPortalId,
+  selectedObjectIds,
   onSelectPattern,
   onSelectPath,
   onSelectWall,
   onSelectPortal,
+  onSelectObjects,
   onPickTerrainSlot,
   onBeforeMutate,
   onTerrainMutated,
   onCaveMutated,
   onFloorPatternsChange,
+  onFloorTilesChange,
   onPathsChange,
   onWallsChange,
   onPortalsChange,
+  onObjectsChange,
   onToggleGrid,
   onToggleSnap,
   onToggleLineOfSight,
   onChangeBrushSize,
   onSelectTool,
+  onSelectLevel,
   onChangePortalSettings,
   wheelMode,
   onChangeWheelMode,
@@ -345,6 +385,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   onTextureMissingFile,
   onDismissMissingFiles,
   pageZoomedWarning = false,
+  firstStepsGuide = null,
+  onDismissFirstStepsGuide,
   onNotice
 }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
@@ -353,15 +395,19 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const worldRef = useRef<Container | null>(null);
   const mapBgRef = useRef<Graphics | null>(null);
   const terrainLayerRef = useRef<Container | null>(null);
+  const exteriorObjectsLayerRef = useRef<Container | null>(null);
+  const floorTilesLayerRef = useRef<Container | null>(null);
   const baseTerrainSpriteRef = useRef<TilingSprite | null>(null);
   const slotGridsRef = useRef<Map<number, SlotChunkGridRuntime>>(new Map());
   const caveLayerRef = useRef<Container | null>(null);
   const patternsLayerRef = useRef<Container | null>(null);
+  const interiorObjectsLayerRef = useRef<Container | null>(null);
   const pathsLayerRef = useRef<Container | null>(null);
   const pathLiveLayerRef = useRef<Container | null>(null);
   const wallsLayerRef = useRef<Container | null>(null);
   const portalsLayerRef = useRef<Container | null>(null);
   const portalGhostLayerRef = useRef<Container | null>(null);
+  const objectGhostLayerRef = useRef<Container | null>(null);
   const patternTempTexturesRef = useRef<Texture[]>([]);
   const gridGfxRef = useRef<Graphics | null>(null);
   const losOverlayGfxRef = useRef<Graphics | null>(null);
@@ -382,10 +428,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
   const mapDocRef = useRef(mapDoc);
   mapDocRef.current = mapDoc;
+  const activeLevelRef = useRef(activeLevel);
+  activeLevelRef.current = activeLevel;
   const activeToolRef = useRef(activeTool);
   activeToolRef.current = activeTool;
   const brushRef = useRef(brushSettings);
   brushRef.current = brushSettings;
+  const objectBrushSettingsRef = useRef(objectBrushSettings);
+  objectBrushSettingsRef.current = objectBrushSettings;
   const patternSettingsRef = useRef(patternSettings);
   patternSettingsRef.current = patternSettings;
   const pathSettingsRef = useRef(pathSettings);
@@ -425,8 +475,25 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   selectedWallVertexRef.current = selectedWallVertexIndex;
   const selectedPortalIdRef = useRef(selectedPortalId);
   selectedPortalIdRef.current = selectedPortalId;
+  const selectedObjectIdsRef = useRef<string[]>(selectedObjectIds);
+  selectedObjectIdsRef.current = selectedObjectIds;
   const folderHandlesRef = useRef(folderHandles);
   folderHandlesRef.current = folderHandles;
+
+  const getActiveObjectLayer = useCallback((): EditorObjectLayer => {
+    return getObjectLayerForLevel(activeLevelRef.current) || 'exterior';
+  }, []);
+
+  const lookupObjectDimensions = useCallback(
+    (ref: EditorAssetRef): { width: number; height: number } | null => {
+      const tex = localEditorTextureLoader.getCachedTextureSync(ref, 'sprite');
+      if (tex && tex.width > 0 && tex.height > 0) {
+        return { width: tex.width, height: tex.height };
+      }
+      return null;
+    },
+    []
+  );
 
   // Estado interactivo de puntero
   const panDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
@@ -454,6 +521,36 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     portalId: string;
     initialPortal: EditorPortalShape;
     pushedUndo: boolean;
+  } | null>(null);
+
+  const floorTilePaintingRef = useRef<{
+    mode: 'paint' | 'erase';
+    lastKey: string | null;
+    pushedUndo: boolean;
+  } | null>(null);
+
+  const objectStrokeRef = useRef<{
+    points: EditorPoint2D[];
+    moved: boolean;
+  } | null>(null);
+
+  const objectDragRef = useRef<{
+    mode: 'move' | 'rotate' | 'scale';
+    targetIds: string[];
+    singleId?: string;
+    startWorldX: number;
+    startWorldY: number;
+    initialObjects: EditorObjectInstance[];
+    initialDist?: number;
+    initialScale?: number;
+    pushedUndo: boolean;
+  } | null>(null);
+
+  const objectBoxSelectRef = useRef<{
+    x0: number;
+    y0: number;
+    x1: number;
+    y1: number;
   } | null>(null);
 
   const hoverWorldRef = useRef<EditorPoint2D | null>(null);
@@ -1079,15 +1176,114 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       g.fill({ color: col, alpha: 0.9 });
     }
 
-    // 4. Cursores de pincel (terreno con vista previa circular de textura, o goma/cueva)
+    // 4. Cursores de pincel (terreno con vista previa circular de textura, goma/cueva, casillas de suelo, objetos y selección)
     const tool = activeToolRef.current;
     const previewContainer = brushPreviewContainerRef.current;
     const previewTiling = brushPreviewTilingRef.current;
     const previewMask = brushPreviewMaskRef.current;
     let showingTexturePreview = false;
 
+    // 4a. Objetos seleccionados (marco + asas de esquina para escalar + asa superior para girar)
+    if (selectedObjectIdsRef.current.length > 0) {
+      const idSet = new Set(selectedObjectIdsRef.current);
+      const allObjs = doc.objects || [];
+      const selectedList = allObjs.filter((o) => idSet.has(o.id));
+      const rotHandleOffset = Math.max(36, 36 / zoom);
+      const handleSize = Math.max(6, 7 / zoom);
+
+      for (const obj of selectedList) {
+        const gizmo = getObjectGizmoHandles(obj, rotHandleOffset);
+        const [c0, c1, c2, c3] = gizmo.corners;
+        g.moveTo(c0.x, c0.y);
+        g.lineTo(c1.x, c1.y);
+        g.lineTo(c2.x, c2.y);
+        g.lineTo(c3.x, c3.y);
+        g.closePath();
+        g.stroke({ color: 0x38bdf8, width: invStroke * 1.35, alpha: 0.95 });
+
+        if (selectedList.length === 1) {
+          // Tallo y asa de giro superior
+          g.moveTo(gizmo.topCenter.x, gizmo.topCenter.y);
+          g.lineTo(gizmo.rotateHandle.x, gizmo.rotateHandle.y);
+          g.stroke({ color: 0x34d399, width: invStroke * 1.1, alpha: 0.9 });
+          g.circle(gizmo.rotateHandle.x, gizmo.rotateHandle.y, handleSize * 1.05);
+          g.fill({ color: 0x10b981, alpha: 0.96 });
+          g.stroke({ color: 0x0f172a, width: invStroke * 0.8 });
+
+          // 4 asas de esquina para escalar
+          for (const corner of gizmo.corners) {
+            g.rect(corner.x - handleSize, corner.y - handleSize, handleSize * 2, handleSize * 2);
+            g.fill({ color: 0x38bdf8, alpha: 0.96 });
+            g.stroke({ color: 0x0f172a, width: invStroke * 0.8 });
+          }
+        }
+      }
+    }
+
+    // 4b. Caja de selección múltiple de objetos
+    if (objectBoxSelectRef.current) {
+      const { x0, y0, x1, y1 } = objectBoxSelectRef.current;
+      const rx = Math.min(x0, x1);
+      const ry = Math.min(y0, y1);
+      const rw = Math.abs(x1 - x0);
+      const rh = Math.abs(y1 - y0);
+      g.rect(rx, ry, rw, rh);
+      g.fill({ color: 0x38bdf8, alpha: 0.14 });
+      g.stroke({ color: 0x38bdf8, width: invStroke * 1.2, alpha: 0.95 });
+    }
+
+    // 4c. Vista previa fantasma del Pincel de Objetos bajo el cursor + línea de trazo al arrastrar
+    const objGhostLayer = objectGhostLayerRef.current;
+    if (objGhostLayer) {
+      objGhostLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
+    }
+    if (tool === 'object_brush' && !spaceRef.current) {
+      const obs = objectBrushSettingsRef.current;
+      if (objectStrokeRef.current && objectStrokeRef.current.points.length >= 2) {
+        const sPts = objectStrokeRef.current.points;
+        g.moveTo(sPts[0].x, sPts[0].y);
+        for (let i = 1; i < sPts.length; i++) g.lineTo(sPts[i].x, sPts[i].y);
+        g.stroke({ color: 0x34d399, width: invStroke * 1.4, alpha: 0.85 });
+      }
+      if (hoverWorldRef.current && obs.selectedAssetRefs.length > 0 && objGhostLayer) {
+        const previewRef = obs.selectedAssetRefs[0];
+        const cachedObjTex = localEditorTextureLoader.getCachedTextureSync(previewRef, 'sprite');
+        if (cachedObjTex) {
+          const spr = new Sprite(cachedObjTex);
+          spr.anchor.set(0.5);
+          spr.position.set(hoverWorldRef.current.x, hoverWorldRef.current.y);
+          spr.width = Math.max(12, cachedObjTex.width * obs.baseScale);
+          spr.height = Math.max(12, cachedObjTex.height * obs.baseScale);
+          spr.alpha = 0.58;
+          objGhostLayer.addChild(spr);
+          g.circle(
+            hoverWorldRef.current.x,
+            hoverWorldRef.current.y,
+            Math.max(14, obs.minSpacingPx * 0.5)
+          );
+          g.stroke({ color: 0x34d399, width: invStroke * 0.85, alpha: 0.55 });
+        } else {
+          localEditorTextureLoader
+            .loadPortalTexture(previewRef, folderHandlesRef.current)
+            .then(() => redrawOverlay())
+            .catch(() => {});
+        }
+      }
+    }
+
     if (hoverWorldRef.current && !spaceRef.current) {
-      if (tool === 'terrain_brush' || tool === 'terrain_erase') {
+      if (tool === 'floor_tile_brush') {
+        const ppg = doc.pixelsPerGrid;
+        const col = Math.floor(hoverWorldRef.current.x / ppg);
+        const row = Math.floor(hoverWorldRef.current.y / ppg);
+        if (col >= 0 && row >= 0 && col < doc.cols && row < doc.rows) {
+          const isEraseCell = altRef.current || floorTilePaintingRef.current?.mode === 'erase';
+          const colHex = isEraseCell ? 0xfb7185 : 0xfbbf24;
+          g.rect(col * ppg, row * ppg, ppg, ppg);
+          g.fill({ color: colHex, alpha: 0.22 });
+          g.stroke({ color: colHex, width: invStroke * 1.4, alpha: 0.95 });
+        }
+      } else if (tool === 'terrain_brush' || tool === 'terrain_erase') {
         const radiusWorld = (brushRef.current.sizeCells * doc.pixelsPerGrid) / 2;
         const innerR = radiusWorld * (0.04 + brushRef.current.hardness * 0.88);
         const isErasingPreview =
@@ -1203,17 +1399,17 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         terrainLayer.label = 'TerrainLayer';
         terrainLayer.sortableChildren = true;
 
-        const caveLayer = new Container();
-        caveLayer.label = 'CavesLayer';
+        const exteriorObjectsLayer = new Container();
+        exteriorObjectsLayer.label = 'ExteriorObjectsLayer';
+
+        const floorTilesLayer = new Container();
+        floorTilesLayer.label = 'FloorTilesLayer';
 
         const patternsLayer = new Container();
         patternsLayer.label = 'FloorPatternsLayer';
 
-        const pathsLayer = new Container();
-        pathsLayer.label = 'PathsLayer';
-
-        const pathLiveLayer = new Container();
-        pathLiveLayer.label = 'PathLivePreviewLayer';
+        const caveLayer = new Container();
+        caveLayer.label = 'CavesLayer';
 
         const wallsLayer = new Container();
         wallsLayer.label = 'WallsLayer';
@@ -1223,6 +1419,18 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
         const portalGhostLayer = new Container();
         portalGhostLayer.label = 'PortalGhostPreviewLayer';
+
+        const interiorObjectsLayer = new Container();
+        interiorObjectsLayer.label = 'InteriorObjectsLayer';
+
+        const pathsLayer = new Container();
+        pathsLayer.label = 'PathsLayer';
+
+        const pathLiveLayer = new Container();
+        pathLiveLayer.label = 'PathLivePreviewLayer';
+
+        const objectGhostLayer = new Container();
+        objectGhostLayer.label = 'ObjectGhostPreviewLayer';
 
         const gridGfx = new Graphics();
         const losOverlayGfx = new Graphics();
@@ -1240,15 +1448,21 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         brushPreviewTiling.mask = brushPreviewMask;
         const overlayGfx = new Graphics();
 
+        // Orden de dibujado por nivel:
+        // terreno → atrezzo exterior → suelos → paredes y puertas → atrezzo interior → caminos
         world.addChild(mapBg);
         world.addChild(terrainLayer);
-        world.addChild(caveLayer);
+        world.addChild(exteriorObjectsLayer);
+        world.addChild(floorTilesLayer);
         world.addChild(patternsLayer);
-        world.addChild(pathsLayer);
-        world.addChild(pathLiveLayer);
+        world.addChild(caveLayer);
         world.addChild(wallsLayer);
         world.addChild(portalsLayer);
         world.addChild(portalGhostLayer);
+        world.addChild(interiorObjectsLayer);
+        world.addChild(pathsLayer);
+        world.addChild(pathLiveLayer);
+        world.addChild(objectGhostLayer);
         world.addChild(gridGfx);
         world.addChild(losOverlayGfx);
         world.addChild(brushPreviewContainer);
@@ -1260,13 +1474,17 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         worldRef.current = world;
         mapBgRef.current = mapBg;
         terrainLayerRef.current = terrainLayer;
+        exteriorObjectsLayerRef.current = exteriorObjectsLayer;
+        floorTilesLayerRef.current = floorTilesLayer;
         caveLayerRef.current = caveLayer;
         patternsLayerRef.current = patternsLayer;
+        interiorObjectsLayerRef.current = interiorObjectsLayer;
         pathsLayerRef.current = pathsLayer;
         pathLiveLayerRef.current = pathLiveLayer;
         wallsLayerRef.current = wallsLayer;
         portalsLayerRef.current = portalsLayer;
         portalGhostLayerRef.current = portalGhostLayer;
+        objectGhostLayerRef.current = objectGhostLayer;
         gridGfxRef.current = gridGfx;
         losOverlayGfxRef.current = losOverlayGfx;
         brushPreviewContainerRef.current = brushPreviewContainer;
@@ -2007,6 +2225,134 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     reportTextureFailure
   ]);
 
+  // Sincronizar Suelos por casillas (Nivel 3 — pincel por casillas)
+  useEffect(() => {
+    if (!pixiReady || !floorTilesLayerRef.current) return;
+    let cancelled = false;
+
+    const rebuildFloorTiles = async () => {
+      const tiles = mapDoc.floorTiles || [];
+      const ppg = mapDoc.pixelsPerGrid;
+      const loadedTextures = await Promise.all(
+        tiles.map((t) =>
+          hasExpectedTextureAsset(t.assetRef)
+            ? localEditorTextureLoader.loadSeamlessTexture(t.assetRef, folderHandlesRef.current)
+            : Promise.resolve(null)
+        )
+      );
+      if (cancelled || !floorTilesLayerRef.current) return;
+
+      const layer = floorTilesLayerRef.current;
+      layer.removeChildren().forEach((child) => child.destroy({ children: true }));
+
+      tiles.forEach((tile, idx) => {
+        const tex = loadedTextures[idx];
+        if (!tex) {
+          if (hasExpectedTextureAsset(tile.assetRef)) {
+            reportTextureFailure(tile.assetRef);
+          }
+          return;
+        }
+        const x = tile.col * ppg;
+        const y = tile.row * ppg;
+        const tileContainer = new Container();
+        tileContainer.position.set(x, y);
+
+        const tiling = new TilingSprite({ texture: tex, width: ppg, height: ppg });
+        tiling.tileScale.set(tile.scale || 1);
+        tiling.tileRotation = ((tile.rotationDeg || 0) * Math.PI) / 180;
+        tiling.tilePosition.set(-x, -y);
+        tiling.alpha = tile.opacity ?? 1;
+
+        tileContainer.addChild(tiling);
+        layer.addChild(tileContainer);
+      });
+    };
+
+    rebuildFloorTiles();
+    return () => {
+      cancelled = true;
+    };
+  }, [pixiReady, mapDoc.floorTiles, mapDoc.pixelsPerGrid, folderHandles, textureReloadVersion, reportTextureFailure]);
+
+  // Sincronizar Objetos de Atrezzo exterior (Nivel 2) e interior (Nivel 5) respetando el orden de niveles
+  useEffect(() => {
+    if (!pixiReady || !exteriorObjectsLayerRef.current || !interiorObjectsLayerRef.current) return;
+    let cancelled = false;
+
+    const rebuildObjects = async () => {
+      const objects = [...(mapDoc.objects || [])].sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
+      const loadedTextures = await Promise.all(
+        objects.map((obj) =>
+          hasExpectedTextureAsset(obj.assetRef)
+            ? localEditorTextureLoader.loadPortalTexture(obj.assetRef, folderHandlesRef.current)
+            : Promise.resolve(null)
+        )
+      );
+      if (cancelled || !exteriorObjectsLayerRef.current || !interiorObjectsLayerRef.current) return;
+
+      const extLayer = exteriorObjectsLayerRef.current;
+      const intLayer = interiorObjectsLayerRef.current;
+      extLayer.removeChildren().forEach((child) => child.destroy({ children: true }));
+      intLayer.removeChildren().forEach((child) => child.destroy({ children: true }));
+
+      objects.forEach((obj, idx) => {
+        const tex = loadedTextures[idx];
+        if (!tex) {
+          if (hasExpectedTextureAsset(obj.assetRef)) {
+            reportTextureFailure(obj.assetRef);
+          }
+          return;
+        }
+
+        const displayW = Math.max(8, (obj.baseWidthPx || tex.width || 256) * obj.scale);
+        const displayH = Math.max(8, (obj.baseHeightPx || tex.height || 256) * obj.scale);
+
+        const holder = new Container();
+        holder.position.set(obj.x, obj.y);
+
+        if (obj.castShadow) {
+          const shadowSpr = new Sprite(tex);
+          shadowSpr.anchor.set(0.5);
+          shadowSpr.position.set(12, 16);
+          shadowSpr.rotation = obj.rotationRad;
+          shadowSpr.width = displayW;
+          shadowSpr.height = displayH;
+          if (obj.flipX) {
+            shadowSpr.scale.x = -Math.abs(shadowSpr.scale.x);
+          }
+          shadowSpr.tint = 0x020617;
+          shadowSpr.alpha = 0.34 * (obj.opacity ?? 1);
+          holder.addChild(shadowSpr);
+        }
+
+        const spr = new Sprite(tex);
+        spr.anchor.set(0.5);
+        spr.rotation = obj.rotationRad;
+        spr.width = displayW;
+        spr.height = displayH;
+        if (obj.flipX) {
+          spr.scale.x = -Math.abs(spr.scale.x);
+        }
+        spr.alpha = obj.opacity ?? 1;
+        holder.addChild(spr);
+
+        if (obj.layer === 'exterior') {
+          extLayer.addChild(holder);
+        } else {
+          intLayer.addChild(holder);
+        }
+      });
+
+      redrawOverlay();
+    };
+
+    rebuildObjects();
+    return () => {
+      cancelled = true;
+    };
+  }, [pixiReady, mapDoc.objects, folderHandles, textureReloadVersion, redrawOverlay, reportTextureFailure]);
+
   useEffect(() => {
     redrawLineOfSightOverlay();
   }, [pixiReady, mapDoc.showLineOfSight, mapDoc.walls, mapDoc.caves, mapDoc.portals, redrawLineOfSightOverlay]);
@@ -2025,8 +2371,11 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     selectedWallId,
     selectedWallVertexIndex,
     selectedPortalId,
+    selectedObjectIds,
     activeTool,
+    activeLevel,
     brushSettings,
+    objectBrushSettings,
     caveSettings,
     portalSettings,
     mapDoc.snapToGrid,
@@ -2074,6 +2423,31 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         }
         e.preventDefault();
         return;
+      }
+
+      // Atajos de objetos seleccionados: Q/E (girar -15°/+15°), Ctrl+D (duplicar)
+      if (activeToolRef.current === 'object_select' && selectedObjectIdsRef.current.length > 0) {
+        const lower = e.key.toLowerCase();
+        if ((e.ctrlKey || e.metaKey) && lower === 'd') {
+          e.preventDefault();
+          const res = duplicateObjects(mapDocRef.current.objects || [], selectedObjectIdsRef.current);
+          if (res.duplicatedIds.length > 0) {
+            onObjectsChange(res.objects, true);
+            onSelectObjects(res.duplicatedIds);
+          }
+          return;
+        }
+        if (!e.ctrlKey && !e.metaKey && (lower === 'q' || lower === 'e')) {
+          e.preventDefault();
+          const deltaRad = ((lower === 'q' ? -15 : 15) * Math.PI) / 180;
+          const next = rotateObjectsBy(
+            mapDocRef.current.objects || [],
+            selectedObjectIdsRef.current,
+            deltaRad
+          );
+          onObjectsChange(next, true);
+          return;
+        }
       }
 
       // Teclas Q / E (-15° / +15°) y R (+90°) para girar una puerta suelta antes de colocarla
@@ -2210,6 +2584,12 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
         const doc = mapDocRef.current;
+        if (selectedObjectIdsRef.current.length > 0 && activeToolRef.current === 'object_select') {
+          const next = deleteObjectsByIds(doc.objects || [], selectedObjectIdsRef.current);
+          onSelectObjects([]);
+          onObjectsChange(next, true);
+          return;
+        }
         if (selectedPortalIdRef.current && activeToolRef.current === 'portal_select') {
           const next = (doc.portals || []).filter((p) => p.id !== selectedPortalIdRef.current);
           onSelectPortal(null);
@@ -2270,10 +2650,12 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     onPathsChange,
     onWallsChange,
     onPortalsChange,
+    onObjectsChange,
     onSelectPattern,
     onSelectPath,
     onSelectWall,
     onSelectPortal,
+    onSelectObjects,
     onToggleGrid,
     onToggleSnap,
     onToggleLineOfSight,
@@ -2553,7 +2935,155 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       return;
     }
 
+    // ── PINCEL POR CASILLAS DE SUELOS (clic izquierdo pinta; clic derecho o Alt borra casilla) ──
+    if (tool === 'floor_tile_brush') {
+      const isErase = e.button === 2 || (e.button === 0 && e.altKey);
+      if (e.button !== 0 && e.button !== 2) return;
+      if (e.button === 2) e.preventDefault();
+      if (!isErase && !patternSettingsRef.current.assetRef) {
+        onNotice?.('Elige primero una textura de Suelo en el panel derecho.');
+        return;
+      }
+      const ppg = doc.pixelsPerGrid;
+      const col = Math.floor(rawWorld.x / ppg);
+      const row = Math.floor(rawWorld.y / ppg);
+      e.currentTarget.setPointerCapture(e.pointerId);
+      floorTilePaintingRef.current = {
+        mode: isErase ? 'erase' : 'paint',
+        lastKey: `${col},${row}`,
+        pushedUndo: true
+      };
+      onBeforeMutate();
+      const currentTiles = doc.floorTiles || [];
+      const nextTiles = isErase
+        ? eraseFloorTileAtCell(currentTiles, col, row)
+        : paintFloorTileAtCell(
+            currentTiles,
+            col,
+            row,
+            doc.cols,
+            doc.rows,
+            patternSettingsRef.current.assetRef!,
+            {
+              rotationDeg: patternSettingsRef.current.rotationDeg,
+              scale: patternSettingsRef.current.scale,
+              opacity: patternSettingsRef.current.opacity
+            }
+          );
+      onFloorTilesChange(nextTiles, false);
+      redrawOverlay();
+      return;
+    }
+
     if (e.button !== 0) return;
+
+    // ── PINCEL DE OBJETOS (Niveles 2 y 5: clic = 1 objeto; mantener y arrastrar = siembra) ──
+    if (tool === 'object_brush') {
+      const obs = objectBrushSettingsRef.current;
+      if (!obs.selectedAssetRefs || obs.selectedAssetRefs.length === 0) {
+        onNotice?.('Elige uno o varios objetos en el panel derecho antes de pintar.');
+        return;
+      }
+      const pt = doc.snapToGrid ? resolveInteractivePoint(rawWorld) : rawWorld;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      objectStrokeRef.current = {
+        points: [pt],
+        moved: false
+      };
+      redrawOverlay();
+      return;
+    }
+
+    // ── SELECCIONAR OBJETOS (clic, caja múltiple, mover, girar con asa, escalar con esquinas) ──
+    if (tool === 'object_select') {
+      const allObjects = doc.objects || [];
+      const activeLayer = getActiveObjectLayer();
+      const zoom = Math.max(0.05, cameraRef.current.zoom);
+      const handleHitR = Math.max(14, 15 / zoom);
+
+      // 1. Comprobar asas del gizmo si hay exactamente 1 objeto seleccionado
+      if (selectedObjectIdsRef.current.length === 1) {
+        const singleObj = allObjects.find((o) => o.id === selectedObjectIdsRef.current[0]);
+        if (singleObj) {
+          const gizmo = getObjectGizmoHandles(singleObj, Math.max(36, 36 / zoom));
+          if (Math.hypot(rawWorld.x - gizmo.rotateHandle.x, rawWorld.y - gizmo.rotateHandle.y) <= handleHitR) {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            objectDragRef.current = {
+              mode: 'rotate',
+              targetIds: [singleObj.id],
+              singleId: singleObj.id,
+              startWorldX: rawWorld.x,
+              startWorldY: rawWorld.y,
+              initialObjects: allObjects,
+              pushedUndo: false
+            };
+            return;
+          }
+          const hitCorner = gizmo.corners.some(
+            (c) => Math.hypot(rawWorld.x - c.x, rawWorld.y - c.y) <= handleHitR
+          );
+          if (hitCorner) {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            objectDragRef.current = {
+              mode: 'scale',
+              targetIds: [singleObj.id],
+              singleId: singleObj.id,
+              startWorldX: rawWorld.x,
+              startWorldY: rawWorld.y,
+              initialObjects: allObjects,
+              initialDist: Math.max(12, Math.hypot(rawWorld.x - singleObj.x, rawWorld.y - singleObj.y)),
+              initialScale: singleObj.scale,
+              pushedUndo: false
+            };
+            return;
+          }
+        }
+      }
+
+      // 2. Hit-test sobre objetos del nivel activo
+      const hitObj = findTopmostObjectAt(allObjects, rawWorld.x, rawWorld.y, activeLayer);
+      if (hitObj) {
+        let nextSelectedIds: string[];
+        if (e.shiftKey) {
+          const already = selectedObjectIdsRef.current.includes(hitObj.id);
+          nextSelectedIds = already
+            ? selectedObjectIdsRef.current.filter((id) => id !== hitObj.id)
+            : [...selectedObjectIdsRef.current, hitObj.id];
+        } else if (selectedObjectIdsRef.current.includes(hitObj.id)) {
+          nextSelectedIds = [...selectedObjectIdsRef.current];
+        } else {
+          nextSelectedIds = [hitObj.id];
+        }
+        onSelectObjects(nextSelectedIds);
+        if (nextSelectedIds.length > 0) {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          objectDragRef.current = {
+            mode: 'move',
+            targetIds: nextSelectedIds,
+            startWorldX: rawWorld.x,
+            startWorldY: rawWorld.y,
+            initialObjects: allObjects,
+            pushedUndo: false
+          };
+        }
+        redrawOverlay();
+        return;
+      }
+
+      // 3. Clic en vacío -> iniciar caja de selección múltiple
+      if (!e.shiftKey) {
+        onSelectObjects([]);
+      }
+      e.currentTarget.setPointerCapture(e.pointerId);
+      objectBoxSelectRef.current = {
+        x0: rawWorld.x,
+        y0: rawWorld.y,
+        x1: rawWorld.x,
+        y1: rawWorld.y
+      };
+      redrawOverlay();
+      return;
+    }
 
     if (tool === 'terrain_fill') {
       const slotIdx = brushRef.current.activeSlotIndex;
@@ -2926,13 +3456,98 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     const snappedWorld =
       tool === 'terrain_brush' ||
       tool === 'terrain_erase' ||
+      tool === 'floor_tile_brush' ||
       tool === 'cave_brush' ||
       tool === 'cave_erase' ||
-      tool === 'portal_place'
+      tool === 'portal_place' ||
+      tool === 'object_select'
         ? rawWorld
         : resolveInteractivePoint(rawWorld, angleOrigin, shapeDragRef.current?.shapeId);
 
     hoverWorldRef.current = snappedWorld;
+
+    if (floorTilePaintingRef.current) {
+      const ppg = doc.pixelsPerGrid;
+      const col = Math.floor(rawWorld.x / ppg);
+      const row = Math.floor(rawWorld.y / ppg);
+      const key = `${col},${row}`;
+      if (key !== floorTilePaintingRef.current.lastKey) {
+        floorTilePaintingRef.current.lastKey = key;
+        const currentTiles = doc.floorTiles || [];
+        const nextTiles =
+          floorTilePaintingRef.current.mode === 'erase'
+            ? eraseFloorTileAtCell(currentTiles, col, row)
+            : patternSettingsRef.current.assetRef
+            ? paintFloorTileAtCell(
+                currentTiles,
+                col,
+                row,
+                doc.cols,
+                doc.rows,
+                patternSettingsRef.current.assetRef,
+                {
+                  rotationDeg: patternSettingsRef.current.rotationDeg,
+                  scale: patternSettingsRef.current.scale,
+                  opacity: patternSettingsRef.current.opacity
+                }
+              )
+            : currentTiles;
+        onFloorTilesChange(nextTiles, false);
+      }
+      redrawOverlay();
+      return;
+    }
+
+    if (objectStrokeRef.current) {
+      const pts = objectStrokeRef.current.points;
+      const prev = pts[pts.length - 1];
+      const dist = Math.hypot(rawWorld.x - prev.x, rawWorld.y - prev.y);
+      if (dist >= 18) {
+        objectStrokeRef.current.moved = true;
+        pts.push(rawWorld);
+        redrawOverlay();
+      }
+      return;
+    }
+
+    if (objectBoxSelectRef.current) {
+      objectBoxSelectRef.current.x1 = rawWorld.x;
+      objectBoxSelectRef.current.y1 = rawWorld.y;
+      redrawOverlay();
+      return;
+    }
+
+    if (objectDragRef.current) {
+      const drag = objectDragRef.current;
+      if (!drag.pushedUndo) {
+        onBeforeMutate();
+        drag.pushedUndo = true;
+      }
+      if (drag.mode === 'move') {
+        const dx = rawWorld.x - drag.startWorldX;
+        const dy = rawWorld.y - drag.startWorldY;
+        const nextObjs = translateObjects(drag.initialObjects, drag.targetIds, dx, dy);
+        onObjectsChange(nextObjs, false);
+      } else if (drag.mode === 'rotate' && drag.singleId) {
+        const base = drag.initialObjects.find((o) => o.id === drag.singleId);
+        if (base) {
+          const angle = Math.atan2(rawWorld.y - base.y, rawWorld.x - base.x) + Math.PI / 2;
+          const nextObjs = setObjectRotation(drag.initialObjects, drag.singleId, angle);
+          onObjectsChange(nextObjs, false);
+        }
+      } else if (drag.mode === 'scale' && drag.singleId) {
+        const base = drag.initialObjects.find((o) => o.id === drag.singleId);
+        if (base) {
+          const curDist = Math.max(8, Math.hypot(rawWorld.x - base.x, rawWorld.y - base.y));
+          const ratio = curDist / Math.max(12, drag.initialDist || 64);
+          const nextScale = (drag.initialScale || 1) * ratio;
+          const nextObjs = setObjectScale(drag.initialObjects, drag.singleId, nextScale);
+          onObjectsChange(nextObjs, false);
+        }
+      }
+      redrawOverlay();
+      return;
+    }
 
     if (paintingRef.current) {
       const prev = { mx: paintingRef.current.lastMx, my: paintingRef.current.lastMy };
@@ -3204,6 +3819,62 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       return;
     }
 
+    if (floorTilePaintingRef.current) {
+      floorTilePaintingRef.current = null;
+      redrawOverlay();
+      return;
+    }
+
+    if (objectStrokeRef.current) {
+      const stroke = objectStrokeRef.current;
+      objectStrokeRef.current = null;
+      const obs = objectBrushSettingsRef.current;
+      const layer = getActiveObjectLayer();
+      const existing = mapDocRef.current.objects || [];
+      if (obs.selectedAssetRefs.length > 0 && stroke.points.length > 0) {
+        if (!stroke.moved) {
+          const single = createSingleObjectInstance(stroke.points[0], layer, obs, existing.length, {
+            dimensionsLookup: lookupObjectDimensions
+          });
+          if (single) {
+            onObjectsChange([...existing, single], true);
+          }
+        } else {
+          const created = scatterObjectsAlongStroke(stroke.points, layer, obs, existing, {
+            dimensionsLookup: lookupObjectDimensions
+          });
+          if (created.length > 0) {
+            onObjectsChange([...existing, ...created], true);
+          }
+        }
+      }
+      redrawOverlay();
+      return;
+    }
+
+    if (objectBoxSelectRef.current) {
+      const box = objectBoxSelectRef.current;
+      objectBoxSelectRef.current = null;
+      const activeLayer = getActiveObjectLayer();
+      const ids = findObjectsInSelectionBox(
+        mapDocRef.current.objects || [],
+        box.x0,
+        box.y0,
+        box.x1,
+        box.y1,
+        activeLayer
+      );
+      onSelectObjects(ids);
+      redrawOverlay();
+      return;
+    }
+
+    if (objectDragRef.current) {
+      objectDragRef.current = null;
+      redrawOverlay();
+      return;
+    }
+
     if (paintingRef.current) {
       const hadDirty = paintingRef.current.dirty;
       paintingRef.current = null;
@@ -3450,6 +4121,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     ? 'cursor-grab active:cursor-grabbing'
     : activeTool === 'terrain_brush' ||
       activeTool === 'terrain_erase' ||
+      activeTool === 'floor_tile_brush' ||
       activeTool === 'cave_brush' ||
       activeTool === 'cave_erase' ||
       activeTool === 'pattern_rect' ||
@@ -3458,7 +4130,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       activeTool === 'path_points' ||
       activeTool === 'wall_draw' ||
       activeTool === 'wall_rect' ||
-      activeTool === 'portal_place'
+      activeTool === 'portal_place' ||
+      activeTool === 'object_brush'
     ? 'cursor-crosshair'
     : activeTool === 'terrain_eyedropper' || activeTool === 'terrain_fill'
     ? 'cursor-copy'
@@ -3662,6 +4335,55 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           <span className="flex items-center gap-1">
             <span className="w-2.5 h-2.5 rounded-full bg-green-400 inline-block" /> Ventanas
           </span>
+        </div>
+      )}
+
+      {/* Guía de primeros pasos (mapa vacío, progresiva por niveles y cerrable para siempre) */}
+      {firstStepsGuide?.visible && blockedFolders.length === 0 && (
+        <div
+          role="region"
+          aria-label="Guía de primeros pasos"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute bottom-16 left-3 z-20 max-w-xs rounded-xl bg-slate-950/92 border border-sky-500/65 px-3 py-2.5 shadow-2xl text-slate-100 space-y-2"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-bold text-sky-300">
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span>Primeros pasos ({firstStepsGuide.stepNumber}/5)</span>
+            </div>
+            {onDismissFirstStepsGuide && (
+              <button
+                type="button"
+                onClick={onDismissFirstStepsGuide}
+                aria-label="Cerrar guía de primeros pasos"
+                title="No volver a mostrar"
+                className="p-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+          <p className="text-[11px] leading-snug text-slate-200">{firstStepsGuide.message}</p>
+          <div className="flex items-center justify-between gap-2">
+            {onSelectLevel && (
+              <button
+                type="button"
+                onClick={() => onSelectLevel(firstStepsGuide.suggestedLevel)}
+                className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold cursor-pointer transition-colors"
+              >
+                {firstStepsGuide.ctaLabel}
+              </button>
+            )}
+            {onDismissFirstStepsGuide && (
+              <button
+                type="button"
+                onClick={onDismissFirstStepsGuide}
+                className="text-[10px] text-slate-400 hover:text-slate-200 underline cursor-pointer"
+              >
+                No mostrar más
+              </button>
+            )}
+          </div>
         </div>
       )}
 

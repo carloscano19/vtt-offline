@@ -46,7 +46,7 @@ export function extractAssetFileName(ref: Pick<EditorAssetRef, 'relativePath' | 
 export function collectReferencedFolderIds(
   doc: Pick<
     EditorMapRecord,
-    'terrain' | 'caves' | 'floorPatterns' | 'paths' | 'walls' | 'portals'
+    'terrain' | 'caves' | 'floorPatterns' | 'floorTiles' | 'paths' | 'walls' | 'portals' | 'objects'
   > | null,
   draftRefs: ReadonlyArray<EditorAssetRef | null | undefined> = []
 ): string[] {
@@ -65,6 +65,9 @@ export function collectReferencedFolderIds(
     for (const pat of doc.floorPatterns || []) {
       addRef(pat.assetRef);
     }
+    for (const tile of doc.floorTiles || []) {
+      addRef(tile.assetRef);
+    }
     for (const p of doc.paths || []) {
       addRef(p.assetRef);
     }
@@ -73,6 +76,9 @@ export function collectReferencedFolderIds(
     }
     for (const portal of doc.portals || []) {
       addRef(portal.assetRef);
+    }
+    for (const obj of doc.objects || []) {
+      addRef(obj.assetRef);
     }
   }
 
@@ -89,7 +95,7 @@ export function collectReferencedFolderIds(
 export function detectBlockedFoldersForEditor(
   doc: Pick<
     EditorMapRecord,
-    'terrain' | 'caves' | 'floorPatterns' | 'paths' | 'walls' | 'portals'
+    'terrain' | 'caves' | 'floorPatterns' | 'floorTiles' | 'paths' | 'walls' | 'portals' | 'objects'
   > | null,
   draftRefs: ReadonlyArray<EditorAssetRef | null | undefined>,
   folderStatuses: Readonly<Record<string, EditorFolderStatusInfo | undefined>>
