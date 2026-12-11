@@ -142,9 +142,9 @@ describe('Editor de Mapas — Rediseño por 7 niveles, Pincel de Objetos y Suelo
     expect(panelSrc).toContain('activeLevel === 4');
     expect(panelSrc).toContain('activeLevel === 5');
     expect(panelSrc).toContain('activeLevel === 6');
-    expect(panelSrc).toContain('Luces y ambiente');
-    expect(panelSrc).toContain('Próximamente');
-    expect(panelSrc).toContain('Agua, lava y ácido');
+    expect(panelSrc).toContain('Agua y líquidos');
+    expect(panelSrc).toContain('Ver oscuridad');
+    expect(panelSrc).toContain('Tejados ocultables');
 
     const railSrc = fs.readFileSync(
       path.resolve(process.cwd(), 'src/ui/mapEditor/EditorLevelRail.tsx'),

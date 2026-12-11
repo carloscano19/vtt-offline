@@ -362,8 +362,7 @@ export function computeLiquidDepthField(
     }
   }
 
-  // Pasada 2: abajo-derecha -> arriba-izquierda
-  const safeMax = Math.max(1, maxDepthPx);
+  // Pasada 2: abajo-derecha -> arriba-izquierda (en píxeles antes de normalizar!)
   for (let y = maskHeight - 1; y >= 0; y--) {
     const row = y * maskWidth;
     for (let x = maskWidth - 1; x >= 0; x--) {
@@ -380,7 +379,15 @@ export function computeLiquidDepthField(
           d = Math.min(d, dist[idx + maskWidth - 1] + 1.414);
         }
       }
-      dist[idx] = Math.min(1, d / safeMax);
+      dist[idx] = d;
+    }
+  }
+
+  // Normalizar a [0..1] después de terminar las dos pasadas de distancia
+  const safeMax = Math.max(1, maxDepthPx);
+  for (let i = 0; i < total; i++) {
+    if (dist[i] > 0) {
+      dist[i] = Math.min(1, dist[i] / safeMax);
     }
   }
 
