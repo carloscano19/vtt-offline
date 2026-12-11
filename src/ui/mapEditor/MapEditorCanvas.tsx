@@ -1010,28 +1010,34 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
   const redrawLivePathPreview = useCallback(() => {
     const liveLayer = pathLiveLayerRef.current;
-    if (!liveLayer) return;
+    if (!liveLayer) return false;
     liveLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
 
     const settings = pathSettingsRef.current;
-    if (!settings.assetRef) return;
+    if (!settings.assetRef) return false;
 
     let previewPoints: EditorPoint2D[] | null = null;
     if (pathFreehandRef.current && pathFreehandRef.current.length >= 2) {
-      previewPoints = simplifyFreehandPathPoints(pathFreehandRef.current, 24, 14);
+      const simplified = simplifyFreehandPathPoints(pathFreehandRef.current, 24, 14);
+      previewPoints = simplified.length >= 2 ? simplified : pathFreehandRef.current;
     } else if (pathPointsDraftRef.current.length >= 1) {
       previewPoints = hoverWorldRef.current
         ? [...pathPointsDraftRef.current, hoverWorldRef.current]
         : [...pathPointsDraftRef.current];
     }
-    if (!previewPoints || previewPoints.length < 2) return;
+    if (!previewPoints || previewPoints.length < 2) return false;
 
     const cachedTex = localEditorTextureLoader.getCachedTextureSync(settings.assetRef, 'path');
     if (!cachedTex) {
       localEditorTextureLoader
         .loadPathTexture(settings.assetRef, folderHandlesRef.current)
+        .then((loaded) => {
+          if (loaded) {
+            redrawLivePathPreview();
+          }
+        })
         .catch(() => {});
-      return;
+      return false;
     }
 
     const ribbon = buildPathRibbonMeshData(previewPoints, {
@@ -1043,7 +1049,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       closed: false,
       samplesPerSegment: 10
     });
-    if (!ribbon) return;
+    if (!ribbon) return false;
 
     const geometry = new MeshGeometry({
       positions: ribbon.positions,
@@ -1051,8 +1057,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       indices: ribbon.indices
     });
     const mesh = new Mesh({ geometry, texture: cachedTex });
-    mesh.alpha = Math.min(0.92, settings.opacity ?? 1);
+    mesh.alpha = Math.min(0.96, settings.opacity ?? 1);
     liveLayer.addChild(mesh);
+    return true;
   }, []);
 
   // Dibujar superposición "Líneas de visión" (rojo = sólido, azul = puertas, verde claro = ventanas)
@@ -1340,27 +1347,32 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       });
     }
 
-    // 3c. Borrador de camino (arrastre libre o punto a punto)
+    // 3c. Borrador de camino: dibuja la textura real en vivo en pathLiveLayer (sin taparla con línea naranja)
+    const hasLivePathTex =
+      Boolean(pathLiveLayerRef.current && pathLiveLayerRef.current.children.length > 0);
     const freePts = pathFreehandRef.current;
-    if (freePts && freePts.length >= 2) {
+    if (freePts && freePts.length >= 2 && !hasLivePathTex) {
       g.moveTo(freePts[0].x, freePts[0].y);
       for (let i = 1; i < freePts.length; i++) g.lineTo(freePts[i].x, freePts[i].y);
-      g.stroke({ color: 0xf59e0b, width: invStroke * 1.2, alpha: 0.85 });
+      g.stroke({ color: 0xf59e0b, width: invStroke * 1.2, alpha: 0.75 });
     }
 
     const pDraft = pathPointsDraftRef.current;
     if (pDraft.length > 0) {
-      const previewPts = hoverWorldRef.current ? [...pDraft, hoverWorldRef.current] : pDraft;
-      const sampled = previewPts.length >= 2 ? samplePathSpline(previewPts, 10, false) : [];
-      if (sampled.length >= 2) {
-        g.moveTo(sampled[0].x, sampled[0].y);
-        for (let i = 1; i < sampled.length; i++) g.lineTo(sampled[i].x, sampled[i].y);
-        g.stroke({ color: 0xf59e0b, width: invStroke * 1.2, alpha: 0.9 });
+      if (!hasLivePathTex) {
+        const previewPts = hoverWorldRef.current ? [...pDraft, hoverWorldRef.current] : pDraft;
+        const sampled = previewPts.length >= 2 ? samplePathSpline(previewPts, 10, false) : [];
+        if (sampled.length >= 2) {
+          g.moveTo(sampled[0].x, sampled[0].y);
+          for (let i = 1; i < sampled.length; i++) g.lineTo(sampled[i].x, sampled[i].y);
+          g.stroke({ color: 0xf59e0b, width: invStroke * 1.2, alpha: 0.8 });
+        }
       }
       const ptR = Math.max(5, 6.5 / zoom);
       pDraft.forEach((pt, idx) => {
         g.circle(pt.x, pt.y, idx === 0 ? ptR * 1.15 : ptR);
         g.fill({ color: idx === 0 ? 0x10b981 : 0xf59e0b, alpha: 0.95 });
+        g.stroke({ color: 0x0f172a, width: invStroke * 0.7 });
       });
     }
 
@@ -2766,6 +2778,18 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       cancelled = true;
     };
   }, [pixiReady, mapDoc.objects, folderHandles, textureReloadVersion, redrawOverlay, reportTextureFailure]);
+
+  // Precargar la textura de camino activa para que el trazo en vivo muestre siempre la textura real al instante
+  useEffect(() => {
+    if (!pixiReady || !hasExpectedTextureAsset(pathSettings.assetRef)) return;
+    localEditorTextureLoader
+      .loadPathTexture(pathSettings.assetRef, folderHandlesRef.current)
+      .then(() => {
+        redrawLivePathPreview();
+        redrawOverlay();
+      })
+      .catch(() => {});
+  }, [pixiReady, pathSettings.assetRef, folderHandles, textureReloadVersion, redrawLivePathPreview, redrawOverlay]);
 
   useEffect(() => {
     redrawLineOfSightOverlay();
