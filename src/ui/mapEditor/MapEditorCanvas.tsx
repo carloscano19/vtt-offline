@@ -112,19 +112,22 @@ import {
   getObjectLayerForLevel
 } from '../../modules/mapEditor/editorLevels';
 import {
-  createSingleObjectInstance,
+  advanceLiveObjectScatterStroke,
+  computePlaceRotationAngle,
+  createPlacedObjectInstance,
   deleteObjectsByIds,
   duplicateObjects,
   eraseFloorTileAtCell,
   findObjectsInSelectionBox,
   findTopmostObjectAt,
   getObjectGizmoHandles,
+  LiveObjectScatterState,
   ObjectBrushSettings,
   paintFloorTileAtCell,
   rotateObjectsBy,
-  scatterObjectsAlongStroke,
   setObjectRotation,
   setObjectScale,
+  startLiveObjectScatterStroke,
   translateObjects
 } from '../../modules/mapEditor/objectBrushEngine';
 
@@ -148,6 +151,7 @@ export type MapEditorToolId =
   | 'portal_place'
   | 'portal_select'
   | 'object_brush'
+  | 'object_place'
   | 'object_select'
   | 'lights_placeholder';
 
@@ -530,8 +534,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   } | null>(null);
 
   const objectStrokeRef = useRef<{
-    points: EditorPoint2D[];
-    moved: boolean;
+    scatterState: LiveObjectScatterState;
+    liveObjects: EditorObjectInstance[];
+  } | null>(null);
+
+  const objectPlaceDragRef = useRef<{
+    objectId: string;
+    origin: EditorPoint2D;
+    liveObjects: EditorObjectInstance[];
   } | null>(null);
 
   const objectDragRef = useRef<{
@@ -1232,19 +1242,17 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       g.stroke({ color: 0x38bdf8, width: invStroke * 1.2, alpha: 0.95 });
     }
 
-    // 4c. Vista previa fantasma del Pincel de Objetos bajo el cursor + línea de trazo al arrastrar
+    // 4c. Vista previa fantasma del objeto bajo el cursor (Sin línea guía verde en siembra)
     const objGhostLayer = objectGhostLayerRef.current;
     if (objGhostLayer) {
       objGhostLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
     }
-    if (tool === 'object_brush' && !spaceRef.current) {
+    if (
+      (tool === 'object_brush' || tool === 'object_place') &&
+      !spaceRef.current &&
+      !objectPlaceDragRef.current
+    ) {
       const obs = objectBrushSettingsRef.current;
-      if (objectStrokeRef.current && objectStrokeRef.current.points.length >= 2) {
-        const sPts = objectStrokeRef.current.points;
-        g.moveTo(sPts[0].x, sPts[0].y);
-        for (let i = 1; i < sPts.length; i++) g.lineTo(sPts[i].x, sPts[i].y);
-        g.stroke({ color: 0x34d399, width: invStroke * 1.4, alpha: 0.85 });
-      }
       if (hoverWorldRef.current && obs.selectedAssetRefs.length > 0 && objGhostLayer) {
         const previewRef = obs.selectedAssetRefs[0];
         const cachedObjTex = localEditorTextureLoader.getCachedTextureSync(previewRef, 'sprite');
@@ -1256,12 +1264,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           spr.height = Math.max(12, cachedObjTex.height * obs.baseScale);
           spr.alpha = 0.58;
           objGhostLayer.addChild(spr);
-          g.circle(
-            hoverWorldRef.current.x,
-            hoverWorldRef.current.y,
-            Math.max(14, obs.minSpacingPx * 0.5)
-          );
-          g.stroke({ color: 0x34d399, width: invStroke * 0.85, alpha: 0.55 });
+          if (tool === 'object_brush') {
+            g.circle(
+              hoverWorldRef.current.x,
+              hoverWorldRef.current.y,
+              Math.max(14, obs.minSpacingPx * 0.5)
+            );
+            g.stroke({ color: 0x34d399, width: invStroke * 0.85, alpha: 0.45 });
+          }
         } else {
           localEditorTextureLoader
             .loadPortalTexture(previewRef, folderHandlesRef.current)
@@ -2276,19 +2286,15 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   }, [pixiReady, mapDoc.floorTiles, mapDoc.pixelsPerGrid, folderHandles, textureReloadVersion, reportTextureFailure]);
 
   // Sincronizar Objetos de Atrezzo exterior (Nivel 2) e interior (Nivel 5) respetando el orden de niveles
+  // Si todas las texturas están ya en caché, renderiza de forma síncrona (sin parpadeo en siembra/giro en vivo).
   useEffect(() => {
     if (!pixiReady || !exteriorObjectsLayerRef.current || !interiorObjectsLayerRef.current) return;
     let cancelled = false;
 
-    const rebuildObjects = async () => {
-      const objects = [...(mapDoc.objects || [])].sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
-      const loadedTextures = await Promise.all(
-        objects.map((obj) =>
-          hasExpectedTextureAsset(obj.assetRef)
-            ? localEditorTextureLoader.loadPortalTexture(obj.assetRef, folderHandlesRef.current)
-            : Promise.resolve(null)
-        )
-      );
+    const renderWithTextures = (
+      objects: EditorObjectInstance[],
+      loadedTextures: Array<Texture | null>
+    ) => {
       if (cancelled || !exteriorObjectsLayerRef.current || !interiorObjectsLayerRef.current) return;
 
       const extLayer = exteriorObjectsLayerRef.current;
@@ -2345,6 +2351,36 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       });
 
       redrawOverlay();
+    };
+
+    const objects = [...(mapDoc.objects || [])].sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
+    const syncTextures = objects.map((obj) =>
+      hasExpectedTextureAsset(obj.assetRef)
+        ? localEditorTextureLoader.getCachedTextureSync(obj.assetRef, 'sprite')
+        : null
+    );
+    const allCached = objects.every(
+      (obj, idx) => !hasExpectedTextureAsset(obj.assetRef) || syncTextures[idx] !== null
+    );
+
+    if (allCached) {
+      renderWithTextures(objects, syncTextures);
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const rebuildObjects = async () => {
+      const loadedTextures = await Promise.all(
+        objects.map((obj, idx) =>
+          syncTextures[idx]
+            ? Promise.resolve(syncTextures[idx])
+            : hasExpectedTextureAsset(obj.assetRef)
+            ? localEditorTextureLoader.loadPortalTexture(obj.assetRef, folderHandlesRef.current)
+            : Promise.resolve(null)
+        )
+      );
+      renderWithTextures(objects, loadedTextures);
     };
 
     rebuildObjects();
@@ -2977,7 +3013,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
     if (e.button !== 0) return;
 
-    // ── PINCEL DE OBJETOS (Niveles 2 y 5: clic = 1 objeto; mantener y arrastrar = siembra) ──
+    // ── PINCEL DE OBJETOS EN TIEMPO REAL (siembra inmediata al arrastrar; 1 solo paso de deshacer) ──
     if (tool === 'object_brush') {
       const obs = objectBrushSettingsRef.current;
       if (!obs.selectedAssetRefs || obs.selectedAssetRefs.length === 0) {
@@ -2985,11 +3021,48 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         return;
       }
       const pt = doc.snapToGrid ? resolveInteractivePoint(rawWorld) : rawWorld;
+      const layer = getActiveObjectLayer();
+      const existing = doc.objects || [];
+      onBeforeMutate();
       e.currentTarget.setPointerCapture(e.pointerId);
+      const { state, created } = startLiveObjectScatterStroke(pt, layer, obs, existing, {
+        dimensionsLookup: lookupObjectDimensions
+      });
+      const liveObjects = created.length > 0 ? [...existing, ...created] : [...existing];
       objectStrokeRef.current = {
-        points: [pt],
-        moved: false
+        scatterState: state,
+        liveObjects
       };
+      if (created.length > 0) {
+        onObjectsChange(liveObjects, false);
+      }
+      redrawOverlay();
+      return;
+    }
+
+    // ── MODO COLOCAR (Nivel 5 por defecto): clic pone 1 pieza; arrastrar justo al colocar la gira ──
+    if (tool === 'object_place') {
+      const obs = objectBrushSettingsRef.current;
+      if (!obs.selectedAssetRefs || obs.selectedAssetRefs.length === 0) {
+        onNotice?.('Elige un objeto en el panel derecho antes de colocarlo.');
+        return;
+      }
+      const pt = doc.snapToGrid ? resolveInteractivePoint(rawWorld) : rawWorld;
+      const layer = getActiveObjectLayer();
+      const existing = doc.objects || [];
+      const created = createPlacedObjectInstance(pt, layer, obs, existing.length, {
+        dimensionsLookup: lookupObjectDimensions
+      });
+      if (!created) return;
+      onBeforeMutate();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      const liveObjects = [...existing, created];
+      objectPlaceDragRef.current = {
+        objectId: created.id,
+        origin: pt,
+        liveObjects
+      };
+      onObjectsChange(liveObjects, false);
       redrawOverlay();
       return;
     }
@@ -3499,14 +3572,38 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     }
 
     if (objectStrokeRef.current) {
-      const pts = objectStrokeRef.current.points;
-      const prev = pts[pts.length - 1];
-      const dist = Math.hypot(rawWorld.x - prev.x, rawWorld.y - prev.y);
-      if (dist >= 18) {
-        objectStrokeRef.current.moved = true;
-        pts.push(rawWorld);
-        redrawOverlay();
+      const stroke = objectStrokeRef.current;
+      const obs = objectBrushSettingsRef.current;
+      const layer = getActiveObjectLayer();
+      const created = advanceLiveObjectScatterStroke(
+        stroke.scatterState,
+        rawWorld,
+        layer,
+        obs,
+        stroke.liveObjects,
+        { dimensionsLookup: lookupObjectDimensions }
+      );
+      if (created.length > 0) {
+        stroke.liveObjects = [...stroke.liveObjects, ...created];
+        onObjectsChange(stroke.liveObjects, false);
       }
+      redrawOverlay();
+      return;
+    }
+
+    if (objectPlaceDragRef.current) {
+      const place = objectPlaceDragRef.current;
+      const dist = Math.hypot(rawWorld.x - place.origin.x, rawWorld.y - place.origin.y);
+      if (dist >= 12) {
+        const angle = computePlaceRotationAngle(
+          place.origin,
+          rawWorld,
+          shiftRef.current ? Math.PI / 12 : 0
+        );
+        place.liveObjects = setObjectRotation(place.liveObjects, place.objectId, angle);
+        onObjectsChange(place.liveObjects, false);
+      }
+      redrawOverlay();
       return;
     }
 
@@ -3826,28 +3923,13 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     }
 
     if (objectStrokeRef.current) {
-      const stroke = objectStrokeRef.current;
       objectStrokeRef.current = null;
-      const obs = objectBrushSettingsRef.current;
-      const layer = getActiveObjectLayer();
-      const existing = mapDocRef.current.objects || [];
-      if (obs.selectedAssetRefs.length > 0 && stroke.points.length > 0) {
-        if (!stroke.moved) {
-          const single = createSingleObjectInstance(stroke.points[0], layer, obs, existing.length, {
-            dimensionsLookup: lookupObjectDimensions
-          });
-          if (single) {
-            onObjectsChange([...existing, single], true);
-          }
-        } else {
-          const created = scatterObjectsAlongStroke(stroke.points, layer, obs, existing, {
-            dimensionsLookup: lookupObjectDimensions
-          });
-          if (created.length > 0) {
-            onObjectsChange([...existing, ...created], true);
-          }
-        }
-      }
+      redrawOverlay();
+      return;
+    }
+
+    if (objectPlaceDragRef.current) {
+      objectPlaceDragRef.current = null;
       redrawOverlay();
       return;
     }
@@ -4131,7 +4213,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       activeTool === 'wall_draw' ||
       activeTool === 'wall_rect' ||
       activeTool === 'portal_place' ||
-      activeTool === 'object_brush'
+      activeTool === 'object_brush' ||
+      activeTool === 'object_place'
     ? 'cursor-crosshair'
     : activeTool === 'terrain_eyedropper' || activeTool === 'terrain_fill'
     ? 'cursor-copy'

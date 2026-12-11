@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Copy, MousePointer2, Paintbrush, RotateCw, Trash2 } from 'lucide-react';
+import { Copy, Crosshair, MousePointer2, Paintbrush, RotateCw, Trash2 } from 'lucide-react';
 import type { EditorAssetRecord } from '../../db/dexie';
 import type {
   EditorObjectInstance,
@@ -93,37 +93,86 @@ export const ObjectBrushPanelSection: React.FC<ObjectBrushPanelSectionProps> = (
         maxHeightClass="max-h-56"
       />
 
-      {/* 2. Modos: Pincel de objetos / Seleccionar */}
+      {/* 2. Modos: en Interior (Nivel 5) el principal es "Colocar" y "Sembrar" secundario; en Exterior el principal es "Sembrar" */}
       <div className="space-y-1.5">
-        <div className="grid grid-cols-2 gap-1">
-          <button
-            type="button"
-            onClick={() => onSelectTool('object_brush')}
-            className={`py-1.5 px-2 rounded-lg border flex items-center justify-center gap-1.5 text-[11px] font-semibold cursor-pointer transition-colors ${
-              activeTool === 'object_brush'
-                ? 'bg-emerald-600/35 border-emerald-400 text-white'
-                : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
-            }`}
-          >
-            <Paintbrush className="w-3.5 h-3.5" />
-            <span>Pincel</span>
-          </button>
+        <div className="grid grid-cols-3 gap-1">
+          {isExterior ? (
+            <>
+              <button
+                type="button"
+                onClick={() => onSelectTool('object_brush')}
+                className={`py-1.5 px-1.5 rounded-lg border flex items-center justify-center gap-1 text-[11px] font-semibold cursor-pointer transition-colors ${
+                  activeTool === 'object_brush'
+                    ? 'bg-emerald-600/35 border-emerald-400 text-white'
+                    : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
+                }`}
+                title="Sembrar objetos en tiempo real al arrastrar"
+              >
+                <Paintbrush className="w-3.5 h-3.5 shrink-0" />
+                <span>Sembrar</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectTool('object_place')}
+                className={`py-1.5 px-1.5 rounded-lg border flex items-center justify-center gap-1 text-[11px] font-semibold cursor-pointer transition-colors ${
+                  activeTool === 'object_place'
+                    ? 'bg-teal-600/35 border-teal-400 text-white'
+                    : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
+                }`}
+                title="Colocar 1 pieza y girar arrastrando"
+              >
+                <Crosshair className="w-3.5 h-3.5 shrink-0" />
+                <span>Colocar</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => onSelectTool('object_place')}
+                className={`py-1.5 px-1.5 rounded-lg border flex items-center justify-center gap-1 text-[11px] font-semibold cursor-pointer transition-colors ${
+                  activeTool === 'object_place'
+                    ? 'bg-teal-600/35 border-teal-400 text-white'
+                    : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
+                }`}
+                title="Colocar 1 pieza; mantén pulsado y arrastra para girarla"
+              >
+                <Crosshair className="w-3.5 h-3.5 shrink-0" />
+                <span>Colocar</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectTool('object_brush')}
+                className={`py-1.5 px-1.5 rounded-lg border flex items-center justify-center gap-1 text-[11px] font-semibold cursor-pointer transition-colors ${
+                  activeTool === 'object_brush'
+                    ? 'bg-emerald-600/35 border-emerald-400 text-white'
+                    : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
+                }`}
+                title="Sembrar escombros, velas o varios objetos al arrastrar"
+              >
+                <Paintbrush className="w-3.5 h-3.5 shrink-0" />
+                <span>Sembrar</span>
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={() => onSelectTool('object_select')}
-            className={`py-1.5 px-2 rounded-lg border flex items-center justify-center gap-1.5 text-[11px] font-semibold cursor-pointer transition-colors ${
+            className={`py-1.5 px-1.5 rounded-lg border flex items-center justify-center gap-1 text-[11px] font-semibold cursor-pointer transition-colors ${
               activeTool === 'object_select'
                 ? 'bg-sky-600/35 border-sky-400 text-white'
                 : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
             }`}
           >
-            <MousePointer2 className="w-3.5 h-3.5" />
-            <span>Seleccionar</span>
+            <MousePointer2 className="w-3.5 h-3.5 shrink-0" />
+            <span>Editar</span>
           </button>
         </div>
         <p className="text-[10px] text-slate-400 leading-snug">
-          {activeTool === 'object_brush'
-            ? 'Clic coloca 1 objeto · Mantén pulsado y arrastra para sembrar muchos a lo largo del trazo.'
+          {activeTool === 'object_place'
+            ? 'Clic coloca 1 pieza · Mantén pulsado y arrastra al colocar para girarla siguiendo el ratón.'
+            : activeTool === 'object_brush'
+            ? 'Clic coloca 1 objeto · Arrastra para sembrar en tiempo real a lo largo del trazo.'
             : 'Clic o arrastra una caja para seleccionar · Q/E giran · Ctrl+D duplica · Supr borra.'}
         </p>
       </div>
@@ -215,10 +264,41 @@ export const ObjectBrushPanelSection: React.FC<ObjectBrushPanelSectionProps> = (
             </button>
           </div>
         </div>
+      ) : activeTool === 'object_place' ? (
+        <div className="space-y-2.5 rounded-lg bg-slate-950/75 border border-slate-800 p-2.5">
+          <div className="text-[10px] font-bold text-teal-300 uppercase">
+            Ajustes de colocación
+          </div>
+          <div className="space-y-1">
+            <div className="flex justify-between text-[11px]">
+              <span className="text-slate-300">Tamaño base</span>
+              <span className="font-mono text-teal-300">{settings.baseScale.toFixed(2)}×</span>
+            </div>
+            <input
+              type="range"
+              aria-label="Tamaño base del objeto"
+              min={0.25}
+              max={2.5}
+              step={0.05}
+              value={settings.baseScale}
+              onChange={(e) => onChangeSettings({ baseScale: Number(e.target.value) })}
+              className="w-full accent-teal-500"
+            />
+          </div>
+          <label className="flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer pt-1 border-t border-slate-800/80">
+            <input
+              type="checkbox"
+              checked={settings.castShadow}
+              onChange={(e) => onChangeSettings({ castShadow: e.target.checked })}
+              className="accent-teal-500 w-3.5 h-3.5"
+            />
+            <span>Sombra suave</span>
+          </label>
+        </div>
       ) : (
         <div className="space-y-2.5 rounded-lg bg-slate-950/75 border border-slate-800 p-2.5">
           <div className="text-[10px] font-bold text-emerald-300 uppercase">
-            Ajustes del pincel de objetos
+            Ajustes del pincel de siembra
           </div>
 
           {/* Densidad */}

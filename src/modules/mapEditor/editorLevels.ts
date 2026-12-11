@@ -64,7 +64,7 @@ export const EDITOR_LEVELS: readonly EditorLevelDefinition[] = [
     shortName: 'Interior',
     title: '5. Atrezzo interior',
     helpLine: 'Amuebla habitaciones: mesas, sillas, alfombras, cofres…',
-    defaultTool: 'object_brush',
+    defaultTool: 'object_place',
     assetToolType: 'object'
   },
   {
@@ -121,7 +121,7 @@ export function getLevelForTool(
   currentLevel: EditorLevelId = 1
 ): EditorLevelId {
   if (tool.startsWith('terrain_')) return 1;
-  if (tool === 'object_brush' || tool === 'object_select') {
+  if (tool === 'object_brush' || tool === 'object_place' || tool === 'object_select') {
     return currentLevel === 2 ? 2 : 5;
   }
   if (tool === 'floor_tile_brush' || tool.startsWith('pattern_')) return 3;

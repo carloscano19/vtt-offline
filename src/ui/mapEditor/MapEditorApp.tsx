@@ -1029,12 +1029,12 @@ export const MapEditorApp: React.FC = () => {
           selectedAssetRefs: nextRefs.length > 0 ? nextRefs : [assetRef]
         };
       });
-      if (activeTool !== 'object_brush') {
+      if (activeTool !== 'object_brush' && activeTool !== 'object_place') {
         setSelectedObjectIds([]);
-        setActiveTool('object_brush');
+        setActiveTool(activeLevel === 5 ? 'object_place' : 'object_brush');
       }
     },
-    [activeTool, folderHandles]
+    [activeLevel, activeTool, folderHandles]
   );
 
   const handleRotateSelectedObjects = (deltaDeg: number) => {

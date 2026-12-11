@@ -33,7 +33,7 @@ export function getExplorerToolFilterForActiveTool(
   if (activeTool.startsWith('terrain_') || activeTool.startsWith('cave_')) {
     return 'terrain';
   }
-  if (activeTool === 'object_brush' || activeTool === 'object_select') return 'object';
+  if (activeTool === 'object_brush' || activeTool === 'object_place' || activeTool === 'object_select') return 'object';
   if (activeTool === 'floor_tile_brush' || activeTool.startsWith('pattern_')) return 'pattern';
   if (activeTool.startsWith('path_')) return 'path';
   if (activeTool.startsWith('wall_')) return 'wall';
@@ -92,7 +92,7 @@ export function getExplorerContextBanner(options: {
     case 'tileset':
       return 'Mostrando: Losetas (próxima fase)';
     case 'object':
-      return 'Mostrando: Objetos (próxima fase)';
+      return 'Mostrando: Objetos';
     default:
       return 'Mostrando: todos los assets';
   }

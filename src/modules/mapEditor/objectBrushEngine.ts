@@ -232,6 +232,195 @@ export function scatterObjectsAlongStroke(
   return created;
 }
 
+export interface LiveObjectScatterState {
+  lastPoint: EditorPoint2D;
+  carry: number;
+  spawnedCount: number;
+  maxNewObjects: number;
+}
+
+/**
+ * Inicia un trazo de siembra en tiempo real al pulsar el ratón:
+ * crea inmediatamente el primer objeto en `startPoint` (para que se vea al instante,
+ * sin esperar a soltar) y devuelve el estado incremental del trazo.
+ */
+export function startLiveObjectScatterStroke(
+  startPoint: EditorPoint2D,
+  layer: EditorObjectLayer,
+  settings: ObjectBrushSettings,
+  existingObjects: readonly EditorObjectInstance[],
+  options?: {
+    rng?: () => number;
+    dimensionsLookup?: AssetDimensionsLookup;
+    maxNewObjects?: number;
+  }
+): { state: LiveObjectScatterState; created: EditorObjectInstance[] } {
+  const maxNew = options?.maxNewObjects ?? 200;
+  const state: LiveObjectScatterState = {
+    lastPoint: { x: startPoint.x, y: startPoint.y },
+    carry: 0,
+    spawnedCount: 0,
+    maxNewObjects: maxNew
+  };
+
+  if (settings.selectedAssetRefs.length === 0) {
+    return { state, created: [] };
+  }
+
+  const obj = createSingleObjectInstance(
+    startPoint,
+    layer,
+    settings,
+    existingObjects.length,
+    { rng: options?.rng, dimensionsLookup: options?.dimensionsLookup }
+  );
+  if (!obj) {
+    return { state, created: [] };
+  }
+
+  state.spawnedCount = 1;
+  return { state, created: [obj] };
+}
+
+/**
+ * Avanza un trazo de siembra en tiempo real durante `pointerMove`:
+ * siembra objetos nuevos a medida que el cursor avanza, respetando densidad y separación mínima,
+ * de modo que aparecen inmediatamente en el lienzo mientras arrastras.
+ */
+export function advanceLiveObjectScatterStroke(
+  state: LiveObjectScatterState,
+  nextPoint: EditorPoint2D,
+  layer: EditorObjectLayer,
+  settings: ObjectBrushSettings,
+  existingObjects: readonly EditorObjectInstance[],
+  options?: {
+    rng?: () => number;
+    dimensionsLookup?: AssetDimensionsLookup;
+  }
+): EditorObjectInstance[] {
+  if (settings.selectedAssetRefs.length === 0 || state.spawnedCount >= state.maxNewObjects) {
+    state.lastPoint = { x: nextPoint.x, y: nextPoint.y };
+    return [];
+  }
+
+  const rng = options?.rng ?? Math.random;
+  const density = clamp(Number.isFinite(settings.density) ? settings.density : 1, 0.2, 4);
+  const minSpacing = Math.max(16, Number.isFinite(settings.minSpacingPx) ? settings.minSpacingPx : 120);
+  const stepDist = Math.max(minSpacing * 0.55, minSpacing / Math.sqrt(density));
+  const jitterRadius = minSpacing * (0.28 + Math.min(0.65, (density - 0.5) * 0.22));
+
+  const p0 = state.lastPoint;
+  const dx = nextPoint.x - p0.x;
+  const dy = nextPoint.y - p0.y;
+  const segLen = Math.hypot(dx, dy);
+  if (segLen < 1e-3) return [];
+
+  const created: EditorObjectInstance[] = [];
+  const checkPool: Array<Pick<EditorObjectInstance, 'x' | 'y' | 'layer'>> = existingObjects.map(
+    (o) => ({ x: o.x, y: o.y, layer: o.layer })
+  );
+
+  let d = stepDist - state.carry;
+  while (d <= segLen && state.spawnedCount < state.maxNewObjects) {
+    const t = d / segLen;
+    const sx = p0.x + dx * t;
+    const sy = p0.y + dy * t;
+    const attempts = Math.max(1, Math.round(density * 1.4));
+
+    for (let a = 0; a < attempts; a++) {
+      if (state.spawnedCount >= state.maxNewObjects) break;
+      const angle = rng() * Math.PI * 2;
+      const r = Math.sqrt(rng()) * jitterRadius;
+      const px = sx + Math.cos(angle) * r;
+      const py = sy + Math.sin(angle) * r;
+      if (!isFarEnoughFromAll(px, py, minSpacing, checkPool, layer)) continue;
+
+      const obj = createSingleObjectInstance(
+        { x: px, y: py },
+        layer,
+        settings,
+        existingObjects.length + created.length,
+        { rng, dimensionsLookup: options?.dimensionsLookup }
+      );
+      if (obj) {
+        created.push(obj);
+        checkPool.push({ x: obj.x, y: obj.y, layer: obj.layer });
+        state.spawnedCount += 1;
+      }
+    }
+    d += stepDist;
+  }
+
+  state.carry = segLen - (d - stepDist);
+  state.lastPoint = { x: nextPoint.x, y: nextPoint.y };
+  return created;
+}
+
+/**
+ * Crea 1 pieza limpia para el modo "Colocar" (por defecto en Nivel 5 Interior):
+ * usa exactamente `baseScale` y orientación inicial `0`, sin sembrar ni girar al azar.
+ */
+export function createPlacedObjectInstance(
+  point: EditorPoint2D,
+  layer: EditorObjectLayer,
+  settings: ObjectBrushSettings,
+  existingCount: number,
+  options?: {
+    rng?: () => number;
+    dimensionsLookup?: AssetDimensionsLookup;
+    explicitAssetRef?: EditorAssetRef;
+  }
+): EditorObjectInstance | null {
+  const rng = options?.rng ?? Math.random;
+  const assetRef =
+    options?.explicitAssetRef ?? pickRandomAssetRef(settings.selectedAssetRefs, rng);
+  if (!assetRef || !assetRef.folderId || !assetRef.relativePath) return null;
+
+  const dims = options?.dimensionsLookup?.(assetRef);
+  const fallbackSize = Math.max(32, settings.defaultSizePx || 256);
+  const baseWidthPx = dims && dims.width > 0 ? dims.width : fallbackSize;
+  const baseHeightPx = dims && dims.height > 0 ? dims.height : fallbackSize;
+  const scale = Math.max(0.1, Number.isFinite(settings.baseScale) ? settings.baseScale : 1);
+
+  return {
+    id: `ed_obj_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    layer,
+    assetRef: {
+      folderId: assetRef.folderId,
+      relativePath: assetRef.relativePath,
+      ...(assetRef.name ? { name: assetRef.name } : {})
+    },
+    x: point.x,
+    y: point.y,
+    baseWidthPx,
+    baseHeightPx,
+    scale,
+    rotationRad: 0,
+    flipX: false,
+    flipY: false,
+    castShadow: Boolean(settings.castShadow),
+    opacity: clamp(Number.isFinite(settings.opacity) ? settings.opacity : 1, 0.1, 1),
+    zIndex: existingCount
+  };
+}
+
+/**
+ * Calcula el ángulo de giro (radianes) de una pieza recién colocada cuando el usuario
+ * arrastra el ratón tras hacer clic en modo "Colocar".
+ * Si `snapStepRad` > 0 (p. ej. con Shift), redondea al múltiplo más cercano (p. ej. 15°).
+ */
+export function computePlaceRotationAngle(
+  origin: EditorPoint2D,
+  cursor: EditorPoint2D,
+  snapStepRad = 0
+): number {
+  let angle = Math.atan2(cursor.y - origin.y, cursor.x - origin.x);
+  if (snapStepRad > 0) {
+    angle = Math.round(angle / snapStepRad) * snapStepRad;
+  }
+  return angle;
+}
+
 export function getObjectHalfExtents(obj: EditorObjectInstance): { halfW: number; halfH: number } {
   const s = Math.max(0.1, obj.scale || 1);
   return {
