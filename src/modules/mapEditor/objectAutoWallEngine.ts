@@ -113,9 +113,10 @@ export function buildWallsFromObjectAlpha(
   const sin = Math.sin(object.rotationRad || 0);
 
   const toWorldPoint = (mx: number, my: number): EditorPoint2D => {
-    // Los píxeles de imagen ocupan [1 .. imageWidth+1] en la máscara con padding
-    const nx = (mx - 1) / imageWidth - 0.5;
-    const ny = (my - 1) / imageHeight - 0.5;
+    // En Marching Squares, el píxel de imagen x ocupa el índice padded (x + 1),
+    // con aristas en (x + 0.5) y (x + 1.5); restar 0.5 alinea exactamente con [0 .. imageWidth]
+    const nx = (mx - 0.5) / imageWidth - 0.5;
+    const ny = (my - 0.5) / imageHeight - 0.5;
     const lx = nx * displayW * flipX;
     const ly = ny * displayH * flipY;
     return {

@@ -1978,7 +1978,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     bg.stroke({ color: 0x0f172a, width: borderW * 1.6, alpha: 0.95 });
     bg.rect(0, 0, mapW, mapH);
     bg.stroke({
-      color: isVoid ? 0x475569 : hasBaseTexture ? 0x94a3b8 : 0x334155,
+      color: isVoid ? 0x64748b : hasBaseTexture ? 0x94a3b8 : 0x334155,
       width: borderW,
       alpha: 0.95
     });
