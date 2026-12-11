@@ -5,27 +5,26 @@ import {
   ChevronsRight,
   DoorClosed,
   DoorOpen,
+  Droplets,
   Eraser,
   FlipVertical2,
-  Layers,
+  Grid as GridIcon,
   Lock,
   MousePointer2,
   Mountain,
-  PaintBucket,
-  Paintbrush,
   Pentagon,
-  Pipette,
   RotateCw,
   Route,
   Scissors,
   Spline,
   Square,
+  Sun,
   Trash2,
-  Unlock,
-  X
+  Unlock
 } from 'lucide-react';
 import type { EditorAssetRecord } from '../../db/dexie';
 import type {
+  EditorLevelId,
   EditorMapRecord,
   EditorPathShape,
   EditorPortalKind,
@@ -34,6 +33,9 @@ import type {
   FloorPatternShape
 } from '../../types/mapEditor';
 import type { EditorDirectoryHandleLike } from '../../modules/mapEditor/localAssetIndexer';
+import { isFreestandingPortal } from '../../modules/mapEditor/wallAndPortalEngine';
+import { getLevelDefinition } from '../../modules/mapEditor/editorLevels';
+import type { ObjectBrushSettings } from '../../modules/mapEditor/objectBrushEngine';
 import type {
   CaveBrushSettings,
   FloorPatternDraftSettings,
@@ -43,36 +45,55 @@ import type {
   TerrainBrushSettings,
   WallDraftSettings
 } from './MapEditorCanvas';
-import { isFreestandingPortal } from '../../modules/mapEditor/wallAndPortalEngine';
 import { TerrainPanelSection } from './TerrainPanelSection';
+import { ContextualAssetGrid } from './ContextualAssetGrid';
+import { ObjectBrushPanelSection } from './ObjectBrushPanelSection';
 
 export interface MapEditorToolsPanelProps {
+  activeLevel: EditorLevelId;
   mapDoc: EditorMapRecord;
   activeTool: MapEditorToolId;
   onSelectTool: (tool: MapEditorToolId) => void;
+  onOpenAdvancedLibrary: () => void;
+  // Assets indexados por tipo para los selectores contextuales del panel derecho
+  terrainAssets: readonly EditorAssetRecord[];
+  patternAssets: readonly EditorAssetRecord[];
+  wallAssets: readonly EditorAssetRecord[];
+  portalAssets: readonly EditorAssetRecord[];
+  pathAssets: readonly EditorAssetRecord[];
+  objectAssets: readonly EditorAssetRecord[];
+  folderHandles: Readonly<Record<string, EditorDirectoryHandleLike | undefined>>;
+  // Nivel 1: Terreno
   brushSettings: TerrainBrushSettings;
   onChangeBrushSettings: (patch: Partial<TerrainBrushSettings>) => void;
   onSelectTerrainSlot: (slotIndex: number) => void;
   onAssignTerrainAssetToSlot: (slotIndex: number, asset: EditorAssetRecord) => void;
-  terrainAssets: readonly EditorAssetRecord[];
-  folderHandles: Readonly<Record<string, EditorDirectoryHandleLike | undefined>>;
   onUpdateSlotScale: (slotIndex: number, scale: number) => void;
   onClearTerrainSlot: (slotIndex: number) => void;
   onFillWholeMapWithActiveSlot: () => void;
+  // Niveles 2 y 5: Pincel de Objetos
+  objectBrushSettings: ObjectBrushSettings;
+  onChangeObjectBrushSettings: (patch: Partial<ObjectBrushSettings>) => void;
+  onPickObjectAsset: (asset: EditorAssetRecord, shiftKey: boolean) => void;
+  selectedObjectIds: readonly string[];
+  onRotateSelectedObjects: (deltaDeg: number) => void;
+  onScaleSelectedObject: (scale: number) => void;
+  onToggleSelectedObjectsShadow: (castShadow: boolean) => void;
+  onDuplicateSelectedObjects: () => void;
+  onDeleteSelectedObjects: () => void;
+  // Nivel 3: Suelos (Patrones + Pincel por casillas)
   patternSettings: FloorPatternDraftSettings;
   onChangePatternSettings: (patch: Partial<FloorPatternDraftSettings>) => void;
+  onPickPatternAsset: (asset: EditorAssetRecord) => void;
   selectedPatternId: string | null;
   onSelectPattern: (id: string | null) => void;
   onUpdateSelectedPattern: (patch: Partial<FloorPatternShape>) => void;
   onDeletePattern: (id: string) => void;
-  pathSettings: PathDraftSettings;
-  onChangePathSettings: (patch: Partial<PathDraftSettings>) => void;
-  selectedPathId: string | null;
-  onSelectPath: (id: string | null) => void;
-  onUpdateSelectedPath: (patch: Partial<EditorPathShape>) => void;
-  onDeletePath: (id: string) => void;
+  onClearFloorTiles: () => void;
+  // Nivel 4: Paredes, Puertas y Cuevas
   wallSettings: WallDraftSettings;
   onChangeWallSettings: (patch: Partial<WallDraftSettings>) => void;
+  onPickWallAsset: (asset: EditorAssetRecord) => void;
   selectedWallId: string | null;
   selectedWallVertexIndex: number | null;
   onSelectWall: (id: string | null, vertexIndex?: number | null) => void;
@@ -87,43 +108,64 @@ export interface MapEditorToolsPanelProps {
   onClearCave: () => void;
   portalSettings: PortalDraftSettings;
   onChangePortalSettings: (patch: Partial<PortalDraftSettings>) => void;
+  onPickPortalAsset: (asset: EditorAssetRecord) => void;
   selectedPortalId: string | null;
   onSelectPortal: (id: string | null) => void;
   onUpdateSelectedPortal: (patch: Partial<EditorPortalShape>) => void;
   onDeletePortal: (id: string) => void;
+  // Nivel 6: Caminos
+  pathSettings: PathDraftSettings;
+  onChangePathSettings: (patch: Partial<PathDraftSettings>) => void;
+  onPickPathAsset: (asset: EditorAssetRecord) => void;
+  selectedPathId: string | null;
+  onSelectPath: (id: string | null) => void;
+  onUpdateSelectedPath: (patch: Partial<EditorPathShape>) => void;
+  onDeletePath: (id: string) => void;
+  // Plegado
   collapsed?: boolean;
   onToggleCollapse?: () => void;
 }
 
-type ToolGroupId = 'terrain' | 'pattern' | 'path' | 'wall' | 'cave' | 'portal';
-
 export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
+  activeLevel,
   mapDoc,
   activeTool,
   onSelectTool,
+  onOpenAdvancedLibrary,
+  terrainAssets,
+  patternAssets,
+  wallAssets,
+  portalAssets,
+  pathAssets,
+  objectAssets,
+  folderHandles,
   brushSettings,
   onChangeBrushSettings,
   onSelectTerrainSlot,
   onAssignTerrainAssetToSlot,
-  terrainAssets,
-  folderHandles,
   onUpdateSlotScale,
   onClearTerrainSlot,
   onFillWholeMapWithActiveSlot,
+  objectBrushSettings,
+  onChangeObjectBrushSettings,
+  onPickObjectAsset,
+  selectedObjectIds,
+  onRotateSelectedObjects,
+  onScaleSelectedObject,
+  onToggleSelectedObjectsShadow,
+  onDuplicateSelectedObjects,
+  onDeleteSelectedObjects,
   patternSettings,
   onChangePatternSettings,
+  onPickPatternAsset,
   selectedPatternId,
   onSelectPattern,
   onUpdateSelectedPattern,
   onDeletePattern,
-  pathSettings,
-  onChangePathSettings,
-  selectedPathId,
-  onSelectPath,
-  onUpdateSelectedPath,
-  onDeletePath,
+  onClearFloorTiles,
   wallSettings,
   onChangeWallSettings,
+  onPickWallAsset,
   selectedWallId,
   selectedWallVertexIndex,
   onSelectWall,
@@ -138,24 +180,22 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
   onClearCave,
   portalSettings,
   onChangePortalSettings,
+  onPickPortalAsset,
   selectedPortalId,
   onSelectPortal,
   onUpdateSelectedPortal,
   onDeletePortal,
+  pathSettings,
+  onChangePathSettings,
+  onPickPathAsset,
+  selectedPathId,
+  onSelectPath,
+  onUpdateSelectedPath,
+  onDeletePath,
   collapsed = false,
   onToggleCollapse
 }) => {
-  const toolGroup: ToolGroupId = activeTool.startsWith('terrain_')
-    ? 'terrain'
-    : activeTool.startsWith('path_')
-    ? 'path'
-    : activeTool.startsWith('wall_')
-    ? 'wall'
-    : activeTool.startsWith('cave_')
-    ? 'cave'
-    : activeTool.startsWith('portal_')
-    ? 'portal'
-    : 'pattern';
+  const levelDef = getLevelDefinition(activeLevel);
 
   const selectedPattern = selectedPatternId
     ? mapDoc.floorPatterns.find((p) => p.id === selectedPatternId) || null
@@ -172,6 +212,7 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
   const selectedPortal = selectedPortalId
     ? portalsList.find((p) => p.id === selectedPortalId) || null
     : null;
+  const floorTilesCount = mapDoc.floorTiles?.length ?? 0;
 
   const activeRotation = selectedPattern ? selectedPattern.rotationDeg : patternSettings.rotationDeg;
   const activeScale = selectedPattern ? selectedPattern.scale : patternSettings.scale;
@@ -204,6 +245,13 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
   const caveIrregularity = mapDoc.caves?.irregularity ?? 0.55;
   const caveContourCount = mapDoc.caves?.contours?.length ?? 0;
   const caveSolidCount = mapDoc.caves?.solidSegments?.length ?? 0;
+
+  // Subpestaña activa dentro del Nivel 4 (Paredes y puertas)
+  const level4Subtab: 'wall' | 'portal' | 'cave' = activeTool.startsWith('portal_')
+    ? 'portal'
+    : activeTool.startsWith('cave_')
+    ? 'cave'
+    : 'wall';
 
   const updatePatternControl = (patch: Partial<FloorPatternDraftSettings>) => {
     if (selectedPattern) {
@@ -265,129 +313,45 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
           className="text-[11px] font-semibold tracking-wider text-slate-400 uppercase"
           style={{ writingMode: 'vertical-rl' }}
         >
-          Herramientas
+          {levelDef.title}
         </span>
       </aside>
     );
   }
 
+  const allObjects = mapDoc.objects || [];
+
   return (
     <aside
-      aria-label="Herramientas del editor de mapas"
+      aria-label={`Panel del nivel ${levelDef.title}`}
       style={{ overflowX: 'clip', overscrollBehavior: 'none', touchAction: 'pan-y' }}
-      className="w-[248px] xl:w-[264px] 2xl:w-[296px] max-w-[32vw] min-w-[220px] h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden shrink-0 text-xs text-slate-200 select-none"
+      className="w-[280px] xl:w-[300px] 2xl:w-[324px] max-w-[34vw] min-w-[240px] h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden shrink-0 text-xs text-slate-200 select-none"
     >
-      {/* Cabecera compacta con botón de plegar (») */}
-      {onToggleCollapse && (
-        <div className="px-2.5 py-1.5 bg-slate-950 border-b border-slate-800/80 flex items-center justify-between gap-2 shrink-0">
-          <span className="text-[11px] font-bold uppercase tracking-wide text-slate-400">
-            Herramientas
-          </span>
+      {/* Cabecera contextual del nivel activo */}
+      <div className="px-3 py-2 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
+        <div className="min-w-0">
+          <div className="text-xs font-bold text-white truncate">{levelDef.title}</div>
+          <div className="text-[10px] text-slate-400 truncate">{levelDef.helpLine}</div>
+        </div>
+        {onToggleCollapse && (
           <button
             type="button"
             onClick={onToggleCollapse}
             title="Plegar panel de herramientas (»)"
             aria-label="Plegar panel de herramientas"
-            className="p-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white cursor-pointer"
+            className="p-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white cursor-pointer shrink-0"
           >
             <ChevronsRight className="w-3.5 h-3.5" />
           </button>
-        </div>
-      )}
-
-      {/* Selector de sección principal (2 filas × 3 columnas): Terreno, Patrones, Caminos, Paredes, Cuevas, Puertas */}
-      <div className="p-2 bg-slate-950/90 border-b border-slate-800 grid grid-cols-3 gap-1 shrink-0">
-        <button
-          type="button"
-          onClick={() => {
-            if (toolGroup !== 'terrain') onSelectTool('terrain_brush');
-          }}
-          className={`py-1.5 px-1.5 rounded-lg font-semibold flex items-center justify-center gap-1 text-[11px] cursor-pointer transition-colors ${
-            toolGroup === 'terrain'
-              ? 'bg-sky-600 text-white shadow'
-              : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
-          }`}
-        >
-          <Paintbrush className="w-3.5 h-3.5 shrink-0" />
-          <span>Terreno</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            if (toolGroup !== 'pattern') onSelectTool('pattern_rect');
-          }}
-          className={`py-1.5 px-1.5 rounded-lg font-semibold flex items-center justify-center gap-1 text-[11px] cursor-pointer transition-colors ${
-            toolGroup === 'pattern'
-              ? 'bg-indigo-600 text-white shadow'
-              : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
-          }`}
-        >
-          <Layers className="w-3.5 h-3.5 shrink-0" />
-          <span>Patrones</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            if (toolGroup !== 'path') onSelectTool('path_draw');
-          }}
-          className={`py-1.5 px-1.5 rounded-lg font-semibold flex items-center justify-center gap-1 text-[11px] cursor-pointer transition-colors ${
-            toolGroup === 'path'
-              ? 'bg-amber-600 text-white shadow'
-              : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
-          }`}
-        >
-          <Route className="w-3.5 h-3.5 shrink-0" />
-          <span>Caminos</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            if (toolGroup !== 'wall') onSelectTool('wall_draw');
-          }}
-          className={`py-1.5 px-1.5 rounded-lg font-semibold flex items-center justify-center gap-1 text-[11px] cursor-pointer transition-colors ${
-            toolGroup === 'wall'
-              ? 'bg-rose-600 text-white shadow'
-              : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
-          }`}
-        >
-          <BrickWall className="w-3.5 h-3.5 shrink-0" />
-          <span>Paredes</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            if (toolGroup !== 'cave') onSelectTool('cave_brush');
-          }}
-          className={`py-1.5 px-1.5 rounded-lg font-semibold flex items-center justify-center gap-1 text-[11px] cursor-pointer transition-colors ${
-            toolGroup === 'cave'
-              ? 'bg-emerald-600 text-white shadow'
-              : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
-          }`}
-        >
-          <Mountain className="w-3.5 h-3.5 shrink-0" />
-          <span>Cuevas</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => {
-            if (toolGroup !== 'portal') onSelectTool('portal_place');
-          }}
-          className={`py-1.5 px-1.5 rounded-lg font-semibold flex items-center justify-center gap-1 text-[11px] cursor-pointer transition-colors ${
-            toolGroup === 'portal'
-              ? 'bg-cyan-600 text-white shadow'
-              : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
-          }`}
-        >
-          <DoorOpen className="w-3.5 h-3.5 shrink-0" />
-          <span>Puertas</span>
-        </button>
+        )}
       </div>
 
+      {/* Contenido estrictamente contextual del nivel activo */}
       <div
         style={{ overflowX: 'clip', overscrollBehavior: 'contain' }}
-        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain p-3 space-y-4"
+        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain p-3 space-y-3.5"
       >
-        {toolGroup === 'terrain' ? (
+        {activeLevel === 1 ? (
           <TerrainPanelSection
             mapDoc={mapDoc}
             activeTool={activeTool}
@@ -402,18 +366,56 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
             terrainAssets={terrainAssets}
             folderHandles={folderHandles}
           />
-        ) : toolGroup === 'pattern' ? (
+        ) : activeLevel === 2 ? (
+          <ObjectBrushPanelSection
+            layer="exterior"
+            activeTool={activeTool}
+            onSelectTool={onSelectTool}
+            objectAssets={objectAssets}
+            folderHandles={folderHandles}
+            settings={objectBrushSettings}
+            onChangeSettings={onChangeObjectBrushSettings}
+            onPickObjectAsset={onPickObjectAsset}
+            layerObjects={allObjects.filter((o) => o.layer === 'exterior')}
+            selectedObjectIds={selectedObjectIds}
+            onRotateSelectedObjects={onRotateSelectedObjects}
+            onScaleSelectedObject={onScaleSelectedObject}
+            onToggleSelectedObjectsShadow={onToggleSelectedObjectsShadow}
+            onDuplicateSelectedObjects={onDuplicateSelectedObjects}
+            onDeleteSelectedObjects={onDeleteSelectedObjects}
+            onOpenAdvancedLibrary={onOpenAdvancedLibrary}
+          />
+        ) : activeLevel === 3 ? (
           <>
-            {/* Modos de Patrones de suelo */}
+            {/* Arriba: texturas de Suelos / Patrones */}
+            <ContextualAssetGrid
+              title="Texturas de suelos"
+              assets={patternAssets}
+              toolType="pattern"
+              folderHandles={folderHandles}
+              selectedRefs={
+                selectedPattern?.assetRef
+                  ? [selectedPattern.assetRef]
+                  : patternSettings.assetRef
+                  ? [patternSettings.assetRef]
+                  : []
+              }
+              onSelectAsset={(asset) => onPickPatternAsset(asset)}
+              onOpenAdvancedLibrary={onOpenAdvancedLibrary}
+              emptyHint="No hay texturas de Patrones de suelo cargadas todavía."
+            />
+
+            {/* Modos de Suelos: Pincel por casillas + Rectángulo + Polígono + Editar */}
             <div className="space-y-1.5">
               <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">
                 Patrones de suelo
               </div>
-              <div className="grid grid-cols-3 gap-1">
+              <div className="grid grid-cols-4 gap-1">
                 {(
                   [
-                    { id: 'pattern_rect', label: 'Rectángulo', icon: Square },
-                    { id: 'pattern_poly', label: 'Polígono', icon: Pentagon },
+                    { id: 'floor_tile_brush', label: 'Casillas', icon: GridIcon },
+                    { id: 'pattern_rect', label: 'Rect.', icon: Square },
+                    { id: 'pattern_poly', label: 'Políg.', icon: Pentagon },
                     { id: 'pattern_select', label: 'Editar', icon: MousePointer2 }
                   ] as const
                 ).map((item) => {
@@ -437,30 +439,18 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                 })}
               </div>
               <p className="text-[10px] text-slate-400 leading-snug">
-                {activeTool === 'pattern_poly'
-                  ? 'Clic para vértices (Shift: 0/45/90°, S: imán). Doble clic, Enter o punto verde para cerrar.'
+                {activeTool === 'floor_tile_brush'
+                  ? 'Arrastra para rellenar casillas completas de la cuadrícula · Clic derecho o Alt borra casillas.'
+                  : activeTool === 'pattern_poly'
+                  ? 'Clic para vértices (Shift: 0/45/90°, S: imán). Doble clic o Enter cierra.'
                   : activeTool === 'pattern_rect'
                   ? 'Arrastra para rellenar un rectángulo (S: imán a la cuadrícula).'
-                  : 'Arrastra vértices o el punto medio para curvar un tramo. Doble clic en tramo añade punto; clic derecho o Supr lo borra.'}
+                  : 'Arrastra vértices o el punto medio para curvar. Doble clic añade punto; clic derecho o Supr lo borra.'}
               </p>
             </div>
 
-            {/* Textura de patrón activa */}
-            <div className="rounded-lg bg-slate-950/75 border border-slate-800 p-2.5 space-y-1">
-              <div className="text-[10px] font-semibold text-slate-400">Textura de patrón activa</div>
-              <div className="text-xs font-semibold text-indigo-200 truncate">
-                {selectedPattern?.assetRef?.name ||
-                  patternSettings.assetRef?.name ||
-                  'Ninguna · Elige un Patrón de suelo a la izquierda'}
-              </div>
-            </div>
-
-            {/* Propiedades del patrón (seleccionado o nuevo) */}
+            {/* Propiedades del suelo / patrón */}
             <div className="space-y-2.5 rounded-lg bg-slate-950/70 border border-slate-800 p-2.5">
-              <div className="text-[10px] font-bold text-indigo-300 uppercase">
-                {selectedPattern ? 'Editando patrón seleccionado' : 'Ajustes de nuevo patrón'}
-              </div>
-
               <div className="space-y-1">
                 <div className="flex justify-between text-[11px]">
                   <span className="text-slate-300">Rotación</span>
@@ -512,32 +502,36 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                 />
               </div>
 
-              <label className="flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer pt-1">
-                <input
-                  type="checkbox"
-                  checked={activeSoftEdge}
-                  onChange={(e) => updatePatternControl({ softEdge: e.target.checked })}
-                  className="accent-indigo-500 w-3.5 h-3.5"
-                />
-                <span>Borde suave</span>
-              </label>
+              {activeTool !== 'floor_tile_brush' && (
+                <>
+                  <label className="flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer pt-1">
+                    <input
+                      type="checkbox"
+                      checked={activeSoftEdge}
+                      onChange={(e) => updatePatternControl({ softEdge: e.target.checked })}
+                      className="accent-indigo-500 w-3.5 h-3.5"
+                    />
+                    <span>Borde suave</span>
+                  </label>
 
-              {activeSoftEdge && (
-                <div className="space-y-1">
-                  <div className="flex justify-between text-[10px]">
-                    <span className="text-slate-400">Suavizado del borde</span>
-                    <span className="font-mono text-indigo-300">{Math.round(activeSoftEdgePx)} px</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={6}
-                    max={80}
-                    step={2}
-                    value={activeSoftEdgePx}
-                    onChange={(e) => updatePatternControl({ softEdgePx: Number(e.target.value) })}
-                    className="w-full accent-indigo-500"
-                  />
-                </div>
+                  {activeSoftEdge && (
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[10px]">
+                        <span className="text-slate-400">Suavizado del borde</span>
+                        <span className="font-mono text-indigo-300">{Math.round(activeSoftEdgePx)} px</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={6}
+                        max={80}
+                        step={2}
+                        value={activeSoftEdgePx}
+                        onChange={(e) => updatePatternControl({ softEdgePx: Number(e.target.value) })}
+                        className="w-full accent-indigo-500"
+                      />
+                    </div>
+                  )}
+                </>
               )}
 
               {selectedPattern && (
@@ -550,16 +544,25 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                   <span>Borrar patrón seleccionado</span>
                 </button>
               )}
+
+              {floorTilesCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onClearFloorTiles}
+                  className="w-full py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-rose-900/70 border border-slate-700 text-slate-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5 text-rose-300" />
+                  <span>Limpiar casillas pintadas ({floorTilesCount})</span>
+                </button>
+              )}
             </div>
 
-            {/* Lista de patrones en el mapa */}
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">
-                Patrones colocados ({mapDoc.floorPatterns.length})
-              </div>
-              {mapDoc.floorPatterns.length === 0 ? (
-                <p className="text-[10px] text-slate-500">Aún no hay patrones dibujados en este mapa.</p>
-              ) : (
+            {/* Lista de patrones colocados */}
+            {mapDoc.floorPatterns.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">
+                  Patrones colocados ({mapDoc.floorPatterns.length})
+                </div>
                 <div className="space-y-1">
                   {mapDoc.floorPatterns.map((pat, idx) => {
                     const isSel = pat.id === selectedPatternId;
@@ -600,15 +603,672 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                     );
                   })}
                 </div>
-              )}
-            </div>
+              </div>
+            )}
           </>
-        ) : toolGroup === 'path' ? (
+        ) : activeLevel === 4 ? (
           <>
-            {/* Modos de herramienta de Caminos */}
+            {/* 3 pestañas pequeñas dentro del Nivel 4: Paredes · Puertas · Cuevas */}
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-950 border border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  if (level4Subtab !== 'wall') onSelectTool('wall_draw');
+                }}
+                className={`py-1.5 px-1 rounded-md text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                  level4Subtab === 'wall'
+                    ? 'bg-rose-600 text-white shadow'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                <BrickWall className="w-3.5 h-3.5" />
+                <span>Paredes</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (level4Subtab !== 'portal') onSelectTool('portal_place');
+                }}
+                className={`py-1.5 px-1 rounded-md text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                  level4Subtab === 'portal'
+                    ? 'bg-cyan-600 text-white shadow'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                <DoorOpen className="w-3.5 h-3.5" />
+                <span>Puertas</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (level4Subtab !== 'cave') onSelectTool('cave_brush');
+                }}
+                className={`py-1.5 px-1 rounded-md text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                  level4Subtab === 'cave'
+                    ? 'bg-emerald-600 text-white shadow'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                <Mountain className="w-3.5 h-3.5" />
+                <span>Cuevas</span>
+              </button>
+            </div>
+
+            {level4Subtab === 'wall' ? (
+              <>
+                <ContextualAssetGrid
+                  title="Texturas de paredes"
+                  assets={wallAssets}
+                  toolType="wall"
+                  folderHandles={folderHandles}
+                  selectedRefs={
+                    selectedWall?.assetRef
+                      ? [selectedWall.assetRef]
+                      : wallSettings.assetRef
+                      ? [wallSettings.assetRef]
+                      : []
+                  }
+                  onSelectAsset={(asset) => onPickWallAsset(asset)}
+                  onOpenAdvancedLibrary={onOpenAdvancedLibrary}
+                  emptyHint="No hay texturas de Paredes cargadas todavía."
+                  maxHeightClass="max-h-48"
+                />
+
+                <div className="space-y-1.5">
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      [
+                        { id: 'wall_draw', label: 'Puntos', icon: BrickWall },
+                        { id: 'wall_rect', label: 'Sala', icon: Square },
+                        { id: 'wall_select', label: 'Editar', icon: MousePointer2 }
+                      ] as const
+                    ).map((item) => {
+                      const Icon = item.icon;
+                      const active = activeTool === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => onSelectTool(item.id)}
+                          className={`py-1.5 px-1 rounded-lg border flex flex-col items-center gap-0.5 text-[10px] font-semibold cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-rose-600/35 border-rose-400 text-white'
+                              : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5" />
+                          <span>{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[10px] text-slate-400 leading-snug">
+                    {activeTool === 'wall_draw'
+                      ? 'Clic punto a punto (Shift: 0/45/90°, S: imán). Doble clic o Enter termina.'
+                      : activeTool === 'wall_rect'
+                      ? 'Arrastra para crear una habitación rectangular cerrada.'
+                      : 'Arrastra vértices o el punto medio para curvar. Doble clic añade punto.'}
+                  </p>
+                </div>
+
+                <div className="space-y-2.5 rounded-lg bg-slate-950/70 border border-slate-800 p-2.5">
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-slate-300">Grosor</span>
+                      <span className="font-mono text-rose-300">{Math.round(activeWallThickness)} px</span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Grosor de la pared"
+                      min={16}
+                      max={160}
+                      step={4}
+                      value={activeWallThickness}
+                      onChange={(e) => updateWallControl({ thicknessPx: Number(e.target.value) })}
+                      className="w-full accent-rose-500"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-slate-300">Opacidad</span>
+                      <span className="font-mono text-rose-300">{Math.round(activeWallOpacity * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Opacidad de la pared"
+                      min={0.2}
+                      max={1}
+                      step={0.05}
+                      value={activeWallOpacity}
+                      onChange={(e) => updateWallControl({ opacity: Number(e.target.value) })}
+                      className="w-full accent-rose-500"
+                    />
+                  </div>
+
+                  <label className="flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer pt-0.5">
+                    <input
+                      type="checkbox"
+                      checked={activeWallCastShadow}
+                      onChange={(e) => updateWallControl({ castShadow: e.target.checked })}
+                      className="accent-rose-500 w-3.5 h-3.5"
+                    />
+                    <span>Sombra suave al suelo</span>
+                  </label>
+
+                  {selectedWall && (
+                    <div className="space-y-1.5 pt-1 border-t border-slate-800">
+                      <button
+                        type="button"
+                        onClick={onToggleSelectedWallClosed}
+                        className="w-full py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        {selectedWall.closed ? (
+                          <>
+                            <Unlock className="w-3.5 h-3.5 text-amber-300" />
+                            <span>Abrir forma</span>
+                          </>
+                        ) : (
+                          <>
+                            <Lock className="w-3.5 h-3.5 text-emerald-300" />
+                            <span>Cerrar forma</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={!canSplitWall}
+                        onClick={onSplitSelectedWall}
+                        title="Haz clic en un vértice de la pared para poder dividirla por ese punto"
+                        className="w-full py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed border border-slate-700 text-slate-100 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Scissors className="w-3.5 h-3.5 text-sky-300" />
+                        <span>
+                          {selectedWallVertexIndex !== null
+                            ? `Dividir pared en vértice #${selectedWallVertexIndex + 1}`
+                            : 'Dividir pared (selecciona un vértice)'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onDeleteWall(selectedWall.id)}
+                        className="w-full py-1.5 px-2 rounded-lg bg-rose-900/70 hover:bg-rose-800 border border-rose-600/60 text-rose-100 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Borrar pared seleccionada</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {wallsList.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">
+                      Paredes ({wallsList.length})
+                    </div>
+                    {wallsList.map((w, idx) => {
+                      const isSel = w.id === selectedWallId;
+                      return (
+                        <div
+                          key={w.id}
+                          onClick={() => {
+                            onSelectTool('wall_select');
+                            onSelectWall(w.id, null);
+                          }}
+                          className={`px-2 py-1.5 rounded-lg border flex items-center justify-between gap-2 cursor-pointer ${
+                            isSel
+                              ? 'bg-rose-950/60 border-rose-400 text-white'
+                              : 'bg-slate-950/75 border-slate-800 text-slate-300 hover:border-slate-600'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-semibold truncate">
+                              {idx + 1}. {w.assetRef?.name || 'Pared sin textura'}
+                            </div>
+                            <div className="text-[9px] text-slate-400">
+                              {w.points.length} pts · {w.closed ? 'Cerrada' : 'Abierta'} ·{' '}
+                              {w.solidSegments?.length ?? 0} seg. LoS
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteWall(w.id);
+                            }}
+                            className="p-1 rounded hover:bg-rose-900/70 text-slate-400 hover:text-rose-200 cursor-pointer shrink-0"
+                            title="Borrar pared"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            ) : level4Subtab === 'portal' ? (
+              <>
+                <ContextualAssetGrid
+                  title="Puertas y ventanas"
+                  assets={portalAssets}
+                  toolType="portal"
+                  folderHandles={folderHandles}
+                  selectedRefs={
+                    selectedPortal?.assetRef?.relativePath
+                      ? [selectedPortal.assetRef]
+                      : portalSettings.assetRef
+                      ? [portalSettings.assetRef]
+                      : []
+                  }
+                  onSelectAsset={(asset) => onPickPortalAsset(asset)}
+                  onOpenAdvancedLibrary={onOpenAdvancedLibrary}
+                  emptyHint="No hay texturas de Puertas y ventanas cargadas todavía."
+                  maxHeightClass="max-h-48"
+                />
+
+                <div className="space-y-1.5">
+                  <div className="grid grid-cols-2 gap-1">
+                    {(
+                      [
+                        { id: 'portal_place', label: 'Colocar', icon: DoorOpen },
+                        { id: 'portal_select', label: 'Editar', icon: MousePointer2 }
+                      ] as const
+                    ).map((item) => {
+                      const Icon = item.icon;
+                      const active = activeTool === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => onSelectTool(item.id)}
+                          className={`py-1.5 px-1 rounded-lg border flex flex-col items-center gap-0.5 text-[10px] font-semibold cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-cyan-600/35 border-cyan-400 text-white'
+                              : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5" />
+                          <span>{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Opción Puerta suelta (sin pared) */}
+                  <label className="flex items-start gap-2 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-cyan-500/60 px-2.5 py-2 text-[11px] text-slate-100 cursor-pointer transition-colors">
+                    <input
+                      type="checkbox"
+                      checked={portalSettings.freestanding}
+                      onChange={(e) => onChangePortalSettings({ freestanding: e.target.checked })}
+                      className="accent-cyan-500 w-3.5 h-3.5 mt-0.5 shrink-0"
+                    />
+                    <span className="leading-snug">
+                      <strong className="block text-cyan-200">Puerta suelta (sin pared)</strong>
+                      <span className="text-[10px] text-slate-400">
+                        Coloca un portal libre en cualquier punto con giro libre (se exporta al VTT).
+                      </span>
+                    </span>
+                  </label>
+
+                  {wallsList.length === 0 && !portalSettings.freestanding && (
+                    <div className="rounded-lg bg-amber-950/50 border border-amber-500/60 p-2 space-y-1.5 text-[10px] text-amber-100">
+                      <p className="leading-snug">
+                        Este mapa aún no tiene paredes. Dibuja una pared primero o activa <strong>Puerta suelta</strong>.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => onSelectTool('wall_draw')}
+                        className="w-full py-1 px-2 rounded bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <BrickWall className="w-3.5 h-3.5" />
+                        <span>Ir a Paredes</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-2.5 rounded-lg bg-slate-950/70 border border-slate-800 p-2.5">
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => updatePortalControl({ kind: 'door' })}
+                      className={`py-1.5 px-2 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                        activePortalKind === 'door'
+                          ? 'bg-sky-600/40 border-sky-400 text-white'
+                          : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      Puerta
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updatePortalControl({ kind: 'window' })}
+                      className={`py-1.5 px-2 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                        activePortalKind === 'window'
+                          ? 'bg-emerald-600/40 border-emerald-400 text-white'
+                          : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      Ventana
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => updatePortalControl({ isOpen: false })}
+                      className={`py-1.5 px-2 rounded-lg border text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer ${
+                        !activePortalIsOpen
+                          ? 'bg-slate-700 border-slate-400 text-white'
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <DoorClosed className="w-3.5 h-3.5" />
+                      <span>Cerrada</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => updatePortalControl({ isOpen: true })}
+                      className={`py-1.5 px-2 rounded-lg border text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer ${
+                        activePortalIsOpen
+                          ? 'bg-amber-600/40 border-amber-400 text-amber-100'
+                          : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <DoorOpen className="w-3.5 h-3.5" />
+                      <span>Abierta</span>
+                    </button>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-slate-300">Ancho</span>
+                      <span className="font-mono text-cyan-300">{Math.round(activePortalWidth)} px</span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Ancho del portal"
+                      min={64}
+                      max={768}
+                      step={16}
+                      value={activePortalWidth}
+                      onChange={(e) => updatePortalControl({ widthPx: Number(e.target.value) })}
+                      className="w-full accent-cyan-500"
+                    />
+                  </div>
+
+                  {activePortalFreestanding && (
+                    <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-slate-300">
+                          Ángulo <span className="text-[10px] text-slate-500">(Q / E / R)</span>
+                        </span>
+                        <span className="font-mono text-cyan-300">{activePortalAngleDeg}°</span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Ángulo de la puerta suelta"
+                        min={0}
+                        max={360}
+                        step={5}
+                        value={activePortalAngleDeg}
+                        onChange={(e) => {
+                          const deg = Number(e.target.value);
+                          if (selectedPortal) {
+                            onUpdateSelectedPortal({ angleRad: (deg * Math.PI) / 180 });
+                          } else {
+                            onChangePortalSettings({ angleDeg: deg });
+                          }
+                        }}
+                        className="w-full accent-cyan-500"
+                      />
+                      <div className="grid grid-cols-3 gap-1">
+                        {([-45, 45, 90] as const).map((delta) => (
+                          <button
+                            key={delta}
+                            type="button"
+                            onClick={() => {
+                              const nextDeg = (((activePortalAngleDeg + delta) % 360) + 360) % 360;
+                              if (selectedPortal) {
+                                onUpdateSelectedPortal({ angleRad: (nextDeg * Math.PI) / 180 });
+                              } else {
+                                onChangePortalSettings({ angleDeg: nextDeg });
+                              }
+                            }}
+                            className="py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-semibold text-slate-200 cursor-pointer"
+                          >
+                            {delta > 0 ? `+${delta}°` : `${delta}°`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => updatePortalControl({ flipped180: !activePortalFlipped })}
+                    className={`w-full py-1.5 px-2 rounded-lg border text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
+                      activePortalFlipped
+                        ? 'bg-cyan-600/35 border-cyan-400 text-cyan-100'
+                        : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                    }`}
+                  >
+                    <RotateCw className="w-3.5 h-3.5" />
+                    <span>Girar 180°</span>
+                  </button>
+
+                  {selectedPortal && (
+                    <button
+                      type="button"
+                      onClick={() => onDeletePortal(selectedPortal.id)}
+                      className="w-full py-1.5 px-2 rounded-lg bg-rose-900/70 hover:bg-rose-800 border border-rose-600/60 text-rose-100 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>
+                        {isFreestandingPortal(selectedPortal)
+                          ? 'Borrar puerta suelta'
+                          : 'Borrar portal (cierra el muro)'}
+                      </span>
+                    </button>
+                  )}
+                </div>
+
+                {portalsList.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">
+                      Portales ({portalsList.length})
+                    </div>
+                    {portalsList.map((portal, idx) => {
+                      const isSel = portal.id === selectedPortalId;
+                      return (
+                        <div
+                          key={portal.id}
+                          onClick={() => {
+                            onSelectTool('portal_select');
+                            onSelectPortal(portal.id);
+                          }}
+                          className={`px-2 py-1.5 rounded-lg border flex items-center justify-between gap-2 cursor-pointer ${
+                            isSel
+                              ? 'bg-cyan-950/60 border-cyan-400 text-white'
+                              : 'bg-slate-950/75 border-slate-800 text-slate-300 hover:border-slate-600'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[11px] font-semibold truncate">
+                              {idx + 1}. {portal.kind === 'door' ? 'Puerta' : 'Ventana'}
+                              {portal.assetRef?.name ? ` · ${portal.assetRef.name}` : ''}
+                            </div>
+                            <div className="text-[9px] text-slate-400">
+                              {portal.isOpen ? 'Abierta' : 'Cerrada'} · {Math.round(portal.widthPx)} px
+                              {isFreestandingPortal(portal) ? ' · Suelta' : ''}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeletePortal(portal.id);
+                            }}
+                            className="p-1 rounded hover:bg-rose-900/70 text-slate-400 hover:text-rose-200 cursor-pointer shrink-0"
+                            title="Borrar portal"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                {/* Cuevas dentro del Nivel 4 */}
+                <div className="grid grid-cols-2 gap-1">
+                  {(
+                    [
+                      { id: 'cave_brush', label: 'Pincel cueva', icon: Mountain },
+                      { id: 'cave_erase', label: 'Goma cueva', icon: Eraser }
+                    ] as const
+                  ).map((item) => {
+                    const Icon = item.icon;
+                    const active = activeTool === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => onSelectTool(item.id)}
+                        className={`py-1.5 px-1 rounded-lg border flex flex-col items-center gap-0.5 text-[10px] font-semibold cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-emerald-600/35 border-emerald-400 text-white'
+                            : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
+                        }`}
+                      >
+                        <Icon className="w-3.5 h-3.5" />
+                        <span>{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="space-y-2.5 rounded-lg bg-slate-950/70 border border-slate-800 p-2.5">
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-slate-300">Tamaño del pincel</span>
+                      <span className="font-mono text-emerald-300">{caveSettings.sizeCells.toFixed(1)} cas.</span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Tamaño del pincel de cueva"
+                      min={0.5}
+                      max={10}
+                      step={0.5}
+                      value={caveSettings.sizeCells}
+                      onChange={(e) => onChangeCaveSettings({ sizeCells: Number(e.target.value) })}
+                      className="w-full accent-emerald-500"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-300" htmlFor="cave-floor-slot-select">
+                      Suelo interior de cueva
+                    </label>
+                    <select
+                      id="cave-floor-slot-select"
+                      value={caveFloorSlotIndex}
+                      onChange={(e) => onUpdateCaveFloorSlot(Number(e.target.value))}
+                      className="w-full rounded-md bg-slate-900 border border-slate-700 px-2 py-1 text-[11px] text-slate-100 focus:outline-none focus:border-emerald-500"
+                    >
+                      {mapDoc.terrain.slots.map((slot) => (
+                        <option key={slot.index} value={slot.index}>
+                          Ranura {slot.index + 1}:{' '}
+                          {slot.assetRef?.name || (slot.index === 0 ? 'Suelo base' : 'Sin textura')}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-slate-300">Irregularidad rocosa</span>
+                      <span className="font-mono text-emerald-300">{Math.round(caveIrregularity * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Irregularidad rocosa de la cueva"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={caveIrregularity}
+                      onChange={(e) => onUpdateCaveIrregularity(Number(e.target.value))}
+                      className="w-full accent-emerald-500"
+                    />
+                  </div>
+
+                  <div className="rounded bg-slate-900/90 border border-slate-800 px-2 py-1.5 text-[10px] text-slate-300 flex items-center justify-between">
+                    <span>Contornos: <strong>{caveContourCount}</strong></span>
+                    <span>Segmentos LoS: <strong className="text-rose-300">{caveSolidCount}</strong></span>
+                  </div>
+
+                  {caveContourCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={onClearCave}
+                      className="w-full py-1.5 px-2 rounded-lg bg-rose-900/70 hover:bg-rose-800 border border-rose-600/60 text-rose-100 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Limpiar toda la cueva</span>
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </>
+        ) : activeLevel === 5 ? (
+          <ObjectBrushPanelSection
+            layer="interior"
+            activeTool={activeTool}
+            onSelectTool={onSelectTool}
+            objectAssets={objectAssets}
+            folderHandles={folderHandles}
+            settings={objectBrushSettings}
+            onChangeSettings={onChangeObjectBrushSettings}
+            onPickObjectAsset={onPickObjectAsset}
+            layerObjects={allObjects.filter((o) => o.layer === 'interior')}
+            selectedObjectIds={selectedObjectIds}
+            onRotateSelectedObjects={onRotateSelectedObjects}
+            onScaleSelectedObject={onScaleSelectedObject}
+            onToggleSelectedObjectsShadow={onToggleSelectedObjectsShadow}
+            onDuplicateSelectedObjects={onDuplicateSelectedObjects}
+            onDeleteSelectedObjects={onDeleteSelectedObjects}
+            onOpenAdvancedLibrary={onOpenAdvancedLibrary}
+          />
+        ) : activeLevel === 6 ? (
+          <>
+            {/* Nivel 6: Caminos arriba + hueco "Agua, lava y ácido · Próximamente" */}
+            <ContextualAssetGrid
+              title="Texturas de caminos"
+              assets={pathAssets}
+              toolType="path"
+              folderHandles={folderHandles}
+              selectedRefs={
+                selectedPath?.assetRef
+                  ? [selectedPath.assetRef]
+                  : pathSettings.assetRef
+                  ? [pathSettings.assetRef]
+                  : []
+              }
+              onSelectAsset={(asset) => onPickPathAsset(asset)}
+              onOpenAdvancedLibrary={onOpenAdvancedLibrary}
+              emptyHint="No hay texturas de Caminos cargadas todavía."
+              maxHeightClass="max-h-48"
+            />
+
             <div className="space-y-1.5">
               <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">
-                Herramienta de caminos
+                Caminos
               </div>
               <div className="grid grid-cols-3 gap-1">
                 {(
@@ -637,31 +1297,9 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                   );
                 })}
               </div>
-              <p className="text-[10px] text-slate-400 leading-snug">
-                {activeTool === 'path_draw'
-                  ? 'Mantén pulsado y arrastra para dibujar un camino suavizado. Al soltar queda editable.'
-                  : activeTool === 'path_points'
-                  ? 'Clic punto a punto (Shift: 0/45/90°, S: imán). Doble clic o Enter termina.'
-                  : 'Arrastra puntos o el punto medio para curvar. Doble clic en tramo añade punto; clic derecho o Supr lo borra.'}
-              </p>
             </div>
 
-            {/* Textura de camino activa */}
-            <div className="rounded-lg bg-slate-950/75 border border-slate-800 p-2.5 space-y-1">
-              <div className="text-[10px] font-semibold text-slate-400">Textura de camino activa</div>
-              <div className="text-xs font-semibold text-amber-200 truncate">
-                {selectedPath?.assetRef?.name ||
-                  pathSettings.assetRef?.name ||
-                  'Ninguna · Elige un asset de Caminos a la izquierda'}
-              </div>
-            </div>
-
-            {/* Propiedades del camino (seleccionado o nuevo) */}
             <div className="space-y-2.5 rounded-lg bg-slate-950/70 border border-slate-800 p-2.5">
-              <div className="text-[10px] font-bold text-amber-300 uppercase">
-                {selectedPath ? 'Editando camino seleccionado' : 'Ajustes de nuevo camino'}
-              </div>
-
               <div className="space-y-1">
                 <div className="flex justify-between text-[11px]">
                   <span className="text-slate-300">Ancho base</span>
@@ -715,20 +1353,18 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                 />
               </div>
 
-              <div className="flex items-center gap-1.5 pt-1">
-                <button
-                  type="button"
-                  onClick={() => updatePathControl({ flipSide: !activePathFlipSide })}
-                  className={`flex-1 py-1.5 px-2 rounded-lg border text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-                    activePathFlipSide
-                      ? 'bg-amber-600/35 border-amber-400 text-amber-100'
-                      : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                  }`}
-                >
-                  <FlipVertical2 className="w-3.5 h-3.5" />
-                  <span>Invertir lado</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => updatePathControl({ flipSide: !activePathFlipSide })}
+                className={`w-full py-1.5 px-2 rounded-lg border text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
+                  activePathFlipSide
+                    ? 'bg-amber-600/35 border-amber-400 text-amber-100'
+                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
+                }`}
+              >
+                <FlipVertical2 className="w-3.5 h-3.5" />
+                <span>Invertir lado</span>
+              </button>
 
               <label className="flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer">
                 <input
@@ -752,678 +1388,76 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
               )}
             </div>
 
-            {/* Lista de caminos colocados */}
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">
-                Caminos colocados ({pathsList.length})
-              </div>
-              {pathsList.length === 0 ? (
-                <p className="text-[10px] text-slate-500">Aún no hay caminos dibujados en este mapa.</p>
-              ) : (
-                <div className="space-y-1">
-                  {pathsList.map((p, idx) => {
-                    const isSel = p.id === selectedPathId;
-                    return (
-                      <div
-                        key={p.id}
-                        onClick={() => {
-                          onSelectTool('path_select');
-                          onSelectPath(p.id);
-                        }}
-                        className={`px-2 py-1.5 rounded-lg border flex items-center justify-between gap-2 cursor-pointer ${
-                          isSel
-                            ? 'bg-amber-950/60 border-amber-400 text-white'
-                            : 'bg-slate-950/75 border-slate-800 text-slate-300 hover:border-slate-600'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="text-[11px] font-semibold truncate">
-                            {idx + 1}. {p.assetRef.name || p.assetRef.relativePath.split('/').pop()}
-                          </div>
-                          <div className="text-[9px] text-slate-400">
-                            {p.points.length} pts · {Math.round(p.widthPx * p.scale)} px
-                            {p.flipSide ? ' · Invertido' : ''}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDeletePath(p.id);
-                          }}
-                          className="p-1 rounded hover:bg-rose-900/70 text-slate-400 hover:text-rose-200 cursor-pointer shrink-0"
-                          title="Borrar camino"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      </div>
-                    );
-                  })}
+            {pathsList.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">
+                  Caminos ({pathsList.length})
                 </div>
-              )}
-            </div>
-          </>
-        ) : toolGroup === 'wall' ? (
-          <>
-            {/* Modos de herramienta de Paredes */}
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">
-                Herramienta de paredes
-              </div>
-              <div className="grid grid-cols-3 gap-1">
-                {(
-                  [
-                    { id: 'wall_draw', label: 'Puntos', icon: BrickWall },
-                    { id: 'wall_rect', label: 'Sala', icon: Square },
-                    { id: 'wall_select', label: 'Editar', icon: MousePointer2 }
-                  ] as const
-                ).map((item) => {
-                  const Icon = item.icon;
-                  const active = activeTool === item.id;
+                {pathsList.map((p, idx) => {
+                  const isSel = p.id === selectedPathId;
                   return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => onSelectTool(item.id)}
-                      className={`py-1.5 px-1 rounded-lg border flex flex-col items-center gap-0.5 text-[10px] font-semibold cursor-pointer transition-colors ${
-                        active
-                          ? 'bg-rose-600/35 border-rose-400 text-white'
-                          : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
+                    <div
+                      key={p.id}
+                      onClick={() => {
+                        onSelectTool('path_select');
+                        onSelectPath(p.id);
+                      }}
+                      className={`px-2 py-1.5 rounded-lg border flex items-center justify-between gap-2 cursor-pointer ${
+                        isSel
+                          ? 'bg-amber-950/60 border-amber-400 text-white'
+                          : 'bg-slate-950/75 border-slate-800 text-slate-300 hover:border-slate-600'
                       }`}
                     >
-                      <Icon className="w-3.5 h-3.5" />
-                      <span>{item.label}</span>
-                    </button>
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-semibold truncate">
+                          {idx + 1}. {p.assetRef.name || p.assetRef.relativePath.split('/').pop()}
+                        </div>
+                        <div className="text-[9px] text-slate-400">
+                          {p.points.length} pts · {Math.round(p.widthPx * p.scale)} px
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeletePath(p.id);
+                        }}
+                        className="p-1 rounded hover:bg-rose-900/70 text-slate-400 hover:text-rose-200 cursor-pointer shrink-0"
+                        title="Borrar camino"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
                   );
                 })}
               </div>
-              <p className="text-[10px] text-slate-400 leading-snug">
-                {activeTool === 'wall_draw'
-                  ? 'Clic punto a punto (Shift: 0/45/90°, S: imán). Doble clic o Enter termina; clic en el primer punto cierra la sala.'
-                  : activeTool === 'wall_rect'
-                  ? 'Arrastra para crear una habitación rectangular cerrada al instante.'
-                  : 'Arrastra vértices o el punto medio para curvar. Doble clic en tramo añade punto; clic derecho o Supr lo borra.'}
+            )}
+
+            {/* Hueco reservado para Agua, lava y ácido */}
+            <div className="rounded-xl bg-cyan-950/35 border border-cyan-800/60 p-3 space-y-1">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-cyan-200">
+                <Droplets className="w-4 h-4 text-cyan-400 shrink-0" />
+                <span>Agua, lava y ácido</span>
+              </div>
+              <p className="text-[11px] text-slate-400 leading-snug">
+                Próximamente: pincel de agua profunda, orillas suaves, lava y ácido.
               </p>
-            </div>
-
-            {/* Textura de pared activa */}
-            <div className="rounded-lg bg-slate-950/75 border border-slate-800 p-2.5 space-y-1">
-              <div className="text-[10px] font-semibold text-slate-400">Textura de pared activa</div>
-              <div className="text-xs font-semibold text-rose-200 truncate">
-                {selectedWall?.assetRef?.name ||
-                  wallSettings.assetRef?.name ||
-                  'Ninguna · Elige un asset de Paredes a la izquierda'}
-              </div>
-            </div>
-
-            {/* Propiedades de la pared */}
-            <div className="space-y-2.5 rounded-lg bg-slate-950/70 border border-slate-800 p-2.5">
-              <div className="text-[10px] font-bold text-rose-300 uppercase">
-                {selectedWall ? 'Editando pared seleccionada' : 'Ajustes de nueva pared'}
-              </div>
-
-              <div className="space-y-1">
-                <div className="flex justify-between text-[11px]">
-                  <span className="text-slate-300">Grosor</span>
-                  <span className="font-mono text-rose-300">{Math.round(activeWallThickness)} px</span>
-                </div>
-                <input
-                  type="range"
-                  aria-label="Grosor de la pared"
-                  min={16}
-                  max={160}
-                  step={4}
-                  value={activeWallThickness}
-                  onChange={(e) => updateWallControl({ thicknessPx: Number(e.target.value) })}
-                  className="w-full accent-rose-500"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <div className="flex justify-between text-[11px]">
-                  <span className="text-slate-300">Opacidad</span>
-                  <span className="font-mono text-rose-300">{Math.round(activeWallOpacity * 100)}%</span>
-                </div>
-                <input
-                  type="range"
-                  aria-label="Opacidad de la pared"
-                  min={0.2}
-                  max={1}
-                  step={0.05}
-                  value={activeWallOpacity}
-                  onChange={(e) => updateWallControl({ opacity: Number(e.target.value) })}
-                  className="w-full accent-rose-500"
-                />
-              </div>
-
-              <label className="flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer pt-0.5">
-                <input
-                  type="checkbox"
-                  checked={activeWallCastShadow}
-                  onChange={(e) => updateWallControl({ castShadow: e.target.checked })}
-                  className="accent-rose-500 w-3.5 h-3.5"
-                />
-                <span>Sombra suave al suelo</span>
-              </label>
-
-              {selectedWall && (
-                <div className="space-y-1.5 pt-1 border-t border-slate-800">
-                  <button
-                    type="button"
-                    onClick={onToggleSelectedWallClosed}
-                    className="w-full py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    {selectedWall.closed ? (
-                      <>
-                        <Unlock className="w-3.5 h-3.5 text-amber-300" />
-                        <span>Abrir forma</span>
-                      </>
-                    ) : (
-                      <>
-                        <Lock className="w-3.5 h-3.5 text-emerald-300" />
-                        <span>Cerrar forma</span>
-                      </>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={!canSplitWall}
-                    onClick={onSplitSelectedWall}
-                    title="Haz clic en un vértice de la pared para poder dividirla por ese punto"
-                    className="w-full py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed border border-slate-700 text-slate-100 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Scissors className="w-3.5 h-3.5 text-sky-300" />
-                    <span>
-                      {selectedWallVertexIndex !== null
-                        ? `Dividir pared en vértice #${selectedWallVertexIndex + 1}`
-                        : 'Dividir pared (selecciona un vértice)'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => onDeleteWall(selectedWall.id)}
-                    className="w-full py-1.5 px-2 rounded-lg bg-rose-900/70 hover:bg-rose-800 border border-rose-600/60 text-rose-100 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Borrar pared seleccionada</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Lista de paredes colocadas */}
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">
-                Paredes colocadas ({wallsList.length})
-              </div>
-              {wallsList.length === 0 ? (
-                <p className="text-[10px] text-slate-500">Aún no hay paredes dibujadas en este mapa.</p>
-              ) : (
-                <div className="space-y-1">
-                  {wallsList.map((w, idx) => {
-                    const isSel = w.id === selectedWallId;
-                    return (
-                      <div
-                        key={w.id}
-                        onClick={() => {
-                          onSelectTool('wall_select');
-                          onSelectWall(w.id, null);
-                        }}
-                        className={`px-2 py-1.5 rounded-lg border flex items-center justify-between gap-2 cursor-pointer ${
-                          isSel
-                            ? 'bg-rose-950/60 border-rose-400 text-white'
-                            : 'bg-slate-950/75 border-slate-800 text-slate-300 hover:border-slate-600'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="text-[11px] font-semibold truncate">
-                            {idx + 1}. {w.assetRef?.name || 'Pared sin textura'}
-                          </div>
-                          <div className="text-[9px] text-slate-400">
-                            {w.points.length} pts · {w.closed ? 'Cerrada' : 'Abierta'} ·{' '}
-                            {w.solidSegments?.length ?? 0} seg. LoS
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDeleteWall(w.id);
-                          }}
-                          className="p-1 rounded hover:bg-rose-900/70 text-slate-400 hover:text-rose-200 cursor-pointer shrink-0"
-                          title="Borrar pared"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </>
-        ) : toolGroup === 'cave' ? (
-          <>
-            {/* Modos de herramienta de Cuevas */}
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">
-                Herramienta de cuevas
-              </div>
-              <div className="grid grid-cols-2 gap-1">
-                {(
-                  [
-                    { id: 'cave_brush', label: 'Pincel cueva', icon: Mountain },
-                    { id: 'cave_erase', label: 'Goma cueva', icon: Eraser }
-                  ] as const
-                ).map((item) => {
-                  const Icon = item.icon;
-                  const active = activeTool === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => onSelectTool(item.id)}
-                      className={`py-1.5 px-1 rounded-lg border flex flex-col items-center gap-0.5 text-[10px] font-semibold cursor-pointer transition-colors ${
-                        active
-                          ? 'bg-emerald-600/35 border-emerald-400 text-white'
-                          : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
-                      }`}
-                    >
-                      <Icon className="w-3.5 h-3.5" />
-                      <span>{item.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              <p className="text-[10px] text-slate-400 leading-snug">
-                {activeTool === 'cave_brush'
-                  ? 'Pinta a mano alzada la zona transitable: el contorno se convierte en pared rocosa orgánica con líneas de visión automáticas.'
-                  : 'Borra zonas de cueva para tallar columnas, pasillos o reducir cavernas.'}
-              </p>
-            </div>
-
-            {/* Ajustes del pincel y contorno de cueva */}
-            <div className="space-y-2.5 rounded-lg bg-slate-950/70 border border-slate-800 p-2.5">
-              <div className="space-y-1">
-                <div className="flex justify-between text-[11px]">
-                  <span className="text-slate-300">Tamaño del pincel</span>
-                  <span className="font-mono text-emerald-300">{caveSettings.sizeCells.toFixed(1)} cas.</span>
-                </div>
-                <input
-                  type="range"
-                  aria-label="Tamaño del pincel de cueva"
-                  min={0.5}
-                  max={10}
-                  step={0.5}
-                  value={caveSettings.sizeCells}
-                  onChange={(e) => onChangeCaveSettings({ sizeCells: Number(e.target.value) })}
-                  className="w-full accent-emerald-500"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="block text-[11px] text-slate-300" htmlFor="cave-floor-slot-select">
-                  Suelo interior de cueva
-                </label>
-                <select
-                  id="cave-floor-slot-select"
-                  value={caveFloorSlotIndex}
-                  onChange={(e) => onUpdateCaveFloorSlot(Number(e.target.value))}
-                  className="w-full rounded-md bg-slate-900 border border-slate-700 px-2 py-1 text-[11px] text-slate-100 focus:outline-none focus:border-emerald-500"
-                >
-                  {mapDoc.terrain.slots.map((slot) => (
-                    <option key={slot.index} value={slot.index}>
-                      Ranura {slot.index + 1}:{' '}
-                      {slot.assetRef?.name ||
-                        (slot.index === 0 ? 'Suelo base' : 'Sin textura')}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="space-y-1">
-                <div className="flex justify-between text-[11px]">
-                  <span className="text-slate-300">Irregularidad rocosa</span>
-                  <span className="font-mono text-emerald-300">{Math.round(caveIrregularity * 100)}%</span>
-                </div>
-                <input
-                  type="range"
-                  aria-label="Irregularidad rocosa de la cueva"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={caveIrregularity}
-                  onChange={(e) => onUpdateCaveIrregularity(Number(e.target.value))}
-                  className="w-full accent-emerald-500"
-                />
-              </div>
-
-              <div className="rounded bg-slate-900/90 border border-slate-800 px-2 py-1.5 text-[10px] text-slate-300 flex items-center justify-between">
-                <span>Contornos: <strong>{caveContourCount}</strong></span>
-                <span>Segmentos LoS: <strong className="text-rose-300">{caveSolidCount}</strong></span>
-              </div>
-
-              {caveContourCount > 0 && (
-                <button
-                  type="button"
-                  onClick={onClearCave}
-                  className="w-full py-1.5 px-2 rounded-lg bg-rose-900/70 hover:bg-rose-800 border border-rose-600/60 text-rose-100 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Limpiar toda la cueva</span>
-                </button>
-              )}
             </div>
           </>
         ) : (
-          <>
-            {/* Modos de Puertas y ventanas */}
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">
-                Puertas y ventanas
-              </div>
-              <div className="grid grid-cols-2 gap-1">
-                {(
-                  [
-                    { id: 'portal_place', label: 'Colocar', icon: DoorOpen },
-                    { id: 'portal_select', label: 'Editar', icon: MousePointer2 }
-                  ] as const
-                ).map((item) => {
-                  const Icon = item.icon;
-                  const active = activeTool === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => onSelectTool(item.id)}
-                      className={`py-1.5 px-1 rounded-lg border flex flex-col items-center gap-0.5 text-[10px] font-semibold cursor-pointer transition-colors ${
-                        active
-                          ? 'bg-cyan-600/35 border-cyan-400 text-white'
-                          : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
-                      }`}
-                    >
-                      <Icon className="w-3.5 h-3.5" />
-                      <span>{item.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              <p className="text-[10px] text-slate-400 leading-snug">
-                {activeTool === 'portal_place'
-                  ? portalSettings.freestanding
-                    ? 'Modo puerta suelta: haz clic en cualquier punto del mapa (S: imán, Q/E o R: girar).'
-                    : 'Acerca el cursor a una pared para ver la vista previa imantada y haz clic para cortar el muro.'
-                  : 'Arrastra un portal para deslizarlo por la pared (o moverlo libremente si es suelto).'}
-              </p>
-
-              {/* Opción Puerta suelta (sin pared) */}
-              <label className="flex items-start gap-2 rounded-lg bg-slate-950/80 border border-slate-800 hover:border-cyan-500/60 px-2.5 py-2 text-[11px] text-slate-100 cursor-pointer transition-colors">
-                <input
-                  type="checkbox"
-                  checked={portalSettings.freestanding}
-                  onChange={(e) => onChangePortalSettings({ freestanding: e.target.checked })}
-                  className="accent-cyan-500 w-3.5 h-3.5 mt-0.5 shrink-0"
-                />
-                <span className="leading-snug">
-                  <strong className="block text-cyan-200">Puerta suelta (sin pared)</strong>
-                  <span className="text-[10px] text-slate-400">
-                    Coloca un portal libre en cualquier punto con giro libre (se exporta al VTT).
-                  </span>
-                </span>
-              </label>
-
-              {/* Aviso rápido cuando no hay paredes y no está en modo puerta suelta */}
-              {wallsList.length === 0 && !portalSettings.freestanding && (
-                <div className="rounded-lg bg-amber-950/50 border border-amber-500/60 p-2 space-y-1.5 text-[10px] text-amber-100">
-                  <p className="leading-snug">
-                    Este mapa aún no tiene paredes. Dibuja una pared primero o activa <strong>Puerta suelta</strong>.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => onSelectTool('wall_draw')}
-                    className="w-full py-1 px-2 rounded bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
-                  >
-                    <BrickWall className="w-3.5 h-3.5" />
-                    <span>Ir a Paredes</span>
-                  </button>
-                </div>
-              )}
+          /* Nivel 7: Luces (Próximamente) */
+          <div className="rounded-xl bg-yellow-950/25 border border-yellow-700/50 p-4 space-y-2 text-center">
+            <div className="w-10 h-10 mx-auto rounded-full bg-yellow-500/20 border border-yellow-500/40 flex items-center justify-center text-yellow-300">
+              <Sun className="w-5 h-5" />
             </div>
-
-            {/* Textura de portal activa */}
-            <div className="rounded-lg bg-slate-950/75 border border-slate-800 p-2.5 space-y-1">
-              <div className="text-[10px] font-semibold text-slate-400">Textura de portal activa</div>
-              <div className="text-xs font-semibold text-cyan-200 truncate">
-                {selectedPortal?.assetRef?.name ||
-                  portalSettings.assetRef?.name ||
-                  'Por defecto · Puedes elegir un asset de Puertas y ventanas a la izquierda'}
-              </div>
-            </div>
-
-            {/* Propiedades del portal */}
-            <div className="space-y-2.5 rounded-lg bg-slate-950/70 border border-slate-800 p-2.5">
-              <div className="text-[10px] font-bold text-cyan-300 uppercase">
-                {selectedPortal ? 'Editando portal seleccionado' : 'Ajustes de nuevo portal'}
-              </div>
-
-              {/* Tipo: Puerta / Ventana */}
-              <div className="space-y-1">
-                <div className="text-[11px] text-slate-300">Tipo</div>
-                <div className="grid grid-cols-2 gap-1">
-                  <button
-                    type="button"
-                    onClick={() => updatePortalControl({ kind: 'door' })}
-                    className={`py-1.5 px-2 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
-                      activePortalKind === 'door'
-                        ? 'bg-sky-600/40 border-sky-400 text-white'
-                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
-                    }`}
-                  >
-                    Puerta
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => updatePortalControl({ kind: 'window' })}
-                    className={`py-1.5 px-2 rounded-lg border text-[11px] font-semibold cursor-pointer transition-colors ${
-                      activePortalKind === 'window'
-                        ? 'bg-emerald-600/40 border-emerald-400 text-white'
-                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
-                    }`}
-                  >
-                    Ventana
-                  </button>
-                </div>
-                <p className="text-[9px] text-slate-400 leading-snug">
-                  {activePortalKind === 'door'
-                    ? 'Puerta: cerrada bloquea paso y luz; abierta deja pasar luz y paso.'
-                    : 'Ventana: siempre deja pasar luz y visión, pero bloquea el paso.'}
-                </p>
-              </div>
-
-              {/* Estado inicial: Cerrada / Abierta */}
-              <div className="space-y-1">
-                <div className="text-[11px] text-slate-300">Estado inicial</div>
-                <div className="grid grid-cols-2 gap-1">
-                  <button
-                    type="button"
-                    onClick={() => updatePortalControl({ isOpen: false })}
-                    className={`py-1.5 px-2 rounded-lg border text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
-                      !activePortalIsOpen
-                        ? 'bg-slate-700 border-slate-400 text-white'
-                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    <DoorClosed className="w-3.5 h-3.5" />
-                    <span>Cerrada</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => updatePortalControl({ isOpen: true })}
-                    className={`py-1.5 px-2 rounded-lg border text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
-                      activePortalIsOpen
-                        ? 'bg-amber-600/40 border-amber-400 text-amber-100'
-                        : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    <DoorOpen className="w-3.5 h-3.5" />
-                    <span>Abierta</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Ancho */}
-              <div className="space-y-1">
-                <div className="flex justify-between text-[11px]">
-                  <span className="text-slate-300">Ancho</span>
-                  <span className="font-mono text-cyan-300">{Math.round(activePortalWidth)} px</span>
-                </div>
-                <input
-                  type="range"
-                  aria-label="Ancho del portal"
-                  min={64}
-                  max={768}
-                  step={16}
-                  value={activePortalWidth}
-                  onChange={(e) => updatePortalControl({ widthPx: Number(e.target.value) })}
-                  className="w-full accent-cyan-500"
-                />
-              </div>
-
-              {/* Ángulo (giro libre para puertas sueltas) */}
-              {activePortalFreestanding && (
-                <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
-                  <div className="flex justify-between text-[11px]">
-                    <span className="text-slate-300">
-                      Ángulo <span className="text-[10px] text-slate-500">(Q / E / R)</span>
-                    </span>
-                    <span className="font-mono text-cyan-300">{activePortalAngleDeg}°</span>
-                  </div>
-                  <input
-                    type="range"
-                    aria-label="Ángulo de la puerta suelta"
-                    min={0}
-                    max={360}
-                    step={5}
-                    value={activePortalAngleDeg}
-                    onChange={(e) => {
-                      const deg = Number(e.target.value);
-                      if (selectedPortal) {
-                        onUpdateSelectedPortal({ angleRad: (deg * Math.PI) / 180 });
-                      } else {
-                        onChangePortalSettings({ angleDeg: deg });
-                      }
-                    }}
-                    className="w-full accent-cyan-500"
-                  />
-                  <div className="grid grid-cols-3 gap-1">
-                    {([-45, 45, 90] as const).map((delta) => (
-                      <button
-                        key={delta}
-                        type="button"
-                        onClick={() => {
-                          const nextDeg = (((activePortalAngleDeg + delta) % 360) + 360) % 360;
-                          if (selectedPortal) {
-                            onUpdateSelectedPortal({ angleRad: (nextDeg * Math.PI) / 180 });
-                          } else {
-                            onChangePortalSettings({ angleDeg: nextDeg });
-                          }
-                        }}
-                        className="py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-semibold text-slate-200 cursor-pointer"
-                      >
-                        {delta > 0 ? `+${delta}°` : `${delta}°`}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Girar 180° */}
-              <button
-                type="button"
-                onClick={() => updatePortalControl({ flipped180: !activePortalFlipped })}
-                className={`w-full py-1.5 px-2 rounded-lg border text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-                  activePortalFlipped
-                    ? 'bg-cyan-600/35 border-cyan-400 text-cyan-100'
-                    : 'bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200'
-                }`}
-              >
-                <RotateCw className="w-3.5 h-3.5" />
-                <span>Girar 180°</span>
-              </button>
-
-              {selectedPortal && (
-                <button
-                  type="button"
-                  onClick={() => onDeletePortal(selectedPortal.id)}
-                  className="w-full py-1.5 px-2 rounded-lg bg-rose-900/70 hover:bg-rose-800 border border-rose-600/60 text-rose-100 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>
-                    {isFreestandingPortal(selectedPortal)
-                      ? 'Borrar puerta suelta'
-                      : 'Borrar portal (cierra el muro)'}
-                  </span>
-                </button>
-              )}
-            </div>
-
-            {/* Lista de portales colocados */}
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">
-                Puertas y ventanas ({portalsList.length})
-              </div>
-              {portalsList.length === 0 ? (
-                <p className="text-[10px] text-slate-500">
-                  Aún no hay puertas ni ventanas colocadas. Dibuja una pared primero y haz clic sobre ella.
-                </p>
-              ) : (
-                <div className="space-y-1">
-                  {portalsList.map((portal, idx) => {
-                    const isSel = portal.id === selectedPortalId;
-                    return (
-                      <div
-                        key={portal.id}
-                        onClick={() => {
-                          onSelectTool('portal_select');
-                          onSelectPortal(portal.id);
-                        }}
-                        className={`px-2 py-1.5 rounded-lg border flex items-center justify-between gap-2 cursor-pointer ${
-                          isSel
-                            ? 'bg-cyan-950/60 border-cyan-400 text-white'
-                            : 'bg-slate-950/75 border-slate-800 text-slate-300 hover:border-slate-600'
-                        }`}
-                      >
-                        <div className="min-w-0">
-                          <div className="text-[11px] font-semibold truncate">
-                            {idx + 1}. {portal.kind === 'door' ? 'Puerta' : 'Ventana'}
-                            {portal.assetRef?.name ? ` · ${portal.assetRef.name}` : ''}
-                          </div>
-                          <div className="text-[9px] text-slate-400">
-                            {portal.isOpen ? 'Abierta' : 'Cerrada'} · {Math.round(portal.widthPx)} px
-                            {isFreestandingPortal(portal) ? ' · Suelta' : ''}
-                            {portal.flipped180 ? ' · 180°' : ''}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onDeletePortal(portal.id);
-                          }}
-                          className="p-1 rounded hover:bg-rose-900/70 text-slate-400 hover:text-rose-200 cursor-pointer shrink-0"
-                          title="Borrar portal (cierra la pared)"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </>
+            <div className="text-sm font-bold text-yellow-200">Luces y ambiente</div>
+            <p className="text-xs font-semibold text-amber-300 uppercase tracking-wide">
+              Próximamente
+            </p>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              Aquí colocarás antorchas, braseros, luz ambiental y fuentes dinámicas listas para exportar al VTT.
+            </p>
+          </div>
         )}
       </div>
     </aside>

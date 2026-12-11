@@ -1,0 +1,337 @@
+import React, { useMemo, useState } from 'react';
+import { Copy, MousePointer2, Paintbrush, RotateCw, Trash2 } from 'lucide-react';
+import type { EditorAssetRecord } from '../../db/dexie';
+import type {
+  EditorObjectInstance,
+  EditorObjectLayer
+} from '../../types/mapEditor';
+import type { EditorDirectoryHandleLike } from '../../modules/mapEditor/localAssetIndexer';
+import { filterObjectsForPropLevel } from '../../modules/mapEditor/editorLevels';
+import type { ObjectBrushSettings } from '../../modules/mapEditor/objectBrushEngine';
+import type { MapEditorToolId } from './MapEditorCanvas';
+import { ContextualAssetGrid } from './ContextualAssetGrid';
+
+export interface ObjectBrushPanelSectionProps {
+  layer: EditorObjectLayer;
+  activeTool: MapEditorToolId;
+  onSelectTool: (tool: MapEditorToolId) => void;
+  objectAssets: readonly EditorAssetRecord[];
+  folderHandles: Readonly<Record<string, EditorDirectoryHandleLike | undefined>>;
+  settings: ObjectBrushSettings;
+  onChangeSettings: (patch: Partial<ObjectBrushSettings>) => void;
+  onPickObjectAsset: (asset: EditorAssetRecord, shiftKey: boolean) => void;
+  layerObjects: readonly EditorObjectInstance[];
+  selectedObjectIds: readonly string[];
+  onRotateSelectedObjects: (deltaDeg: number) => void;
+  onScaleSelectedObject: (scale: number) => void;
+  onToggleSelectedObjectsShadow: (castShadow: boolean) => void;
+  onDuplicateSelectedObjects: () => void;
+  onDeleteSelectedObjects: () => void;
+  onOpenAdvancedLibrary: () => void;
+}
+
+export const ObjectBrushPanelSection: React.FC<ObjectBrushPanelSectionProps> = ({
+  layer,
+  activeTool,
+  onSelectTool,
+  objectAssets,
+  folderHandles,
+  settings,
+  onChangeSettings,
+  onPickObjectAsset,
+  layerObjects,
+  selectedObjectIds,
+  onRotateSelectedObjects,
+  onScaleSelectedObject,
+  onToggleSelectedObjectsShadow,
+  onDuplicateSelectedObjects,
+  onDeleteSelectedObjects,
+  onOpenAdvancedLibrary
+}) => {
+  const [showAllObjects, setShowAllObjects] = useState(false);
+
+  const filteredByLevel = useMemo(
+    () => filterObjectsForPropLevel(objectAssets, layer, showAllObjects),
+    [objectAssets, layer, showAllObjects]
+  );
+
+  const selectedObjects = useMemo(() => {
+    const idSet = new Set(selectedObjectIds);
+    return layerObjects.filter((o) => idSet.has(o.id));
+  }, [layerObjects, selectedObjectIds]);
+
+  const singleSelected = selectedObjects.length === 1 ? selectedObjects[0] : null;
+  const isExterior = layer === 'exterior';
+
+  return (
+    <>
+      {/* 1. Arriba: Rejilla de objetos del nivel con buscador, subcategorías y multiselección Shift */}
+      <ContextualAssetGrid
+        title={isExterior ? 'Objetos · Exterior' : 'Objetos · Interior'}
+        assets={filteredByLevel.assets}
+        toolType="object"
+        folderHandles={folderHandles}
+        selectedRefs={settings.selectedAssetRefs}
+        multiSelect
+        onSelectAsset={onPickObjectAsset}
+        onOpenAdvancedLibrary={onOpenAdvancedLibrary}
+        emptyHint={
+          isExterior
+            ? 'No hay objetos cargados todavía. Conecta tu pack de assets (textures/objects) en Biblioteca avanzada.'
+            : 'No hay mobiliario cargado todavía. Conecta tu pack de assets (textures/objects) en Biblioteca avanzada.'
+        }
+        subsetToggle={
+          objectAssets.length > 0
+            ? {
+                subsetLabel: isExterior ? 'Naturaleza' : 'Mobiliario',
+                allLabel: `Todos (${objectAssets.length})`,
+                showingAll: showAllObjects,
+                onToggleShowAll: setShowAllObjects
+              }
+            : undefined
+        }
+        maxHeightClass="max-h-56"
+      />
+
+      {/* 2. Modos: Pincel de objetos / Seleccionar */}
+      <div className="space-y-1.5">
+        <div className="grid grid-cols-2 gap-1">
+          <button
+            type="button"
+            onClick={() => onSelectTool('object_brush')}
+            className={`py-1.5 px-2 rounded-lg border flex items-center justify-center gap-1.5 text-[11px] font-semibold cursor-pointer transition-colors ${
+              activeTool === 'object_brush'
+                ? 'bg-emerald-600/35 border-emerald-400 text-white'
+                : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
+            }`}
+          >
+            <Paintbrush className="w-3.5 h-3.5" />
+            <span>Pincel</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectTool('object_select')}
+            className={`py-1.5 px-2 rounded-lg border flex items-center justify-center gap-1.5 text-[11px] font-semibold cursor-pointer transition-colors ${
+              activeTool === 'object_select'
+                ? 'bg-sky-600/35 border-sky-400 text-white'
+                : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
+            }`}
+          >
+            <MousePointer2 className="w-3.5 h-3.5" />
+            <span>Seleccionar</span>
+          </button>
+        </div>
+        <p className="text-[10px] text-slate-400 leading-snug">
+          {activeTool === 'object_brush'
+            ? 'Clic coloca 1 objeto · Mantén pulsado y arrastra para sembrar muchos a lo largo del trazo.'
+            : 'Clic o arrastra una caja para seleccionar · Q/E giran · Ctrl+D duplica · Supr borra.'}
+        </p>
+      </div>
+
+      {/* 3. Controles según modo: Pincel o Selección */}
+      {activeTool === 'object_select' && selectedObjects.length > 0 ? (
+        <div className="space-y-2.5 rounded-lg bg-slate-950/75 border border-sky-500/50 p-2.5">
+          <div className="text-[10px] font-bold text-sky-300 uppercase">
+            {selectedObjects.length === 1
+              ? `Objeto seleccionado: ${singleSelected?.assetRef.name || 'Objeto'}`
+              : `${selectedObjects.length} objetos seleccionados`}
+          </div>
+
+          {/* Giro rápido (Q / E) */}
+          <div className="space-y-1">
+            <div className="flex justify-between text-[11px]">
+              <span className="text-slate-300">Girar (Q / E)</span>
+              {singleSelected && (
+                <span className="font-mono text-sky-300">
+                  {Math.round((((singleSelected.rotationRad * 180) / Math.PI) % 360 + 360) % 360)}°
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {([-15, 15, 90] as const).map((deg) => (
+                <button
+                  key={deg}
+                  type="button"
+                  onClick={() => onRotateSelectedObjects(deg)}
+                  className="py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] font-semibold text-slate-200 flex items-center justify-center gap-0.5 cursor-pointer"
+                >
+                  <RotateCw className="w-3 h-3" />
+                  <span>{deg > 0 ? `+${deg}°` : `${deg}°`}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Escala (cuando hay 1 objeto seleccionado) */}
+          {singleSelected && (
+            <div className="space-y-1">
+              <div className="flex justify-between text-[11px]">
+                <span className="text-slate-300">Escala</span>
+                <span className="font-mono text-sky-300">{singleSelected.scale.toFixed(2)}×</span>
+              </div>
+              <input
+                type="range"
+                aria-label="Escala del objeto seleccionado"
+                min={0.2}
+                max={4}
+                step={0.05}
+                value={singleSelected.scale}
+                onChange={(e) => onScaleSelectedObject(Number(e.target.value))}
+                className="w-full accent-sky-500"
+              />
+            </div>
+          )}
+
+          {/* Sombra suave */}
+          <label className="flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={selectedObjects.every((o) => o.castShadow)}
+              onChange={(e) => onToggleSelectedObjectsShadow(e.target.checked)}
+              className="accent-sky-500 w-3.5 h-3.5"
+            />
+            <span>Sombra suave</span>
+          </label>
+
+          {/* Duplicar (Ctrl+D) y Borrar (Supr) */}
+          <div className="grid grid-cols-2 gap-1.5 pt-1">
+            <button
+              type="button"
+              onClick={onDuplicateSelectedObjects}
+              className="py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+              title="Duplicar selección (Ctrl+D)"
+            >
+              <Copy className="w-3.5 h-3.5 text-sky-400" />
+              <span>Duplicar</span>
+            </button>
+            <button
+              type="button"
+              onClick={onDeleteSelectedObjects}
+              className="py-1.5 px-2 rounded-lg bg-rose-900/75 hover:bg-rose-800 border border-rose-600/60 text-rose-100 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+              title="Borrar selección (Supr)"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Borrar</span>
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-2.5 rounded-lg bg-slate-950/75 border border-slate-800 p-2.5">
+          <div className="text-[10px] font-bold text-emerald-300 uppercase">
+            Ajustes del pincel de objetos
+          </div>
+
+          {/* Densidad */}
+          <div className="space-y-1">
+            <div className="flex justify-between text-[11px]">
+              <span className="text-slate-300">Densidad</span>
+              <span className="font-mono text-emerald-300">{settings.density.toFixed(1)}×</span>
+            </div>
+            <input
+              type="range"
+              aria-label="Densidad de objetos"
+              min={0.3}
+              max={3}
+              step={0.1}
+              value={settings.density}
+              onChange={(e) => onChangeSettings({ density: Number(e.target.value) })}
+              className="w-full accent-emerald-500"
+            />
+          </div>
+
+          {/* Separación mínima */}
+          <div className="space-y-1">
+            <div className="flex justify-between text-[11px]">
+              <span className="text-slate-300">Separación mínima</span>
+              <span className="font-mono text-emerald-300">{Math.round(settings.minSpacingPx)} px</span>
+            </div>
+            <input
+              type="range"
+              aria-label="Separación mínima entre objetos"
+              min={40}
+              max={480}
+              step={10}
+              value={settings.minSpacingPx}
+              onChange={(e) => onChangeSettings({ minSpacingPx: Number(e.target.value) })}
+              className="w-full accent-emerald-500"
+            />
+          </div>
+
+          {/* Escala base + Variación de tamaño (±%) */}
+          <div className="space-y-1">
+            <div className="flex justify-between text-[11px]">
+              <span className="text-slate-300">Tamaño base</span>
+              <span className="font-mono text-emerald-300">{settings.baseScale.toFixed(2)}×</span>
+            </div>
+            <input
+              type="range"
+              aria-label="Tamaño base del objeto"
+              min={0.25}
+              max={2.5}
+              step={0.05}
+              value={settings.baseScale}
+              onChange={(e) => onChangeSettings({ baseScale: Number(e.target.value) })}
+              className="w-full accent-emerald-500"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex justify-between text-[11px]">
+              <span className="text-slate-300">Variación de tamaño</span>
+              <span className="font-mono text-emerald-300">±{Math.round(settings.sizeVariationPct)}%</span>
+            </div>
+            <input
+              type="range"
+              aria-label="Variación de tamaño"
+              min={0}
+              max={50}
+              step={5}
+              value={settings.sizeVariationPct}
+              onChange={(e) => onChangeSettings({ sizeVariationPct: Number(e.target.value) })}
+              className="w-full accent-emerald-500"
+            />
+          </div>
+
+          {/* Toggles: Giro aleatorio, Espejo aleatorio y Sombra suave */}
+          <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
+            <label className="flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={settings.randomRotation}
+                onChange={(e) => onChangeSettings({ randomRotation: e.target.checked })}
+                className="accent-emerald-500 w-3.5 h-3.5"
+              />
+              <span>Giro aleatorio</span>
+            </label>
+            <label className="flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={settings.randomFlip}
+                onChange={(e) => onChangeSettings({ randomFlip: e.target.checked })}
+                className="accent-emerald-500 w-3.5 h-3.5"
+              />
+              <span>Espejo aleatorio</span>
+            </label>
+            <label className="flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={settings.castShadow}
+                onChange={(e) => onChangeSettings({ castShadow: e.target.checked })}
+                className="accent-emerald-500 w-3.5 h-3.5"
+              />
+              <span>Sombra suave</span>
+            </label>
+          </div>
+        </div>
+      )}
+
+      {/* Contador de objetos colocados en este nivel */}
+      <div className="text-[10px] text-slate-400 flex items-center justify-between px-1">
+        <span>
+          {isExterior ? 'Atrezzo exterior' : 'Atrezzo interior'}:{' '}
+          <strong className="text-slate-200">{layerObjects.length}</strong> objetos
+        </span>
+      </div>
+    </>
+  );
+};
