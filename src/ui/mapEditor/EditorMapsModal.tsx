@@ -1,33 +1,57 @@
 import React, { useEffect, useState } from 'react';
-import { Copy, FilePlus2, FolderOpen, Map as MapIcon, Trash2, X } from 'lucide-react';
+import { Copy, Crop, FilePlus2, FolderOpen, Map as MapIcon, Maximize2, Trash2, X } from 'lucide-react';
 import type { EditorMapRecord } from '../../types/mapEditor';
 import {
   DEFAULT_MAP_COLS,
   DEFAULT_MAP_ROWS,
   DEFAULT_PIXELS_PER_GRID
 } from '../../modules/mapEditor/editorMapStorage';
+import {
+  MAP_SIZE_PRESETS,
+  ResizeSidesDelta
+} from '../../modules/mapEditor/mapResizeEngine';
 
 export interface NewMapModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onCreate: (opts: { name: string; cols: number; rows: number; pixelsPerGrid: number }) => void;
+  onCreate: (opts: {
+    name: string;
+    cols: number;
+    rows: number;
+    pixelsPerGrid: number;
+    voidBackground?: boolean;
+  }) => void;
 }
 
 export const NewEditorMapModal: React.FC<NewMapModalProps> = ({ isOpen, onClose, onCreate }) => {
   const [name, setName] = useState('Nuevo mapa');
+  const [presetId, setPresetId] = useState<'casa' | 'mazmorra' | 'exterior' | 'custom'>('exterior');
   const [cols, setCols] = useState(DEFAULT_MAP_COLS);
   const [rows, setRows] = useState(DEFAULT_MAP_ROWS);
   const [pixelsPerGrid, setPixelsPerGrid] = useState(DEFAULT_PIXELS_PER_GRID);
+  const [voidBackground, setVoidBackground] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
     setName('Nuevo mapa');
+    setPresetId('exterior');
     setCols(DEFAULT_MAP_COLS);
     setRows(DEFAULT_MAP_ROWS);
     setPixelsPerGrid(DEFAULT_PIXELS_PER_GRID);
+    setVoidBackground(false);
   }, [isOpen]);
 
   if (!isOpen) return null;
+
+  const applyPreset = (id: 'casa' | 'mazmorra' | 'exterior' | 'custom') => {
+    setPresetId(id);
+    if (id === 'custom') return;
+    const found = MAP_SIZE_PRESETS.find((p) => p.id === id);
+    if (!found) return;
+    setCols(found.cols);
+    setRows(found.rows);
+    setVoidBackground(found.voidBackground);
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -35,7 +59,8 @@ export const NewEditorMapModal: React.FC<NewMapModalProps> = ({ isOpen, onClose,
       name: name.trim() || 'Mapa sin título',
       cols: Math.max(4, Math.min(200, Number(cols) || DEFAULT_MAP_COLS)),
       rows: Math.max(4, Math.min(200, Number(rows) || DEFAULT_MAP_ROWS)),
-      pixelsPerGrid: Math.max(64, Math.min(512, Number(pixelsPerGrid) || DEFAULT_PIXELS_PER_GRID))
+      pixelsPerGrid: Math.max(64, Math.min(512, Number(pixelsPerGrid) || DEFAULT_PIXELS_PER_GRID)),
+      voidBackground
     });
   };
 
@@ -83,6 +108,48 @@ export const NewEditorMapModal: React.FC<NewMapModalProps> = ({ isOpen, onClose,
             />
           </div>
 
+          {/* Presets rápidos de tamaño */}
+          <div className="space-y-1.5">
+            <span className="block font-semibold text-slate-300">Plantilla de tamaño</span>
+            <div className="grid grid-cols-2 gap-1.5">
+              {MAP_SIZE_PRESETS.map((preset) => {
+                const active = presetId === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => applyPreset(preset.id)}
+                    className={`px-2.5 py-2 rounded-lg border text-left cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-sky-600/35 border-sky-400 text-white'
+                        : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-slate-600'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 font-bold text-[11px]">
+                      <span>{preset.label}</span>
+                      <span className="font-mono text-[10px] text-sky-300">
+                        {preset.cols}×{preset.rows}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-400 truncate">{preset.description}</div>
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => applyPreset('custom')}
+                className={`px-2.5 py-2 rounded-lg border text-left cursor-pointer transition-colors ${
+                  presetId === 'custom'
+                    ? 'bg-sky-600/35 border-sky-400 text-white'
+                    : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-slate-600'
+                }`}
+              >
+                <div className="font-bold text-[11px]">Personalizado</div>
+                <div className="text-[10px] text-slate-400 truncate">Elige ancho y alto a mano</div>
+              </button>
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
               <label htmlFor="new-map-cols" className="block font-semibold text-slate-300">
@@ -94,7 +161,10 @@ export const NewEditorMapModal: React.FC<NewMapModalProps> = ({ isOpen, onClose,
                 min={4}
                 max={200}
                 value={cols}
-                onChange={(e) => setCols(Number(e.target.value))}
+                onChange={(e) => {
+                  setCols(Number(e.target.value));
+                  setPresetId('custom');
+                }}
                 className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-white font-mono focus:outline-none focus:border-sky-500"
               />
             </div>
@@ -108,11 +178,24 @@ export const NewEditorMapModal: React.FC<NewMapModalProps> = ({ isOpen, onClose,
                 min={4}
                 max={200}
                 value={rows}
-                onChange={(e) => setRows(Number(e.target.value))}
+                onChange={(e) => {
+                  setRows(Number(e.target.value));
+                  setPresetId('custom');
+                }}
                 className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-white font-mono focus:outline-none focus:border-sky-500"
               />
             </div>
           </div>
+
+          <label className="flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer pt-0.5">
+            <input
+              type="checkbox"
+              checked={voidBackground}
+              onChange={(e) => setVoidBackground(e.target.checked)}
+              className="accent-sky-500 w-3.5 h-3.5"
+            />
+            <span>Fondo vacío (negro) para mazmorras</span>
+          </label>
 
           <div className="space-y-1">
             <label htmlFor="new-map-ppg" className="block font-semibold text-slate-300">
@@ -329,6 +412,180 @@ export const MyEditorMapsModal: React.FC<MyMapsModalProps> = ({
               );
             })
           )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export interface MapSizeModalProps {
+  isOpen: boolean;
+  cols: number;
+  rows: number;
+  pixelsPerGrid: number;
+  onClose: () => void;
+  onResizeBySides: (deltas: ResizeSidesDelta) => void;
+  onCropToContent: () => void;
+}
+
+export const MapSizeModal: React.FC<MapSizeModalProps> = ({
+  isOpen,
+  cols,
+  rows,
+  pixelsPerGrid,
+  onClose,
+  onResizeBySides,
+  onCropToContent
+}) => {
+  const [top, setTop] = useState(0);
+  const [bottom, setBottom] = useState(0);
+  const [left, setLeft] = useState(0);
+  const [right, setRight] = useState(0);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setTop(0);
+    setBottom(0);
+    setLeft(0);
+    setRight(0);
+  }, [isOpen]);
+
+  if (!isOpen) return null;
+
+  const nextCols = Math.max(4, Math.min(200, cols + left + right));
+  const nextRows = Math.max(4, Math.min(200, rows + top + bottom));
+  const hasChanges = top !== 0 || bottom !== 0 || left !== 0 || right !== 0;
+
+  const renderSideInput = (
+    id: string,
+    label: string,
+    value: number,
+    setValue: (v: number) => void
+  ) => (
+    <div className="space-y-1">
+      <label htmlFor={id} className="block text-[11px] font-semibold text-slate-300 text-center">
+        {label}
+      </label>
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          onClick={() => setValue(value - 1)}
+          className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold cursor-pointer"
+          aria-label={`Quitar 1 casilla en ${label}`}
+        >
+          −
+        </button>
+        <input
+          id={id}
+          type="number"
+          min={-100}
+          max={100}
+          value={value}
+          onChange={(e) => setValue(Math.round(Number(e.target.value) || 0))}
+          className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-center text-white font-mono text-xs focus:outline-none focus:border-sky-500"
+        />
+        <button
+          type="button"
+          onClick={() => setValue(value + 1)}
+          className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 font-bold cursor-pointer"
+          aria-label={`Añadir 1 casilla en ${label}`}
+        >
+          +
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Tamaño del mapa"
+      className="fixed inset-0 z-[80] bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4 select-none"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-xl shadow-2xl overflow-hidden text-slate-100"
+      >
+        <div className="px-4 py-3 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
+          <div className="flex items-center gap-2 font-bold text-sm text-sky-300">
+            <Maximize2 className="w-4 h-4" />
+            <span>Tamaño del mapa</span>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+            aria-label="Cerrar"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-4 space-y-4 text-xs">
+          <p className="text-[11px] text-slate-300 leading-snug">
+            Añade (+N) o quita (−N) casillas por cada lado. Todo lo que ya has dibujado permanece en su sitio sin moverse.
+          </p>
+
+          <div className="grid grid-cols-3 gap-2 items-center">
+            <div />
+            {renderSideInput('resize-top', 'Arriba', top, setTop)}
+            <div />
+            {renderSideInput('resize-left', 'Izquierda', left, setLeft)}
+            <div className="rounded-lg bg-slate-950 border border-slate-800 p-2 text-center space-y-0.5">
+              <div className="text-[10px] text-slate-400">Actual</div>
+              <div className="font-mono font-bold text-slate-200">
+                {cols}×{rows}
+              </div>
+              <div className="text-[10px] text-sky-300 font-mono">
+                → {nextCols}×{nextRows}
+              </div>
+            </div>
+            {renderSideInput('resize-right', 'Derecha', right, setRight)}
+            <div />
+            {renderSideInput('resize-bottom', 'Abajo', bottom, setBottom)}
+            <div />
+          </div>
+
+          <div className="text-[11px] text-slate-400 text-center">
+            Nuevo lienzo: {nextCols * pixelsPerGrid} × {nextRows * pixelsPerGrid} px ({pixelsPerGrid} px/casilla)
+          </div>
+
+          <div className="pt-2 border-t border-slate-800">
+            <button
+              type="button"
+              onClick={() => {
+                onCropToContent();
+                onClose();
+              }}
+              className="w-full py-2 px-3 rounded-lg bg-amber-600/25 hover:bg-amber-600/40 border border-amber-500/60 text-amber-200 font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <Crop className="w-3.5 h-3.5" />
+              <span>Recortar al contenido (1 casilla de margen)</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="px-4 py-3 bg-slate-950/90 border-t border-slate-800 flex items-center justify-end gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs cursor-pointer"
+          >
+            Cancelar
+          </button>
+          <button
+            type="button"
+            disabled={!hasChanges}
+            onClick={() => {
+              onResizeBySides({ top, bottom, left, right });
+              onClose();
+            }}
+            className="px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-xs cursor-pointer"
+          >
+            Aplicar tamaño
+          </button>
         </div>
       </div>
     </div>

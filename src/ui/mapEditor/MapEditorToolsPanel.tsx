@@ -74,6 +74,7 @@ export interface MapEditorToolsPanelProps {
   onUpdateSlotScale: (slotIndex: number, scale: number) => void;
   onClearTerrainSlot: (slotIndex: number) => void;
   onFillWholeMapWithActiveSlot: () => void;
+  onToggleVoidBackground?: (enabled: boolean) => void;
   // Niveles 2 y 5: Pincel de Objetos
   objectBrushSettings: ObjectBrushSettings;
   onChangeObjectBrushSettings: (patch: Partial<ObjectBrushSettings>) => void;
@@ -153,6 +154,7 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
   onUpdateSlotScale,
   onClearTerrainSlot,
   onFillWholeMapWithActiveSlot,
+  onToggleVoidBackground,
   objectBrushSettings,
   onChangeObjectBrushSettings,
   onPickObjectAsset,
@@ -376,6 +378,7 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
             onUpdateSlotScale={onUpdateSlotScale}
             onClearTerrainSlot={onClearTerrainSlot}
             onFillWholeMapWithActiveSlot={onFillWholeMapWithActiveSlot}
+            onToggleVoidBackground={onToggleVoidBackground}
             terrainAssets={terrainAssets}
             folderHandles={folderHandles}
           />

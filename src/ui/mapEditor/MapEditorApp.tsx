@@ -9,6 +9,7 @@ import {
   Loader2,
   Magnet,
   Map as MapIcon,
+  Maximize2,
   Redo2,
   Undo2
 } from 'lucide-react';
@@ -88,6 +89,11 @@ import {
   rotateObjectsBy,
   setObjectScale
 } from '../../modules/mapEditor/objectBrushEngine';
+import {
+  cropEditorMapToContent,
+  resizeEditorMapBySides,
+  ResizeSidesDelta
+} from '../../modules/mapEditor/mapResizeEngine';
 import { EditorLevelRail } from './EditorLevelRail';
 import { LocalAssetExplorer } from './LocalAssetExplorer';
 import {
@@ -109,7 +115,7 @@ import {
   WallDraftSettings
 } from './MapEditorCanvas';
 import { MapEditorToolsPanel } from './MapEditorToolsPanel';
-import { MyEditorMapsModal, NewEditorMapModal } from './EditorMapsModal';
+import { MapSizeModal, MyEditorMapsModal, NewEditorMapModal } from './EditorMapsModal';
 
 /**
  * Modo Editor de Mapas a pantalla completa (Fases 1 y 2):
@@ -133,6 +139,7 @@ export const MapEditorApp: React.FC = () => {
 
   const [newMapModalOpen, setNewMapModalOpen] = useState(false);
   const [myMapsModalOpen, setMyMapsModalOpen] = useState(false);
+  const [mapSizeModalOpen, setMapSizeModalOpen] = useState(false);
   // Biblioteca avanzada plegada por defecto (se abre desde la barra de niveles o el panel contextual)
   const [leftPanelCollapsed, setLeftPanelCollapsed] = useState(true);
   const [rightPanelCollapsed, setRightPanelCollapsed] = useState(false);
@@ -581,6 +588,7 @@ export const MapEditorApp: React.FC = () => {
     cols: number;
     rows: number;
     pixelsPerGrid: number;
+    voidBackground?: boolean;
   }) => {
     await flushAutosaveNow();
     const created = await createAndSaveEditorMap(opts);
@@ -589,11 +597,63 @@ export const MapEditorApp: React.FC = () => {
     clearSelections();
     setMapDoc(created);
     setTerrainRevision((r) => r + 1);
+    setFloorBrushRevision((r) => r + 1);
     setCaveRevision((r) => r + 1);
     setNewMapModalOpen(false);
     await refreshSavedMapsList();
     showNotice(`Mapa «${created.name}» creado (${created.cols}×${created.rows}).`);
   };
+
+  const handleToggleVoidBackground = useCallback(
+    (enabled: boolean) => {
+      const curr = mapDocRef.current;
+      if (!curr) return;
+      pushUndoSnapshot();
+      const nextDoc: EditorMapRecord = { ...curr, voidBackground: enabled };
+      setMapDoc(nextDoc);
+      setTerrainRevision((r) => r + 1);
+      scheduleAutosave(nextDoc);
+      showNotice(
+        enabled
+          ? 'Fondo Vacío (negro) activado para mazmorras.'
+          : 'Fondo de terreno restaurado.'
+      );
+    },
+    [pushUndoSnapshot, scheduleAutosave, showNotice]
+  );
+
+  const handleResizeMapBySides = useCallback(
+    (deltas: ResizeSidesDelta) => {
+      const curr = mapDocRef.current;
+      if (!curr) return;
+      pushUndoSnapshot();
+      const resized = resizeEditorMapBySides(curr, deltas);
+      setMapDoc(resized);
+      setTerrainRevision((r) => r + 1);
+      setFloorBrushRevision((r) => r + 1);
+      setCaveRevision((r) => r + 1);
+      scheduleAutosave(resized);
+      showNotice(`Tamaño del mapa actualizado a ${resized.cols}×${resized.rows} casillas.`);
+    },
+    [pushUndoSnapshot, scheduleAutosave, showNotice]
+  );
+
+  const handleCropMapToContent = useCallback(() => {
+    const curr = mapDocRef.current;
+    if (!curr) return;
+    const cropped = cropEditorMapToContent(curr, 1);
+    if (!cropped) {
+      showNotice('El mapa está vacío: dibuja contenido antes de recortar.');
+      return;
+    }
+    pushUndoSnapshot();
+    setMapDoc(cropped);
+    setTerrainRevision((r) => r + 1);
+    setFloorBrushRevision((r) => r + 1);
+    setCaveRevision((r) => r + 1);
+    scheduleAutosave(cropped);
+    showNotice(`Mapa recortado al contenido (${cropped.cols}×${cropped.rows} casillas con 1 de margen).`);
+  }, [pushUndoSnapshot, scheduleAutosave, showNotice]);
 
   const handleOpenMap = async (id: string) => {
     await flushAutosaveNow();
@@ -753,6 +813,7 @@ export const MapEditorApp: React.FC = () => {
       );
       const nextDoc: EditorMapRecord = {
         ...curr,
+        ...(slotIndex === 0 ? { voidBackground: false } : {}),
         terrain: { ...curr.terrain, slots: nextSlots }
       };
       setMapDoc(nextDoc);
@@ -781,8 +842,10 @@ export const MapEditorApp: React.FC = () => {
     }
     pushUndoSnapshot();
     fillTerrainMap(mapDoc.terrain, idx);
+    const nextDoc: EditorMapRecord = { ...mapDoc, voidBackground: false };
+    setMapDoc(nextDoc);
     setTerrainRevision((r) => r + 1);
-    scheduleAutosave(mapDoc);
+    scheduleAutosave(nextDoc);
     showNotice(`Mapa rellenado con la Ranura ${idx + 1}.`);
   };
 
@@ -1491,6 +1554,18 @@ export const MapEditorApp: React.FC = () => {
             <FolderOpen className="w-3.5 h-3.5 text-amber-400" />
             <span>Mis mapas ({savedMaps.length})</span>
           </button>
+
+          {mapDoc && (
+            <button
+              type="button"
+              onClick={() => setMapSizeModalOpen(true)}
+              className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+              title="Añadir o quitar casillas por cada lado o recortar al contenido"
+            >
+              <Maximize2 className="w-3.5 h-3.5 text-sky-400" />
+              <span className="hidden md:inline">Tamaño del mapa</span>
+            </button>
+          )}
         </div>
 
         {/* Imán + Líneas de visión + Deshacer/Rehacer + autoguardado + Volver al tablero */}
@@ -1724,6 +1799,7 @@ export const MapEditorApp: React.FC = () => {
             onUpdateSlotScale={handleUpdateSlotScale}
             onClearTerrainSlot={handleClearTerrainSlot}
             onFillWholeMapWithActiveSlot={handleFillWholeMapWithActiveSlot}
+            onToggleVoidBackground={handleToggleVoidBackground}
             objectBrushSettings={objectBrushSettings}
             onChangeObjectBrushSettings={(patch) =>
               setObjectBrushSettings((prev) => ({ ...prev, ...patch }))
@@ -1810,6 +1886,17 @@ export const MapEditorApp: React.FC = () => {
         onDeleteMap={handleDeleteMap}
         onRequestNewMap={() => setNewMapModalOpen(true)}
       />
+      {mapDoc && (
+        <MapSizeModal
+          isOpen={mapSizeModalOpen}
+          cols={mapDoc.cols}
+          rows={mapDoc.rows}
+          pixelsPerGrid={mapDoc.pixelsPerGrid}
+          onClose={() => setMapSizeModalOpen(false)}
+          onResizeBySides={handleResizeMapBySides}
+          onCropToContent={handleCropMapToContent}
+        />
+      )}
     </div>
   );
 };

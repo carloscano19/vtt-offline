@@ -1947,7 +1947,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     triggerFitMapToView
   ]);
 
-  // Fondo (gris neutro claro + borde marcado si no hay textura base o falta permiso) y cuadrícula
+  // Fondo (vacío negro para mazmorras, textura base, o gris neutro claro + borde marcado) y cuadrícula
   const baseSlotRef = mapDoc.terrain.slots[0]?.assetRef || null;
   const baseSlotPath = baseSlotRef?.relativePath || '';
   const baseSlotGranted = Boolean(
@@ -1957,30 +1957,40 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     if (!pixiReady || !mapBgRef.current || !gridGfxRef.current) return;
     const mapW = mapDoc.cols * mapDoc.pixelsPerGrid;
     const mapH = mapDoc.rows * mapDoc.pixelsPerGrid;
-    const hasBaseTexture = Boolean(baseSlotPath) && baseSlotGranted;
+    const isVoid = Boolean(mapDoc.voidBackground);
+    const hasBaseTexture = !isVoid && Boolean(baseSlotPath) && baseSlotGranted;
+
+    if (terrainLayerRef.current) {
+      terrainLayerRef.current.visible = !isVoid;
+    }
 
     const bg = mapBgRef.current;
     bg.clear();
     // Sombra proyectada fuera del lienzo del mapa
     bg.rect(28, 28, mapW, mapH);
     bg.fill({ color: 0x020617, alpha: 0.72 });
-    // Superficie del mapa: gris neutro claro si la ranura base no tiene textura
+    // Superficie del mapa: negro profundo en modo Vacío (mazmorras), o gris neutro claro si no hay textura base
     bg.rect(0, 0, mapW, mapH);
-    bg.fill({ color: hasBaseTexture ? 0x1e293b : 0xd1d5db, alpha: 1 });
+    bg.fill({ color: isVoid ? 0x05070d : hasBaseTexture ? 0x1e293b : 0xd1d5db, alpha: 1 });
     // Borde marcado alrededor del mapa para distinguir claramente dónde empieza y acaba
     const borderW = Math.max(12, Math.round(mapDoc.pixelsPerGrid * 0.08));
     bg.rect(-borderW / 2, -borderW / 2, mapW + borderW, mapH + borderW);
     bg.stroke({ color: 0x0f172a, width: borderW * 1.6, alpha: 0.95 });
     bg.rect(0, 0, mapW, mapH);
-    bg.stroke({ color: hasBaseTexture ? 0x94a3b8 : 0x334155, width: borderW, alpha: 0.95 });
+    bg.stroke({
+      color: isVoid ? 0x475569 : hasBaseTexture ? 0x94a3b8 : 0x334155,
+      width: borderW,
+      alpha: 0.95
+    });
 
     const grid = gridGfxRef.current;
     grid.clear();
     grid.visible = mapDoc.showGrid;
-    const majorColor = hasBaseTexture ? 0xe2e8f0 : 0x334155;
-    const minorColor = hasBaseTexture ? 0x94a3b8 : 0x64748b;
-    const majorAlpha = hasBaseTexture ? 0.36 : 0.42;
-    const minorAlpha = hasBaseTexture ? 0.22 : 0.26;
+    const darkSurface = isVoid || hasBaseTexture;
+    const majorColor = darkSurface ? 0xe2e8f0 : 0x334155;
+    const minorColor = darkSurface ? 0x94a3b8 : 0x64748b;
+    const majorAlpha = isVoid ? 0.28 : hasBaseTexture ? 0.36 : 0.42;
+    const minorAlpha = isVoid ? 0.14 : hasBaseTexture ? 0.22 : 0.26;
     if (mapDoc.showGrid) {
       const step = mapDoc.pixelsPerGrid;
       for (let c = 1; c < mapDoc.cols; c++) {
@@ -2007,12 +2017,13 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     // Borde exterior sobre la capa de cuadrícula para que nunca quede tapado por el terreno
     grid.rect(0, 0, mapW, mapH);
     grid.stroke({
-      color: hasBaseTexture ? 0xcbd5e1 : 0x1e293b,
+      color: darkSurface ? 0xcbd5e1 : 0x1e293b,
       width: Math.max(10, Math.round(mapDoc.pixelsPerGrid * 0.06)),
       alpha: 0.92
     });
   }, [
     pixiReady,
+    mapDoc.voidBackground,
     mapDoc.cols,
     mapDoc.rows,
     mapDoc.pixelsPerGrid,

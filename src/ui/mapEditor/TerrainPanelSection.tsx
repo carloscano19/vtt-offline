@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Eraser,
   Image as ImageIcon,
+  Moon,
   PaintBucket,
   Paintbrush,
   Pipette,
@@ -37,6 +38,7 @@ export interface TerrainPanelSectionProps {
   onUpdateSlotScale: (slotIndex: number, scale: number) => void;
   onClearTerrainSlot: (slotIndex: number) => void;
   onFillWholeMapWithActiveSlot: () => void;
+  onToggleVoidBackground?: (enabled: boolean) => void;
   terrainAssets: readonly EditorAssetRecord[];
   folderHandles: Readonly<Record<string, EditorDirectoryHandleLike | undefined>>;
 }
@@ -110,6 +112,7 @@ export const TerrainPanelSection: React.FC<TerrainPanelSectionProps> = ({
   onUpdateSlotScale,
   onClearTerrainSlot,
   onFillWholeMapWithActiveSlot,
+  onToggleVoidBackground,
   terrainAssets,
   folderHandles
 }) => {
@@ -182,14 +185,16 @@ export const TerrainPanelSection: React.FC<TerrainPanelSectionProps> = ({
         <div className="text-slate-300">{guide.actionHint}</div>
       </div>
 
-      {/* 3. ACCIÓN PRINCIPAL: en Suelo base -> botón grande "Rellenar todo"; en ranuras 2..8 -> Pincel + herramientas */}
+      {/* 3. ACCIÓN PRINCIPAL: en Suelo base -> botón grande "Rellenar todo" + opción "Vacío (negro)" para mazmorras */}
       {isBaseSelected ? (
         <div className="space-y-2 rounded-lg bg-slate-950/75 border border-slate-800 p-2.5">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold text-emerald-300 uppercase tracking-wide">
               Suelo base (Ranura 1)
             </span>
-            <span className="text-[10px] text-slate-400">Cubre todo el mapa</span>
+            <span className="text-[10px] text-slate-400">
+              {mapDoc.voidBackground ? 'Vacío negro' : 'Cubre todo el mapa'}
+            </span>
           </div>
           <button
             type="button"
@@ -199,8 +204,32 @@ export const TerrainPanelSection: React.FC<TerrainPanelSectionProps> = ({
             <PaintBucket className="w-4 h-4" />
             <span>Rellenar todo</span>
           </button>
+
+          {onToggleVoidBackground && (
+            <button
+              type="button"
+              onClick={() => onToggleVoidBackground(!mapDoc.voidBackground)}
+              aria-pressed={Boolean(mapDoc.voidBackground)}
+              className={`w-full py-1.5 px-2.5 rounded-lg border text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                mapDoc.voidBackground
+                  ? 'bg-slate-800 border-amber-400 text-amber-200 shadow'
+                  : 'bg-slate-950 hover:bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
+              }`}
+              title="Alternativa al terreno base para mazmorras: fondo negro vacío y suelos pintados en el nivel 3 o con Habitación"
+            >
+              <Moon className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {mapDoc.voidBackground
+                  ? 'Fondo: Vacío (negro) activo'
+                  : 'Usar fondo Vacío (negro · mazmorras)'}
+              </span>
+            </button>
+          )}
+
           <p className="text-[10px] text-slate-400 leading-snug">
-            Para pintar caminos de tierra, hierba o agua sobre este suelo, selecciona la <strong>Ranura 2</strong> abajo.
+            {mapDoc.voidBackground
+              ? 'Modo mazmorra: el fondo es negro. Pinta el suelo de cada sala en el nivel 3 o crea habitaciones en el nivel 4.'
+              : 'Para pintar caminos de tierra, hierba o agua sobre este suelo, selecciona la Ranura 2 abajo.'}
           </p>
         </div>
       ) : (
