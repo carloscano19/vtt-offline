@@ -16,10 +16,12 @@ import {
   cloneLiquidData,
   createEmptyLiquidData
 } from './liquidEngine';
+import { sanitizeLightHexColor } from './lightEngine';
 import type {
   EditorAssetRef,
   EditorCaveData,
   EditorFloorTileCell,
+  EditorLightSource,
   EditorMapTerrainData,
   EditorObjectInstance,
   EditorPathShape,
@@ -279,6 +281,27 @@ export function cloneEditorObjects(
   }));
 }
 
+export function cloneEditorLights(
+  lights: readonly EditorLightSource[] | undefined
+): EditorLightSource[] {
+  return (lights || []).map((l) => {
+    const bright = Number.isFinite(l.brightRadiusCells) && l.brightRadiusCells > 0 ? l.brightRadiusCells : 3;
+    const dim = Number.isFinite(l.dimRadiusCells) && l.dimRadiusCells >= bright ? l.dimRadiusCells : Math.max(bright, 6);
+    return {
+      id: l.id,
+      x: Number(l.x) || 0,
+      y: Number(l.y) || 0,
+      color: sanitizeLightHexColor(l.color),
+      brightRadiusCells: bright,
+      dimRadiusCells: dim,
+      intensity: Number.isFinite(l.intensity) ? Math.max(0.1, Math.min(2, l.intensity)) : 1,
+      flicker: Boolean(l.flicker),
+      shadows: l.shadows !== false,
+      ...(l.label ? { label: l.label } : {})
+    };
+  });
+}
+
 export function cloneEditorMapDocument(doc: EditorMapRecord): EditorMapRecord {
   return {
     id: doc.id,
@@ -300,6 +323,7 @@ export function cloneEditorMapDocument(doc: EditorMapRecord): EditorMapRecord {
     caves: cloneEditorCaveData(doc.caves, doc.cols, doc.rows),
     portals: cloneEditorPortals(doc.portals),
     objects: cloneEditorObjects(doc.objects),
+    lights: cloneEditorLights(doc.lights),
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt
   };
@@ -349,6 +373,7 @@ export function createEditorMapDocument(options: CreateEditorMapOptions = {}): E
     caves: createEmptyCaveData(cols, rows),
     portals: [],
     objects: [],
+    lights: [],
     createdAt: now,
     updatedAt: now
   };

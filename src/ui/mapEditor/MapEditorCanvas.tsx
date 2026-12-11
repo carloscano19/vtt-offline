@@ -9,11 +9,12 @@ import {
   Texture,
   TilingSprite
 } from 'pixi.js';
-import { AlertTriangle, Crosshair, Eye, FolderKey, Grid as GridIcon, Magnet, Sparkles, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { AlertTriangle, Crosshair, Eye, FolderKey, Grid as GridIcon, Magnet, Moon, Sparkles, X, ZoomIn, ZoomOut } from 'lucide-react';
 import type {
   EditorAssetRef,
   EditorFloorTileCell,
   EditorLevelId,
+  EditorLightSource,
   EditorLiquidType,
   EditorMapRecord,
   EditorObjectInstance,
@@ -113,6 +114,16 @@ import {
   getObjectLayerForLevel
 } from '../../modules/mapEditor/editorLevels';
 import {
+  collectLightBlockerSegments,
+  computeLightFlickerFactor,
+  computeLightVisibilityPolygon,
+  createEditorLight,
+  deleteLightById,
+  findTopmostLightAt,
+  hexToRgbTuple,
+  setLightPosition
+} from '../../modules/mapEditor/lightEngine';
+import {
   applyLiquidBrushStamp,
   applyLiquidBrushStroke,
   createEmptyLiquidData,
@@ -177,6 +188,8 @@ export type MapEditorToolId =
   | 'object_brush'
   | 'object_place'
   | 'object_select'
+  | 'light_place'
+  | 'light_select'
   | 'lights_placeholder';
 
 export interface TerrainBrushSettings {
@@ -197,6 +210,15 @@ export interface LiquidBrushSettings {
   sizeCells: number;
   hardness: number;
   opacity: number;
+}
+
+export interface LightDraftSettings {
+  color: string;
+  brightRadiusCells: number;
+  dimRadiusCells: number;
+  intensity: number;
+  flicker: boolean;
+  shadows: boolean;
 }
 
 export interface FloorPatternDraftSettings {
@@ -256,17 +278,22 @@ export interface MapEditorCanvasProps {
   wallSettings: WallDraftSettings;
   caveSettings: CaveBrushSettings;
   portalSettings: PortalDraftSettings;
+  lightSettings: LightDraftSettings;
+  previewDarkness: boolean;
+  onTogglePreviewDarkness: () => void;
   selectedPatternId: string | null;
   selectedPathId: string | null;
   selectedWallId: string | null;
   selectedWallVertexIndex: number | null;
   selectedPortalId: string | null;
   selectedObjectIds: string[];
+  selectedLightId: string | null;
   onSelectPattern: (id: string | null) => void;
   onSelectPath: (id: string | null) => void;
   onSelectWall: (id: string | null, vertexIndex?: number | null) => void;
   onSelectPortal: (id: string | null) => void;
   onSelectObjects: (ids: string[]) => void;
+  onSelectLight: (id: string | null) => void;
   onPickTerrainSlot: (slotIndex: number) => void;
   onBeforeMutate: () => void;
   onTerrainMutated: () => void;
@@ -280,6 +307,7 @@ export interface MapEditorCanvasProps {
   onCreateRoom?: (floorPattern: FloorPatternShape | null, wall: EditorWallShape) => void;
   onPortalsChange: (nextPortals: EditorPortalShape[], recordUndo?: boolean) => void;
   onObjectsChange: (nextObjects: EditorObjectInstance[], recordUndo?: boolean) => void;
+  onLightsChange: (nextLights: EditorLightSource[], recordUndo?: boolean) => void;
   onToggleGrid: () => void;
   onToggleSnap: () => void;
   onToggleLineOfSight: () => void;
@@ -399,17 +427,22 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   wallSettings,
   caveSettings,
   portalSettings,
+  lightSettings,
+  previewDarkness,
+  onTogglePreviewDarkness,
   selectedPatternId,
   selectedPathId,
   selectedWallId,
   selectedWallVertexIndex,
   selectedPortalId,
   selectedObjectIds,
+  selectedLightId,
   onSelectPattern,
   onSelectPath,
   onSelectWall,
   onSelectPortal,
   onSelectObjects,
+  onSelectLight,
   onPickTerrainSlot,
   onBeforeMutate,
   onTerrainMutated,
@@ -423,6 +456,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   onCreateRoom,
   onPortalsChange,
   onObjectsChange,
+  onLightsChange,
   onToggleGrid,
   onToggleSnap,
   onToggleLineOfSight,
@@ -481,6 +515,19 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const portalsLayerRef = useRef<Container | null>(null);
   const portalGhostLayerRef = useRef<Container | null>(null);
   const objectGhostLayerRef = useRef<Container | null>(null);
+  const lightingLayerRef = useRef<Container | null>(null);
+  const lightingRuntimeRef = useRef<{
+    darkCanvas: HTMLCanvasElement;
+    darkCtx: CanvasRenderingContext2D;
+    darkTexture: Texture;
+    darkSprite: Sprite;
+    glowCanvas: HTMLCanvasElement;
+    glowCtx: CanvasRenderingContext2D;
+    glowTexture: Texture;
+    glowSprite: Sprite;
+    width: number;
+    height: number;
+  } | null>(null);
   const patternTempTexturesRef = useRef<Texture[]>([]);
   const gridGfxRef = useRef<Graphics | null>(null);
   const losOverlayGfxRef = useRef<Graphics | null>(null);
@@ -542,6 +589,10 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   caveSettingsRef.current = caveSettings;
   const portalSettingsRef = useRef(portalSettings);
   portalSettingsRef.current = portalSettings;
+  const lightSettingsRef = useRef(lightSettings);
+  lightSettingsRef.current = lightSettings;
+  const previewDarknessRef = useRef(previewDarkness);
+  previewDarknessRef.current = previewDarkness;
   const selectedPatternIdRef = useRef(selectedPatternId);
   selectedPatternIdRef.current = selectedPatternId;
   const selectedPathIdRef = useRef(selectedPathId);
@@ -554,6 +605,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   selectedPortalIdRef.current = selectedPortalId;
   const selectedObjectIdsRef = useRef<string[]>(selectedObjectIds);
   selectedObjectIdsRef.current = selectedObjectIds;
+  const selectedLightIdRef = useRef(selectedLightId);
+  selectedLightIdRef.current = selectedLightId;
   const folderHandlesRef = useRef(folderHandles);
   folderHandlesRef.current = folderHandles;
 
@@ -648,6 +701,12 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     y0: number;
     x1: number;
     y1: number;
+  } | null>(null);
+
+  const lightDragRef = useRef<{
+    lightId: string;
+    initialLights: EditorLightSource[];
+    pushedUndo: boolean;
   } | null>(null);
 
   const hoverWorldRef = useRef<EditorPoint2D | null>(null);
@@ -758,6 +817,171 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       liquidRuntimeRef.current = null;
     }
   }, []);
+
+  const disposeLightingRuntime = useCallback(() => {
+    const rt = lightingRuntimeRef.current;
+    if (rt) {
+      try {
+        rt.darkSprite.destroy();
+        rt.darkTexture.destroy(true);
+        rt.glowSprite.destroy();
+        rt.glowTexture.destroy(true);
+      } catch {
+        // ignore
+      }
+      lightingRuntimeRef.current = null;
+    }
+  }, []);
+
+  const redrawLightingPreview = useCallback(
+    (timeSec = 0) => {
+      const layer = lightingLayerRef.current;
+      if (!layer) return;
+      const doc = mapDocRef.current;
+      const showDark = previewDarknessRef.current;
+      const lights = doc.lights || [];
+
+      if (!showDark) {
+        if (lightingRuntimeRef.current) {
+          lightingRuntimeRef.current.darkSprite.visible = false;
+          lightingRuntimeRef.current.glowSprite.visible = false;
+        }
+        return;
+      }
+
+      const mapW = Math.max(1, doc.cols * doc.pixelsPerGrid);
+      const mapH = Math.max(1, doc.rows * doc.pixelsPerGrid);
+      const maxDim = 960;
+      const scale = Math.min(1, maxDim / Math.max(mapW, mapH));
+      const cw = Math.max(64, Math.round(mapW * scale));
+      const ch = Math.max(64, Math.round(mapH * scale));
+
+      let rt = lightingRuntimeRef.current;
+      if (!rt || rt.width !== cw || rt.height !== ch) {
+        disposeLightingRuntime();
+        const darkCanvas = document.createElement('canvas');
+        darkCanvas.width = cw;
+        darkCanvas.height = ch;
+        const darkCtx = darkCanvas.getContext('2d');
+        const glowCanvas = document.createElement('canvas');
+        glowCanvas.width = cw;
+        glowCanvas.height = ch;
+        const glowCtx = glowCanvas.getContext('2d');
+        if (!darkCtx || !glowCtx) return;
+
+        const darkTexture = Texture.from(darkCanvas);
+        const glowTexture = Texture.from(glowCanvas);
+        try {
+          darkTexture.source.style.scaleMode = 'linear';
+          glowTexture.source.style.scaleMode = 'linear';
+        } catch {
+          // ignore
+        }
+
+        const darkSprite = new Sprite(darkTexture);
+        const glowSprite = new Sprite(glowTexture);
+        glowSprite.blendMode = 'add';
+        layer.addChild(darkSprite);
+        layer.addChild(glowSprite);
+
+        rt = {
+          darkCanvas,
+          darkCtx,
+          darkTexture,
+          darkSprite,
+          glowCanvas,
+          glowCtx,
+          glowTexture,
+          glowSprite,
+          width: cw,
+          height: ch
+        };
+        lightingRuntimeRef.current = rt;
+      }
+
+      const { darkCtx, glowCtx } = rt;
+      const blockers = collectLightBlockerSegments(doc);
+
+      darkCtx.save();
+      darkCtx.globalCompositeOperation = 'source-over';
+      darkCtx.clearRect(0, 0, cw, ch);
+      darkCtx.fillStyle = 'rgba(3, 6, 18, 0.86)';
+      darkCtx.fillRect(0, 0, cw, ch);
+
+      glowCtx.save();
+      glowCtx.globalCompositeOperation = 'source-over';
+      glowCtx.clearRect(0, 0, cw, ch);
+
+      for (const light of lights) {
+        const flickerMul = light.flicker ? computeLightFlickerFactor(light.id, timeSec) : 1;
+        const brightPx = light.brightRadiusCells * doc.pixelsPerGrid * flickerMul;
+        const dimPx = Math.max(brightPx, light.dimRadiusCells * doc.pixelsPerGrid * flickerMul);
+        const poly = computeLightVisibilityPolygon(
+          { x: light.x, y: light.y },
+          dimPx,
+          light.shadows !== false ? blockers : [],
+          48
+        );
+        if (poly.length < 3) continue;
+
+        const lx = light.x * scale;
+        const ly = light.y * scale;
+        const rBright = Math.max(1, brightPx * scale);
+        const rDim = Math.max(rBright + 1, dimPx * scale);
+        const brightStop = Math.max(0.05, Math.min(0.95, rBright / rDim));
+
+        const traceClip = (ctx: CanvasRenderingContext2D) => {
+          ctx.beginPath();
+          ctx.moveTo(poly[0].x * scale, poly[0].y * scale);
+          for (let i = 1; i < poly.length; i++) {
+            ctx.lineTo(poly[i].x * scale, poly[i].y * scale);
+          }
+          ctx.closePath();
+          ctx.clip();
+        };
+
+        darkCtx.save();
+        traceClip(darkCtx);
+        darkCtx.globalCompositeOperation = 'destination-out';
+        const holeGrad = darkCtx.createRadialGradient(lx, ly, 0, lx, ly, rDim);
+        const peakClear = Math.min(1, 0.72 + light.intensity * 0.28);
+        holeGrad.addColorStop(0, `rgba(0,0,0,${peakClear.toFixed(3)})`);
+        holeGrad.addColorStop(brightStop, `rgba(0,0,0,${(peakClear * 0.92).toFixed(3)})`);
+        holeGrad.addColorStop(1, 'rgba(0,0,0,0)');
+        darkCtx.fillStyle = holeGrad;
+        darkCtx.fillRect(lx - rDim - 2, ly - rDim - 2, rDim * 2 + 4, rDim * 2 + 4);
+        darkCtx.restore();
+
+        const [cr, cg, cb] = hexToRgbTuple(light.color);
+        const glowAlpha = Math.min(0.45, 0.16 * light.intensity * flickerMul);
+        glowCtx.save();
+        traceClip(glowCtx);
+        glowCtx.globalCompositeOperation = 'lighter';
+        const tintGrad = glowCtx.createRadialGradient(lx, ly, 0, lx, ly, rDim);
+        tintGrad.addColorStop(0, `rgba(${cr},${cg},${cb},${glowAlpha.toFixed(3)})`);
+        tintGrad.addColorStop(brightStop, `rgba(${cr},${cg},${cb},${(glowAlpha * 0.65).toFixed(3)})`);
+        tintGrad.addColorStop(1, `rgba(${cr},${cg},${cb},0)`);
+        glowCtx.fillStyle = tintGrad;
+        glowCtx.fillRect(lx - rDim - 2, ly - rDim - 2, rDim * 2 + 4, rDim * 2 + 4);
+        glowCtx.restore();
+      }
+
+      darkCtx.restore();
+      glowCtx.restore();
+
+      rt.darkTexture.source.update();
+      rt.glowTexture.source.update();
+      rt.darkSprite.position.set(0, 0);
+      rt.darkSprite.width = mapW;
+      rt.darkSprite.height = mapH;
+      rt.darkSprite.visible = true;
+      rt.glowSprite.position.set(0, 0);
+      rt.glowSprite.width = mapW;
+      rt.glowSprite.height = mapH;
+      rt.glowSprite.visible = true;
+    },
+    [disposeLightingRuntime]
+  );
 
   const redrawLiquidSurface = useCallback((phaseRad = 0) => {
     const layer = liquidLayerRef.current;
@@ -1805,7 +2029,49 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       previewContainer.visible = false;
     }
 
-    // 5. Indicador de imán activo
+    // 5. Indicadores de Luces (visibles en Nivel 7 o cuando hay una luz seleccionada)
+    const lightsList = doc.lights || [];
+    const showLightHandles =
+      activeLevelRef.current === 7 ||
+      activeToolRef.current === 'light_place' ||
+      activeToolRef.current === 'light_select';
+    if (showLightHandles) {
+      const markerR = Math.max(12, 13 / zoom);
+      for (const light of lightsList) {
+        const isSel = light.id === selectedLightIdRef.current;
+        const hexNum = Number.parseInt(light.color.replace('#', ''), 16) || 0xff9e3d;
+
+        if (isSel) {
+          const brightR = light.brightRadiusCells * doc.pixelsPerGrid;
+          const dimR = light.dimRadiusCells * doc.pixelsPerGrid;
+          g.circle(light.x, light.y, dimR);
+          g.stroke({ color: hexNum, width: invStroke * 1.1, alpha: 0.48 });
+          g.circle(light.x, light.y, brightR);
+          g.stroke({ color: hexNum, width: invStroke * 1.4, alpha: 0.85 });
+        }
+
+        g.circle(light.x, light.y, markerR * 1.45);
+        g.fill({ color: hexNum, alpha: isSel ? 0.38 : 0.22 });
+        g.circle(light.x, light.y, markerR * 0.72);
+        g.fill({ color: hexNum, alpha: 0.96 });
+        g.stroke({ color: isSel ? 0xffffff : 0x0f172a, width: invStroke * (isSel ? 1.5 : 1) });
+      }
+
+      if (activeToolRef.current === 'light_place' && hoverWorldRef.current && !spaceRef.current) {
+        const ls = lightSettingsRef.current;
+        const hexNum = Number.parseInt(ls.color.replace('#', ''), 16) || 0xff9e3d;
+        const brightR = ls.brightRadiusCells * doc.pixelsPerGrid;
+        const dimR = ls.dimRadiusCells * doc.pixelsPerGrid;
+        g.circle(hoverWorldRef.current.x, hoverWorldRef.current.y, dimR);
+        g.stroke({ color: hexNum, width: invStroke, alpha: 0.38 });
+        g.circle(hoverWorldRef.current.x, hoverWorldRef.current.y, brightR);
+        g.stroke({ color: hexNum, width: invStroke * 1.2, alpha: 0.72 });
+        g.circle(hoverWorldRef.current.x, hoverWorldRef.current.y, markerR * 0.6);
+        g.fill({ color: hexNum, alpha: 0.8 });
+      }
+    }
+
+    // 6. Indicador de imán activo
     if (snapIndicatorRef.current && doc.snapToGrid) {
       const sp = snapIndicatorRef.current;
       const r = Math.max(6, 7 / zoom);
@@ -1896,6 +2162,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         const objectGhostLayer = new Container();
         objectGhostLayer.label = 'ObjectGhostPreviewLayer';
 
+        const lightingLayer = new Container();
+        lightingLayer.label = 'LightingLayer';
+
         const gridGfx = new Graphics();
         const losOverlayGfx = new Graphics();
         const brushPreviewContainer = new Container();
@@ -1930,6 +2199,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         world.addChild(pathsLayer);
         world.addChild(pathLiveLayer);
         world.addChild(objectGhostLayer);
+        world.addChild(lightingLayer);
         world.addChild(gridGfx);
         world.addChild(losOverlayGfx);
         world.addChild(brushPreviewContainer);
@@ -1955,6 +2225,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         portalsLayerRef.current = portalsLayer;
         portalGhostLayerRef.current = portalGhostLayer;
         objectGhostLayerRef.current = objectGhostLayer;
+        lightingLayerRef.current = lightingLayer;
         gridGfxRef.current = gridGfx;
         losOverlayGfxRef.current = losOverlayGfx;
         brushPreviewContainerRef.current = brushPreviewContainer;
@@ -1973,6 +2244,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       destroyed = true;
       disposeSlotGrids();
       disposeLiquidRuntime();
+      disposeLightingRuntime();
       for (const t of patternTempTexturesRef.current) {
         try {
           t.destroy(true);
@@ -1991,7 +2263,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       }
       setPixiReady(false);
     };
-  }, [disposeSlotGrids, disposeLiquidRuntime, fitMapToView]);
+  }, [disposeSlotGrids, disposeLiquidRuntime, disposeLightingRuntime, fitMapToView]);
 
   const triggerFitMapToView = useCallback(() => {
     fitMapToView();
@@ -2959,6 +3231,34 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       .catch(() => {});
   }, [pixiReady, pathSettings.assetRef, folderHandles, textureReloadVersion, redrawLivePathPreview, redrawOverlay]);
 
+  // Sincronizar oscuridad + luces bloqueadas por paredes (con parpadeo de antorcha si hay luces con flicker)
+  useEffect(() => {
+    if (!pixiReady) return;
+    redrawLightingPreview(0);
+
+    const hasFlicker =
+      previewDarkness && (mapDoc.lights || []).some((l) => Boolean(l.flicker));
+    if (!hasFlicker) return;
+
+    const startMs = Date.now();
+    const intervalId = window.setInterval(() => {
+      redrawLightingPreview((Date.now() - startMs) / 1000);
+    }, 95);
+    return () => window.clearInterval(intervalId);
+  }, [
+    pixiReady,
+    previewDarkness,
+    mapDoc.id,
+    mapDoc.cols,
+    mapDoc.rows,
+    mapDoc.pixelsPerGrid,
+    mapDoc.lights,
+    mapDoc.walls,
+    mapDoc.caves,
+    mapDoc.portals,
+    redrawLightingPreview
+  ]);
+
   useEffect(() => {
     redrawLineOfSightOverlay();
   }, [pixiReady, mapDoc.showLineOfSight, mapDoc.walls, mapDoc.caves, mapDoc.portals, redrawLineOfSightOverlay]);
@@ -2978,12 +3278,16 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     selectedWallVertexIndex,
     selectedPortalId,
     selectedObjectIds,
+    selectedLightId,
     activeTool,
     activeLevel,
     brushSettings,
     objectBrushSettings,
     caveSettings,
     portalSettings,
+    lightSettings,
+    previewDarkness,
+    mapDoc.lights,
     mapDoc.snapToGrid,
     redrawOverlay
   ]);
@@ -3242,6 +3546,15 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
         const doc = mapDocRef.current;
+        if (
+          selectedLightIdRef.current &&
+          (activeToolRef.current === 'light_select' || activeToolRef.current === 'light_place')
+        ) {
+          const next = deleteLightById(doc.lights || [], selectedLightIdRef.current);
+          onSelectLight(null);
+          onLightsChange(next, true);
+          return;
+        }
         if (selectedObjectIdsRef.current.length > 0 && activeToolRef.current === 'object_select') {
           const next = deleteObjectsByIds(doc.objects || [], selectedObjectIdsRef.current);
           onSelectObjects([]);
@@ -3310,11 +3623,13 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     onCreateRoom,
     onPortalsChange,
     onObjectsChange,
+    onLightsChange,
     onSelectPattern,
     onSelectPath,
     onSelectWall,
     onSelectPortal,
     onSelectObjects,
+    onSelectLight,
     onToggleGrid,
     onToggleSnap,
     onToggleLineOfSight,
@@ -3792,6 +4107,60 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     }
 
     if (e.button !== 0) return;
+
+    // ── LUCES (Nivel 7: colocar con 1 clic o seleccionar y mover) ─────────────
+    if (tool === 'light_place') {
+      const lights = doc.lights || [];
+      const hitR = Math.max(24, 20 / Math.max(0.05, cameraRef.current.zoom));
+      const existingHit = findTopmostLightAt(lights, rawWorld.x, rawWorld.y, hitR);
+      if (existingHit) {
+        onSelectLight(existingHit.id);
+        e.currentTarget.setPointerCapture(e.pointerId);
+        lightDragRef.current = {
+          lightId: existingHit.id,
+          initialLights: lights,
+          pushedUndo: false
+        };
+        redrawOverlay();
+        return;
+      }
+
+      const pt = doc.snapToGrid ? resolveInteractivePoint(rawWorld) : rawWorld;
+      const ls = lightSettingsRef.current;
+      const created = createEditorLight({
+        x: pt.x,
+        y: pt.y,
+        color: ls.color,
+        brightRadiusCells: ls.brightRadiusCells,
+        dimRadiusCells: ls.dimRadiusCells,
+        intensity: ls.intensity,
+        flicker: ls.flicker,
+        shadows: ls.shadows
+      });
+      onLightsChange([...lights, created], true);
+      onSelectLight(created.id);
+      redrawOverlay();
+      return;
+    }
+
+    if (tool === 'light_select') {
+      const lights = doc.lights || [];
+      const hitR = Math.max(28, 22 / Math.max(0.05, cameraRef.current.zoom));
+      const hit = findTopmostLightAt(lights, rawWorld.x, rawWorld.y, hitR);
+      if (hit) {
+        onSelectLight(hit.id);
+        e.currentTarget.setPointerCapture(e.pointerId);
+        lightDragRef.current = {
+          lightId: hit.id,
+          initialLights: lights,
+          pushedUndo: false
+        };
+      } else {
+        onSelectLight(null);
+      }
+      redrawOverlay();
+      return;
+    }
 
     // ── PINCEL DE OBJETOS EN TIEMPO REAL (siembra inmediata al arrastrar; 1 solo paso de deshacer) ──
     if (tool === 'object_brush') {
@@ -4473,6 +4842,19 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       return;
     }
 
+    if (lightDragRef.current) {
+      const drag = lightDragRef.current;
+      if (!drag.pushedUndo) {
+        onBeforeMutate();
+        drag.pushedUndo = true;
+      }
+      const pt = doc.snapToGrid ? resolveInteractivePoint(rawWorld) : rawWorld;
+      const nextLights = setLightPosition(drag.initialLights, drag.lightId, pt.x, pt.y);
+      onLightsChange(nextLights, false);
+      redrawOverlay();
+      return;
+    }
+
     if (objectStrokeRef.current) {
       const stroke = objectStrokeRef.current;
       const obs = objectBrushSettingsRef.current;
@@ -4840,6 +5222,12 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       return;
     }
 
+    if (lightDragRef.current) {
+      lightDragRef.current = null;
+      redrawOverlay();
+      return;
+    }
+
     if (objectStrokeRef.current) {
       objectStrokeRef.current = null;
       redrawOverlay();
@@ -5194,7 +5582,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       activeTool === 'room_poly' ||
       activeTool === 'portal_place' ||
       activeTool === 'object_brush' ||
-      activeTool === 'object_place'
+      activeTool === 'object_place' ||
+      activeTool === 'light_place'
     ? 'cursor-crosshair'
     : activeTool === 'terrain_eyedropper' || activeTool === 'terrain_fill'
     ? 'cursor-copy'
@@ -5470,6 +5859,20 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           >
             <Magnet className="w-3.5 h-3.5" />
             <span>Imán</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onTogglePreviewDarkness}
+            className={`px-2 py-1 rounded flex items-center gap-1 text-[11px] font-medium cursor-pointer transition-colors ${
+              previewDarkness
+                ? 'bg-amber-600/40 text-amber-100 border border-amber-400/80'
+                : 'hover:bg-slate-800 text-slate-400 border border-transparent'
+            }`}
+            title="Oscurecer el mapa para previsualizar cómo iluminan las luces"
+          >
+            <Moon className="w-3.5 h-3.5" />
+            <span>Ver oscuridad</span>
           </button>
 
           <button

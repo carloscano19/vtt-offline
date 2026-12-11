@@ -205,6 +205,35 @@ export interface EditorLiquidData {
   animateInEditor: boolean;
 }
 
+export interface EditorLightSource {
+  id: string;
+  /** Posición en coordenadas del mundo (px). En .dd2vtt se exporta como position = { x/ppg, y/ppg }. */
+  x: number;
+  y: number;
+  /** Color hexadecimal #rrggbb (p. ej. '#ffae42'). */
+  color: string;
+  /** Radio de luz brillante en casillas. */
+  brightRadiusCells: number;
+  /** Radio total de penumbra en casillas (>= brightRadiusCells; equivale a `range` en .dd2vtt). */
+  dimRadiusCells: number;
+  /** Intensidad (0.1..2.0, por defecto 1.0). */
+  intensity: number;
+  /** Parpadeo suave tipo antorcha opcional. */
+  flicker: boolean;
+  /** Si es true (por defecto), las paredes de visión y puertas cerradas bloquean esta luz. */
+  shadows: boolean;
+  label?: string;
+}
+
+/** Entrada estándar del campo `lights` del formato Universal VTT (.dd2vtt). */
+export interface Dd2vttLightEntry {
+  position: { x: number; y: number };
+  range: number;
+  intensity: number;
+  color: string;
+  shadows: boolean;
+}
+
 export interface EditorMapRecord {
   id: string;
   name: string;
@@ -230,6 +259,8 @@ export interface EditorMapRecord {
   portals?: EditorPortalShape[];
   /** Objetos del Nivel 2 (exterior) y Nivel 5 (interior). */
   objects?: EditorObjectInstance[];
+  /** Fuentes de luz del Nivel 7 (compatibles con .dd2vtt `lights`). */
+  lights?: EditorLightSource[];
   createdAt: number;
   updatedAt: number;
 }

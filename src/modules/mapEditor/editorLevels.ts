@@ -80,10 +80,9 @@ export const EDITOR_LEVELS: readonly EditorLevelDefinition[] = [
     id: 7,
     shortName: 'Luces',
     title: '7. Luces',
-    helpLine: 'Iluminación dinámica y ambiente (próximamente)',
-    defaultTool: 'lights_placeholder',
-    assetToolType: null,
-    comingSoon: true
+    helpLine: 'Coloca antorchas, lámparas y luces dinámicas bloqueadas por las paredes',
+    defaultTool: 'light_place',
+    assetToolType: null
   }
 ];
 
@@ -134,7 +133,7 @@ export function getLevelForTool(
   )
     return 4;
   if (tool.startsWith('path_') || tool === 'liquid_brush') return 6;
-  if (tool === 'lights_placeholder') return 7;
+  if (tool === 'light_place' || tool === 'light_select' || tool === 'lights_placeholder') return 7;
   return currentLevel;
 }
 

@@ -316,11 +316,17 @@ export function resizeEditorMapBySides(
     bounds: [shiftPoint(portal.bounds[0], dx, dy), shiftPoint(portal.bounds[1], dx, dy)]
   }));
 
-  // 8. Desplazar Objetos (exterior e interior)
+  // 8. Desplazar Objetos (exterior e interior) y Luces
   cloned.objects = (cloned.objects || []).map((obj) => ({
     ...obj,
     x: obj.x + dx,
     y: obj.y + dy
+  }));
+
+  cloned.lights = (cloned.lights || []).map((l) => ({
+    ...l,
+    x: l.x + dx,
+    y: l.y + dy
   }));
 
   // 9. Desplazar y remapear Cuevas
@@ -420,6 +426,10 @@ export function computeMapContentBoundsCells(doc: EditorMapRecord): ContentBound
     const { halfW, halfH } = getObjectHalfExtents(obj);
     const radius = Math.hypot(halfW, halfH);
     includeWorldBox(obj.x - radius, obj.y - radius, obj.x + radius, obj.y + radius);
+  }
+
+  for (const l of doc.lights || []) {
+    includeWorldPoint(l.x, l.y);
   }
 
   for (const loop of doc.caves?.contours || []) {

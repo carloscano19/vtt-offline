@@ -11,6 +11,7 @@ import {
   Grid as GridIcon,
   Home,
   Lock,
+  Moon,
   MousePointer2,
   Mountain,
   Paintbrush,
@@ -27,6 +28,7 @@ import {
 import type { EditorAssetRecord } from '../../db/dexie';
 import type {
   EditorLevelId,
+  EditorLightSource,
   EditorMapRecord,
   EditorPathShape,
   EditorPortalKind,
@@ -38,6 +40,7 @@ import type { EditorDirectoryHandleLike } from '../../modules/mapEditor/localAss
 import { isFreestandingPortal } from '../../modules/mapEditor/wallAndPortalEngine';
 import { getLevelDefinition } from '../../modules/mapEditor/editorLevels';
 import type { ObjectBrushSettings } from '../../modules/mapEditor/objectBrushEngine';
+import { LIGHT_PRESETS } from '../../modules/mapEditor/lightEngine';
 import {
   hasPaintedLiquidPixels,
   LIQUID_PRESETS,
@@ -47,6 +50,7 @@ import type {
   CaveBrushSettings,
   FloorBrushSettings,
   FloorPatternDraftSettings,
+  LightDraftSettings,
   LiquidBrushSettings,
   MapEditorToolId,
   PathDraftSettings,
@@ -139,6 +143,15 @@ export interface MapEditorToolsPanelProps {
   onSelectPath: (id: string | null) => void;
   onUpdateSelectedPath: (patch: Partial<EditorPathShape>) => void;
   onDeletePath: (id: string) => void;
+  // Nivel 7: Luces
+  lightSettings: LightDraftSettings;
+  onChangeLightSettings: (patch: Partial<LightDraftSettings>) => void;
+  selectedLightId: string | null;
+  onSelectLight: (id: string | null) => void;
+  onUpdateSelectedLight: (patch: Partial<EditorLightSource>) => void;
+  onDeleteLight: (id: string) => void;
+  previewDarkness: boolean;
+  onTogglePreviewDarkness: () => void;
   // Plegado
   collapsed?: boolean;
   onToggleCollapse?: () => void;
@@ -219,6 +232,14 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
   onSelectPath,
   onUpdateSelectedPath,
   onDeletePath,
+  lightSettings,
+  onChangeLightSettings,
+  selectedLightId,
+  onSelectLight,
+  onUpdateSelectedLight,
+  onDeleteLight,
+  previewDarkness,
+  onTogglePreviewDarkness,
   collapsed = false,
   onToggleCollapse
 }) => {
@@ -238,6 +259,10 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
   const portalsList = mapDoc.portals || [];
   const selectedPortal = selectedPortalId
     ? portalsList.find((p) => p.id === selectedPortalId) || null
+    : null;
+  const lightsList = mapDoc.lights || [];
+  const selectedLight = selectedLightId
+    ? lightsList.find((l) => l.id === selectedLightId) || null
     : null;
   const floorTilesCount = mapDoc.floorTiles?.length ?? 0;
 
@@ -311,6 +336,21 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
       onUpdateSelectedPortal(patch as Partial<EditorPortalShape>);
     } else {
       onChangePortalSettings(patch);
+    }
+  };
+
+  const activeLightColor = selectedLight ? selectedLight.color : lightSettings.color;
+  const activeLightBright = selectedLight ? selectedLight.brightRadiusCells : lightSettings.brightRadiusCells;
+  const activeLightDim = selectedLight ? selectedLight.dimRadiusCells : lightSettings.dimRadiusCells;
+  const activeLightIntensity = selectedLight ? selectedLight.intensity : lightSettings.intensity;
+  const activeLightFlicker = selectedLight ? selectedLight.flicker : lightSettings.flicker;
+  const activeLightShadows = selectedLight ? selectedLight.shadows : lightSettings.shadows;
+
+  const updateLightControl = (patch: Partial<LightDraftSettings>) => {
+    if (selectedLight) {
+      onUpdateSelectedLight(patch);
+    } else {
+      onChangeLightSettings(patch);
     }
   };
 
@@ -1819,19 +1859,255 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
             )}
           </>
         ) : (
-          /* Nivel 7: Luces (Próximamente) */
-          <div className="rounded-xl bg-yellow-950/25 border border-yellow-700/50 p-4 space-y-2 text-center">
-            <div className="w-10 h-10 mx-auto rounded-full bg-yellow-500/20 border border-yellow-500/40 flex items-center justify-center text-yellow-300">
-              <Sun className="w-5 h-5" />
+          /* Nivel 7: Luces dinámicas bloqueadas por paredes + Ver oscuridad (.dd2vtt) */
+          <>
+            {/* Botón grande "Ver oscuridad" para previsualizar la iluminación real */}
+            <button
+              type="button"
+              onClick={onTogglePreviewDarkness}
+              aria-pressed={previewDarkness}
+              className={`w-full py-2.5 px-3 rounded-lg border text-xs font-bold flex items-center justify-center gap-2 shadow cursor-pointer transition-colors ${
+                previewDarkness
+                  ? 'bg-amber-600 border-amber-300 text-white'
+                  : 'bg-slate-950 hover:bg-slate-800 border-amber-500/60 text-amber-200'
+              }`}
+            >
+              <Moon className="w-4 h-4" />
+              <span>{previewDarkness ? 'Ver oscuridad: ACTIVO' : 'Ver oscuridad'}</span>
+            </button>
+
+            {/* Modos: Colocar luz / Editar y mover */}
+            <div className="space-y-1.5">
+              <div className="grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  onClick={() => onSelectTool('light_place')}
+                  className={`py-1.5 px-2 rounded-lg border flex items-center justify-center gap-1.5 text-[11px] font-semibold cursor-pointer transition-colors ${
+                    activeTool === 'light_place'
+                      ? 'bg-amber-600/40 border-amber-400 text-white'
+                      : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
+                  }`}
+                >
+                  <Sun className="w-3.5 h-3.5" />
+                  <span>Colocar luz</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectTool('light_select')}
+                  className={`py-1.5 px-2 rounded-lg border flex items-center justify-center gap-1.5 text-[11px] font-semibold cursor-pointer transition-colors ${
+                    activeTool === 'light_select'
+                      ? 'bg-sky-600/40 border-sky-400 text-white'
+                      : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
+                  }`}
+                >
+                  <MousePointer2 className="w-3.5 h-3.5" />
+                  <span>Mover / Editar</span>
+                </button>
+              </div>
+              <p className="text-[10px] text-slate-400 leading-snug">
+                {activeTool === 'light_place'
+                  ? 'Un clic coloca una luz · Las paredes de visión bloquean la luz automáticamente.'
+                  : 'Haz clic para seleccionar una luz, arrástrala para moverla o pulsa Supr para borrarla.'}
+              </p>
             </div>
-            <div className="text-sm font-bold text-yellow-200">Luces y ambiente</div>
-            <p className="text-xs font-semibold text-amber-300 uppercase tracking-wide">
-              Próximamente
-            </p>
-            <p className="text-[11px] text-slate-400 leading-relaxed">
-              Aquí colocarás antorchas, braseros, luz ambiental y fuentes dinámicas listas para exportar al VTT.
-            </p>
-          </div>
+
+            {/* Presets rápidos de luz */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">
+                Presets de luz
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {LIGHT_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() =>
+                      updateLightControl({
+                        color: preset.color,
+                        brightRadiusCells: preset.brightRadiusCells,
+                        dimRadiusCells: preset.dimRadiusCells,
+                        intensity: preset.intensity,
+                        flicker: preset.flicker
+                      })
+                    }
+                    className="px-1.5 py-1.5 rounded-lg bg-slate-950/80 hover:bg-slate-800 border border-slate-800 hover:border-slate-600 text-[10px] font-semibold text-slate-200 flex items-center justify-center gap-1 cursor-pointer"
+                  >
+                    <span
+                      className="w-2.5 h-2.5 rounded-full border border-white/40 shrink-0"
+                      style={{ backgroundColor: preset.color }}
+                    />
+                    <span className="truncate">{preset.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Propiedades de la luz activa o seleccionada */}
+            <div className="space-y-2.5 rounded-lg bg-slate-950/75 border border-slate-800 p-2.5">
+              <div className="text-[10px] font-bold text-amber-300 uppercase">
+                {selectedLight ? 'Luz seleccionada' : 'Ajustes de nueva luz'}
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-300">Color</span>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-[10px] text-slate-400">{activeLightColor}</span>
+                  <input
+                    type="color"
+                    aria-label="Color de la luz"
+                    value={activeLightColor}
+                    onChange={(e) => updateLightControl({ color: e.target.value })}
+                    className="w-7 h-6 rounded border border-slate-700 bg-transparent cursor-pointer"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-slate-300">Luz brillante</span>
+                  <span className="font-mono text-amber-300">{activeLightBright.toFixed(1)} cas.</span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Radio de luz brillante"
+                  min={0.5}
+                  max={15}
+                  step={0.5}
+                  value={activeLightBright}
+                  onChange={(e) => {
+                    const nextBright = Number(e.target.value);
+                    updateLightControl({
+                      brightRadiusCells: nextBright,
+                      dimRadiusCells: Math.max(nextBright, activeLightDim)
+                    });
+                  }}
+                  className="w-full accent-amber-500"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-slate-300">Penumbra (alcance)</span>
+                  <span className="font-mono text-amber-300">{activeLightDim.toFixed(1)} cas.</span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Radio de penumbra"
+                  min={0.5}
+                  max={25}
+                  step={0.5}
+                  value={activeLightDim}
+                  onChange={(e) =>
+                    updateLightControl({
+                      dimRadiusCells: Math.max(activeLightBright, Number(e.target.value))
+                    })
+                  }
+                  className="w-full accent-amber-500"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-slate-300">Intensidad</span>
+                  <span className="font-mono text-amber-300">{Math.round(activeLightIntensity * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Intensidad de la luz"
+                  min={0.1}
+                  max={2}
+                  step={0.05}
+                  value={activeLightIntensity}
+                  onChange={(e) => updateLightControl({ intensity: Number(e.target.value) })}
+                  className="w-full accent-amber-500"
+                />
+              </div>
+
+              <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
+                <label className="flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={activeLightFlicker}
+                    onChange={(e) => updateLightControl({ flicker: e.target.checked })}
+                    className="accent-amber-500 w-3.5 h-3.5"
+                  />
+                  <span>Parpadeo suave (antorcha)</span>
+                </label>
+                <label className="flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={activeLightShadows}
+                    onChange={(e) => updateLightControl({ shadows: e.target.checked })}
+                    className="accent-amber-500 w-3.5 h-3.5"
+                  />
+                  <span>Bloqueada por paredes (.dd2vtt shadows)</span>
+                </label>
+              </div>
+
+              {selectedLight && (
+                <button
+                  type="button"
+                  onClick={() => onDeleteLight(selectedLight.id)}
+                  className="w-full py-1.5 px-2 rounded-lg bg-rose-900/75 hover:bg-rose-800 border border-rose-600/60 text-rose-100 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Borrar luz seleccionada</span>
+                </button>
+              )}
+            </div>
+
+            {/* Lista de luces colocadas */}
+            {lightsList.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">
+                  Luces en el mapa ({lightsList.length})
+                </div>
+                {lightsList.map((l, idx) => {
+                  const isSel = l.id === selectedLightId;
+                  return (
+                    <div
+                      key={l.id}
+                      onClick={() => {
+                        onSelectTool('light_select');
+                        onSelectLight(l.id);
+                      }}
+                      className={`px-2 py-1.5 rounded-lg border flex items-center justify-between gap-2 cursor-pointer ${
+                        isSel
+                          ? 'bg-amber-950/60 border-amber-400 text-white'
+                          : 'bg-slate-950/75 border-slate-800 text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="w-3 h-3 rounded-full border border-white/40 shrink-0"
+                          style={{ backgroundColor: l.color }}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-semibold truncate">
+                            Luz {idx + 1} {l.flicker ? '· 🔥' : ''}
+                          </div>
+                          <div className="text-[9px] text-slate-400">
+                            {l.brightRadiusCells.toFixed(1)}/{l.dimRadiusCells.toFixed(1)} cas. · {Math.round(l.intensity * 100)}%
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteLight(l.id);
+                        }}
+                        className="p-1 rounded hover:bg-rose-900/70 text-slate-400 hover:text-rose-200 cursor-pointer shrink-0"
+                        title="Borrar luz"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
         )}
       </div>
     </aside>

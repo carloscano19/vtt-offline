@@ -18,6 +18,7 @@ import type { EditorAssetRecord } from '../../db/dexie';
 import type {
   EditorFloorTileCell,
   EditorLevelId,
+  EditorLightSource,
   EditorMapRecord,
   EditorObjectInstance,
   EditorPathShape,
@@ -104,6 +105,10 @@ import {
   createEmptyFloorBrushData
 } from '../../modules/mapEditor/floorBrushEngine';
 import {
+  deleteLightById,
+  updateLightProperties
+} from '../../modules/mapEditor/lightEngine';
+import {
   cloneLiquidData,
   createEmptyLiquidData
 } from '../../modules/mapEditor/liquidEngine';
@@ -111,6 +116,7 @@ import {
   CaveBrushSettings,
   FloorBrushSettings,
   FloorPatternDraftSettings,
+  LightDraftSettings,
   LiquidBrushSettings,
   MapEditorCanvas,
   MapEditorToolId,
@@ -278,6 +284,15 @@ export const MapEditorApp: React.FC = () => {
     freestanding: false,
     angleDeg: 0
   });
+  const [lightSettings, setLightSettings] = useState<LightDraftSettings>({
+    color: '#ff9e3d',
+    brightRadiusCells: 3,
+    dimRadiusCells: 6,
+    intensity: 1,
+    flicker: true,
+    shadows: true
+  });
+  const [previewDarkness, setPreviewDarkness] = useState(false);
 
   const [selectedPatternId, setSelectedPatternId] = useState<string | null>(null);
   const [selectedPathId, setSelectedPathId] = useState<string | null>(null);
@@ -285,6 +300,7 @@ export const MapEditorApp: React.FC = () => {
   const [selectedWallVertexIndex, setSelectedWallVertexIndex] = useState<number | null>(null);
   const [selectedPortalId, setSelectedPortalId] = useState<string | null>(null);
   const [selectedObjectIds, setSelectedObjectIds] = useState<string[]>([]);
+  const [selectedLightId, setSelectedLightId] = useState<string | null>(null);
 
   const historyRef = useRef<EditorHistoryStack>(new EditorHistoryStack(40));
   const [historyVersion, setHistoryVersion] = useState(0);
@@ -299,6 +315,7 @@ export const MapEditorApp: React.FC = () => {
     setSelectedWallVertexIndex(null);
     setSelectedPortalId(null);
     setSelectedObjectIds([]);
+    setSelectedLightId(null);
     setMissingTextureFiles([]);
   }, []);
 
@@ -473,7 +490,8 @@ export const MapEditorApp: React.FC = () => {
       walls: curr.walls || [],
       caves: curr.caves,
       portals: curr.portals || [],
-      objects: curr.objects || []
+      objects: curr.objects || [],
+      lights: curr.lights || []
     });
     setHistoryVersion((v) => v + 1);
   }, []);
@@ -494,7 +512,8 @@ export const MapEditorApp: React.FC = () => {
       walls: curr.walls || [],
       caves: curr.caves,
       portals: curr.portals || [],
-      objects: curr.objects || []
+      objects: curr.objects || [],
+      lights: curr.lights || []
     });
     if (!restored) return;
     const nextDoc: EditorMapRecord = {
@@ -511,7 +530,8 @@ export const MapEditorApp: React.FC = () => {
       walls: restored.walls || [],
       caves: restored.caves,
       portals: restored.portals || [],
-      objects: restored.objects || []
+      objects: restored.objects || [],
+      lights: restored.lights || []
     };
     setMapDoc(nextDoc);
     setTerrainRevision((r) => r + 1);
@@ -538,7 +558,8 @@ export const MapEditorApp: React.FC = () => {
       walls: curr.walls || [],
       caves: curr.caves,
       portals: curr.portals || [],
-      objects: curr.objects || []
+      objects: curr.objects || [],
+      lights: curr.lights || []
     });
     if (!restored) return;
     const nextDoc: EditorMapRecord = {
@@ -555,7 +576,8 @@ export const MapEditorApp: React.FC = () => {
       walls: restored.walls || [],
       caves: restored.caves,
       portals: restored.portals || [],
-      objects: restored.objects || []
+      objects: restored.objects || [],
+      lights: restored.lights || []
     };
     setMapDoc(nextDoc);
     setTerrainRevision((r) => r + 1);
@@ -1274,6 +1296,37 @@ export const MapEditorApp: React.FC = () => {
     handleObjectsChange(next, true);
   };
 
+  // --- Luces (Nivel 7) ---
+  const handleLightsChange = useCallback(
+    (nextLights: EditorLightSource[], recordUndo = true) => {
+      const curr = mapDocRef.current;
+      if (!curr) return;
+      if (recordUndo) {
+        pushUndoSnapshot();
+      }
+      const nextDoc: EditorMapRecord = {
+        ...curr,
+        lights: nextLights
+      };
+      setMapDoc(nextDoc);
+      scheduleAutosave(nextDoc);
+    },
+    [pushUndoSnapshot, scheduleAutosave]
+  );
+
+  const handleUpdateSelectedLight = (patch: Partial<EditorLightSource>) => {
+    if (!mapDoc || !selectedLightId) return;
+    const next = updateLightProperties(mapDoc.lights || [], selectedLightId, patch);
+    handleLightsChange(next, true);
+  };
+
+  const handleDeleteLight = (id: string) => {
+    if (!mapDoc) return;
+    const next = deleteLightById(mapDoc.lights || [], id);
+    if (selectedLightId === id) setSelectedLightId(null);
+    handleLightsChange(next, true);
+  };
+
   // PRIORIDAD: Crear paredes de visión editables alrededor de un objeto/edificio desde su canal alfa
   const handleCreateWallsAroundSelectedObject = useCallback(async () => {
     const curr = mapDocRef.current;
@@ -1766,17 +1819,22 @@ export const MapEditorApp: React.FC = () => {
             wallSettings={wallSettings}
             caveSettings={caveSettings}
             portalSettings={portalSettings}
+            lightSettings={lightSettings}
+            previewDarkness={previewDarkness}
+            onTogglePreviewDarkness={() => setPreviewDarkness((v) => !v)}
             selectedPatternId={selectedPatternId}
             selectedPathId={selectedPathId}
             selectedWallId={selectedWallId}
             selectedWallVertexIndex={selectedWallVertexIndex}
             selectedPortalId={selectedPortalId}
             selectedObjectIds={selectedObjectIds}
+            selectedLightId={selectedLightId}
             onSelectPattern={setSelectedPatternId}
             onSelectPath={setSelectedPathId}
             onSelectWall={handleSelectWall}
             onSelectPortal={setSelectedPortalId}
             onSelectObjects={setSelectedObjectIds}
+            onSelectLight={setSelectedLightId}
             onPickTerrainSlot={(slotIndex) => {
               setBrushSettings((prev) => ({ ...prev, activeSlotIndex: slotIndex }));
               handleSelectTool('terrain_brush');
@@ -1794,6 +1852,7 @@ export const MapEditorApp: React.FC = () => {
             onCreateRoom={handleCreateRoom}
             onPortalsChange={handlePortalsChange}
             onObjectsChange={handleObjectsChange}
+            onLightsChange={handleLightsChange}
             onToggleGrid={handleToggleGrid}
             onToggleSnap={handleToggleSnap}
             onToggleLineOfSight={handleToggleLineOfSight}
@@ -1927,6 +1986,16 @@ export const MapEditorApp: React.FC = () => {
             onSelectPortal={setSelectedPortalId}
             onUpdateSelectedPortal={handleUpdateSelectedPortal}
             onDeletePortal={handleDeletePortal}
+            lightSettings={lightSettings}
+            onChangeLightSettings={(patch) =>
+              setLightSettings((prev) => ({ ...prev, ...patch }))
+            }
+            selectedLightId={selectedLightId}
+            onSelectLight={setSelectedLightId}
+            onUpdateSelectedLight={handleUpdateSelectedLight}
+            onDeleteLight={handleDeleteLight}
+            previewDarkness={previewDarkness}
+            onTogglePreviewDarkness={() => setPreviewDarkness((v) => !v)}
             collapsed={rightPanelCollapsed}
             onToggleCollapse={() => setRightPanelCollapsed((c) => !c)}
           />

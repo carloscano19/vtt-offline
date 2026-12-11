@@ -7,6 +7,7 @@ import type {
   EditorCaveData,
   EditorFloorBrushData,
   EditorFloorTileCell,
+  EditorLightSource,
   EditorLiquidData,
   EditorMapTerrainData,
   EditorObjectInstance,
@@ -18,6 +19,7 @@ import type {
 import {
   cloneEditorCaveData,
   cloneEditorFloorTiles,
+  cloneEditorLights,
   cloneEditorObjects,
   cloneEditorPaths,
   cloneEditorPortals,
@@ -42,6 +44,7 @@ export interface EditorDocumentSnapshot {
   caves?: EditorCaveData;
   portals?: EditorPortalShape[];
   objects?: EditorObjectInstance[];
+  lights?: EditorLightSource[];
 }
 
 export function cloneEditorSnapshot(snap: EditorDocumentSnapshot): EditorDocumentSnapshot {
@@ -60,7 +63,8 @@ export function cloneEditorSnapshot(snap: EditorDocumentSnapshot): EditorDocumen
     walls: cloneEditorWalls(snap.walls),
     caves: snap.caves ? cloneEditorCaveData(snap.caves, cols, rows) : undefined,
     portals: cloneEditorPortals(snap.portals),
-    objects: cloneEditorObjects(snap.objects)
+    objects: cloneEditorObjects(snap.objects),
+    lights: cloneEditorLights(snap.lights)
   };
 }
 
