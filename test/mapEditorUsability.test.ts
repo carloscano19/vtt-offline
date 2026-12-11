@@ -260,12 +260,13 @@ describe('Editor de Mapas — Usabilidad (trackpad/ratón, sin scroll lateral, e
       nextTool: 'portal_place'
     });
 
-    // Tipos aún sin herramienta en Fase 2 -> aviso claro en vez de no hacer nada
+    // Objetos -> ahora activa Pincel de Objetos (Niveles 2 y 5)
     const objDecision = resolveAssetActivationAction('object', 'terrain_brush');
-    expect(objDecision.supported).toBe(false);
-    expect(objDecision.nextTool).toBeNull();
-    expect(objDecision.notice).toContain('Los objetos llegan en la próxima fase');
+    expect(objDecision.supported).toBe(true);
+    expect(objDecision.action).toBe('object');
+    expect(objDecision.nextTool).toBe('object_brush');
 
+    // Losetas aún sin herramienta -> aviso claro en vez de no hacer nada
     const tilesetDecision = resolveAssetActivationAction('tileset', 'terrain_brush');
     expect(tilesetDecision.supported).toBe(false);
     expect(tilesetDecision.notice).toContain('Las losetas llegan en la próxima fase');
