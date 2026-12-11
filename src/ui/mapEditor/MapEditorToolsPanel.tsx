@@ -12,6 +12,7 @@ import {
   Lock,
   MousePointer2,
   Mountain,
+  Paintbrush,
   Pentagon,
   RotateCw,
   Route,
@@ -38,6 +39,7 @@ import { getLevelDefinition } from '../../modules/mapEditor/editorLevels';
 import type { ObjectBrushSettings } from '../../modules/mapEditor/objectBrushEngine';
 import type {
   CaveBrushSettings,
+  FloorBrushSettings,
   FloorPatternDraftSettings,
   MapEditorToolId,
   PathDraftSettings,
@@ -81,7 +83,10 @@ export interface MapEditorToolsPanelProps {
   onToggleSelectedObjectsShadow: (castShadow: boolean) => void;
   onDuplicateSelectedObjects: () => void;
   onDeleteSelectedObjects: () => void;
-  // Nivel 3: Suelos (Patrones + Pincel por casillas)
+  // Nivel 3: Suelos (Pincel libre principal + Patrones rectángulo/forma libre + Casillas)
+  floorBrushSettings: FloorBrushSettings;
+  onChangeFloorBrushSettings: (patch: Partial<FloorBrushSettings>) => void;
+  onClearFloorBrush: () => void;
   patternSettings: FloorPatternDraftSettings;
   onChangePatternSettings: (patch: Partial<FloorPatternDraftSettings>) => void;
   onPickPatternAsset: (asset: EditorAssetRecord) => void;
@@ -155,6 +160,9 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
   onToggleSelectedObjectsShadow,
   onDuplicateSelectedObjects,
   onDeleteSelectedObjects,
+  floorBrushSettings,
+  onChangeFloorBrushSettings,
+  onClearFloorBrush,
   patternSettings,
   onChangePatternSettings,
   onPickPatternAsset,
@@ -405,17 +413,29 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
               emptyHint="No hay texturas de Patrones de suelo cargadas todavía."
             />
 
-            {/* Modos de Suelos: Pincel por casillas + Rectángulo + Polígono + Editar */}
+            {/* Modos de Suelos: Pincel libre principal + Rectángulo, Forma libre, Casillas y Editar */}
             <div className="space-y-1.5">
               <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">
                 Patrones de suelo
               </div>
+              <button
+                type="button"
+                onClick={() => onSelectTool('floor_brush')}
+                className={`w-full py-2 px-2.5 rounded-lg border flex items-center justify-center gap-1.5 text-xs font-bold cursor-pointer transition-colors ${
+                  activeTool === 'floor_brush'
+                    ? 'bg-indigo-600/45 border-indigo-400 text-white shadow'
+                    : 'bg-slate-950/75 border-slate-700 text-slate-300 hover:text-white hover:border-slate-500'
+                }`}
+              >
+                <Paintbrush className="w-3.5 h-3.5" />
+                <span>Pincel de suelos (principal)</span>
+              </button>
               <div className="grid grid-cols-4 gap-1">
                 {(
                   [
-                    { id: 'floor_tile_brush', label: 'Casillas', icon: GridIcon },
                     { id: 'pattern_rect', label: 'Rect.', icon: Square },
-                    { id: 'pattern_poly', label: 'Políg.', icon: Pentagon },
+                    { id: 'pattern_poly', label: 'Libre', icon: Pentagon },
+                    { id: 'floor_tile_brush', label: 'Casillas', icon: GridIcon },
                     { id: 'pattern_select', label: 'Editar', icon: MousePointer2 }
                   ] as const
                 ).map((item) => {
@@ -439,17 +459,114 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                 })}
               </div>
               <p className="text-[10px] text-slate-400 leading-snug">
-                {activeTool === 'floor_tile_brush'
+                {activeTool === 'floor_brush'
+                  ? 'Arrastra para pintar suelo con bordes suaves sobre el terreno · Clic derecho o Alt borra · [ y ] tamaño.'
+                  : activeTool === 'floor_tile_brush'
                   ? 'Arrastra para rellenar casillas completas de la cuadrícula · Clic derecho o Alt borra casillas.'
                   : activeTool === 'pattern_poly'
                   ? 'Clic para vértices (Shift: 0/45/90°, S: imán). Doble clic o Enter cierra.'
                   : activeTool === 'pattern_rect'
-                  ? 'Arrastra para rellenar un rectángulo (S: imán a la cuadrícula).'
+                  ? 'Arrastra para rellenar un rectángulo viendo la textura en vivo (S: imán a la cuadrícula).'
                   : 'Arrastra vértices o el punto medio para curvar. Doble clic añade punto; clic derecho o Supr lo borra.'}
               </p>
             </div>
 
-            {/* Propiedades del suelo / patrón */}
+            {/* Controles del Pincel libre de Suelos */}
+            {activeTool === 'floor_brush' ? (
+              <div className="space-y-2.5 rounded-lg bg-slate-950/70 border border-slate-800 p-2.5">
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[11px]">
+                    <span className="text-slate-300">Tamaño ([ / ])</span>
+                    <span className="font-mono text-indigo-300">
+                      {floorBrushSettings.sizeCells.toFixed(1)} cas.
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Tamaño del pincel de suelos"
+                    min={0.5}
+                    max={8}
+                    step={0.25}
+                    value={floorBrushSettings.sizeCells}
+                    onChange={(e) =>
+                      onChangeFloorBrushSettings({ sizeCells: Number(e.target.value) })
+                    }
+                    className="w-full accent-indigo-500"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[11px]">
+                    <span className="text-slate-300">Suavidad / dureza</span>
+                    <span className="font-mono text-indigo-300">
+                      {Math.round(floorBrushSettings.hardness * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Dureza del pincel de suelos"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={floorBrushSettings.hardness}
+                    onChange={(e) =>
+                      onChangeFloorBrushSettings({ hardness: Number(e.target.value) })
+                    }
+                    className="w-full accent-indigo-500"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[11px]">
+                    <span className="text-slate-300">Opacidad</span>
+                    <span className="font-mono text-indigo-300">
+                      {Math.round(floorBrushSettings.opacity * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Opacidad del pincel de suelos"
+                    min={0.1}
+                    max={1}
+                    step={0.05}
+                    value={floorBrushSettings.opacity}
+                    onChange={(e) =>
+                      onChangeFloorBrushSettings({ opacity: Number(e.target.value) })
+                    }
+                    className="w-full accent-indigo-500"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[11px]">
+                    <span className="text-slate-300">Escala de textura</span>
+                    <span className="font-mono text-indigo-300">{activeScale.toFixed(2)}×</span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Escala del pincel de suelos"
+                    min={0.25}
+                    max={4}
+                    step={0.05}
+                    value={activeScale}
+                    onChange={(e) => updatePatternControl({ scale: Number(e.target.value) })}
+                    className="w-full accent-indigo-500"
+                  />
+                </div>
+
+                {(mapDoc.floorBrush?.layers?.length ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={onClearFloorBrush}
+                    className="w-full py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-rose-900/70 border border-slate-700 text-slate-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 text-rose-300" />
+                    <span>Limpiar pincel de suelos</span>
+                  </button>
+                )}
+              </div>
+            ) : (
+            /* Propiedades del suelo / patrón (Rectángulo, Forma libre, Casillas o Editar) */
             <div className="space-y-2.5 rounded-lg bg-slate-950/70 border border-slate-800 p-2.5">
               <div className="space-y-1">
                 <div className="flex justify-between text-[11px]">
@@ -556,6 +673,7 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                 </button>
               )}
             </div>
+            )}
 
             {/* Lista de patrones colocados */}
             {mapDoc.floorPatterns.length > 0 && (

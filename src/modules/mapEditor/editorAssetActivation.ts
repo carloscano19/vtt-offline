@@ -34,7 +34,7 @@ export function getExplorerToolFilterForActiveTool(
     return 'terrain';
   }
   if (activeTool === 'object_brush' || activeTool === 'object_place' || activeTool === 'object_select') return 'object';
-  if (activeTool === 'floor_tile_brush' || activeTool.startsWith('pattern_')) return 'pattern';
+  if (activeTool === 'floor_brush' || activeTool === 'floor_tile_brush' || activeTool.startsWith('pattern_')) return 'pattern';
   if (activeTool.startsWith('path_')) return 'path';
   if (activeTool.startsWith('wall_')) return 'wall';
   if (activeTool.startsWith('portal_')) return 'portal';
@@ -152,7 +152,12 @@ export function resolveAssetActivationAction(
       return {
         supported: true,
         action: 'pattern',
-        nextTool: currentTool.startsWith('pattern_') ? currentTool : 'pattern_rect'
+        nextTool:
+          currentTool === 'floor_brush' ||
+          currentTool === 'floor_tile_brush' ||
+          currentTool.startsWith('pattern_')
+            ? currentTool
+            : 'pattern_rect'
       };
     case 'path':
       return {
@@ -176,7 +181,10 @@ export function resolveAssetActivationAction(
       return {
         supported: true,
         action: 'object',
-        nextTool: currentTool === 'object_select' ? 'object_select' : 'object_brush'
+        nextTool:
+          currentTool === 'object_select' || currentTool === 'object_place'
+            ? currentTool
+            : 'object_brush'
       };
     case 'tileset':
       return {

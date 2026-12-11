@@ -180,6 +180,20 @@ export interface EditorFloorTileCell {
   opacity: number;
 }
 
+export interface EditorFloorBrushLayer {
+  id: string;
+  assetRef: EditorAssetRef;
+  scale: number;
+  /** Máscara de opacidad (0..255 por píxel de máscara) pintada con bordes suaves encima del terreno. */
+  mask: Uint8Array;
+}
+
+export interface EditorFloorBrushData {
+  maskWidth: number;
+  maskHeight: number;
+  layers: EditorFloorBrushLayer[];
+}
+
 export interface EditorMapRecord {
   id: string;
   name: string;
@@ -189,7 +203,11 @@ export interface EditorMapRecord {
   showGrid: boolean;
   snapToGrid?: boolean;
   showLineOfSight?: boolean;
+  /** Si es true, el fondo del mapa es vacío negro (ideal para mazmorras cuyas salas se pintan en Nivel 3/4). */
+  voidBackground?: boolean;
   terrain: EditorMapTerrainData;
+  /** Capas pintadas a mano alzada con el Pincel de Suelos del Nivel 3 (bordes suaves encima del terreno). */
+  floorBrush?: EditorFloorBrushData;
   floorPatterns: FloorPatternShape[];
   /** Casillas rellenadas con el pincel por casillas del Nivel 3 (Suelos). */
   floorTiles?: EditorFloorTileCell[];

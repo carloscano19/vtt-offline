@@ -91,7 +91,11 @@ import {
 import { EditorLevelRail } from './EditorLevelRail';
 import { LocalAssetExplorer } from './LocalAssetExplorer';
 import {
+  createEmptyFloorBrushData
+} from '../../modules/mapEditor/floorBrushEngine';
+import {
   CaveBrushSettings,
+  FloorBrushSettings,
   FloorPatternDraftSettings,
   MapEditorCanvas,
   MapEditorToolId,
@@ -118,6 +122,7 @@ export const MapEditorApp: React.FC = () => {
   const [mapDoc, setMapDoc] = useState<EditorMapRecord | null>(null);
   const [savedMaps, setSavedMaps] = useState<EditorMapRecord[]>([]);
   const [terrainRevision, setTerrainRevision] = useState(0);
+  const [floorBrushRevision, setFloorBrushRevision] = useState(0);
   const [caveRevision, setCaveRevision] = useState(0);
   const [saveState, setSaveState] = useState<'saved' | 'saving'>('saved');
   const [notice, setNotice] = useState<string | null>(null);
@@ -207,6 +212,11 @@ export const MapEditorApp: React.FC = () => {
     sizeCells: 2.5,
     hardness: 0.35,
     opacity: 0.85
+  });
+  const [floorBrushSettings, setFloorBrushSettings] = useState<FloorBrushSettings>({
+    sizeCells: 2,
+    hardness: 0.45,
+    opacity: 0.9
   });
   const [objectBrushSettings, setObjectBrushSettings] = useState<ObjectBrushSettings>(
     DEFAULT_OBJECT_BRUSH_SETTINGS
@@ -428,7 +438,11 @@ export const MapEditorApp: React.FC = () => {
     const curr = mapDocRef.current;
     if (!curr) return;
     historyRef.current.push({
+      cols: curr.cols,
+      rows: curr.rows,
+      voidBackground: Boolean(curr.voidBackground),
       terrain: curr.terrain,
+      floorBrush: curr.floorBrush,
       floorPatterns: curr.floorPatterns,
       floorTiles: curr.floorTiles || [],
       paths: curr.paths || [],
@@ -444,7 +458,11 @@ export const MapEditorApp: React.FC = () => {
     const curr = mapDocRef.current;
     if (!curr || !historyRef.current.canUndo()) return;
     const restored = historyRef.current.undo({
+      cols: curr.cols,
+      rows: curr.rows,
+      voidBackground: Boolean(curr.voidBackground),
       terrain: curr.terrain,
+      floorBrush: curr.floorBrush,
       floorPatterns: curr.floorPatterns,
       floorTiles: curr.floorTiles || [],
       paths: curr.paths || [],
@@ -456,7 +474,11 @@ export const MapEditorApp: React.FC = () => {
     if (!restored) return;
     const nextDoc: EditorMapRecord = {
       ...curr,
+      cols: restored.cols ?? curr.cols,
+      rows: restored.rows ?? curr.rows,
+      voidBackground: restored.voidBackground ?? curr.voidBackground,
       terrain: restored.terrain,
+      floorBrush: restored.floorBrush ?? createEmptyFloorBrushData(restored.cols ?? curr.cols, restored.rows ?? curr.rows),
       floorPatterns: restored.floorPatterns,
       floorTiles: restored.floorTiles || [],
       paths: restored.paths || [],
@@ -467,6 +489,7 @@ export const MapEditorApp: React.FC = () => {
     };
     setMapDoc(nextDoc);
     setTerrainRevision((r) => r + 1);
+    setFloorBrushRevision((r) => r + 1);
     setCaveRevision((r) => r + 1);
     setHistoryVersion((v) => v + 1);
     scheduleAutosave(nextDoc);
@@ -476,7 +499,11 @@ export const MapEditorApp: React.FC = () => {
     const curr = mapDocRef.current;
     if (!curr || !historyRef.current.canRedo()) return;
     const restored = historyRef.current.redo({
+      cols: curr.cols,
+      rows: curr.rows,
+      voidBackground: Boolean(curr.voidBackground),
       terrain: curr.terrain,
+      floorBrush: curr.floorBrush,
       floorPatterns: curr.floorPatterns,
       floorTiles: curr.floorTiles || [],
       paths: curr.paths || [],
@@ -488,7 +515,11 @@ export const MapEditorApp: React.FC = () => {
     if (!restored) return;
     const nextDoc: EditorMapRecord = {
       ...curr,
+      cols: restored.cols ?? curr.cols,
+      rows: restored.rows ?? curr.rows,
+      voidBackground: restored.voidBackground ?? curr.voidBackground,
       terrain: restored.terrain,
+      floorBrush: restored.floorBrush ?? createEmptyFloorBrushData(restored.cols ?? curr.cols, restored.rows ?? curr.rows),
       floorPatterns: restored.floorPatterns,
       floorTiles: restored.floorTiles || [],
       paths: restored.paths || [],
@@ -499,6 +530,7 @@ export const MapEditorApp: React.FC = () => {
     };
     setMapDoc(nextDoc);
     setTerrainRevision((r) => r + 1);
+    setFloorBrushRevision((r) => r + 1);
     setCaveRevision((r) => r + 1);
     setHistoryVersion((v) => v + 1);
     scheduleAutosave(nextDoc);
@@ -640,6 +672,26 @@ export const MapEditorApp: React.FC = () => {
     setTerrainRevision((r) => r + 1);
     scheduleAutosave(curr);
   }, [scheduleAutosave]);
+
+  const handleFloorBrushMutated = useCallback(() => {
+    const curr = mapDocRef.current;
+    if (!curr) return;
+    setFloorBrushRevision((r) => r + 1);
+    scheduleAutosave(curr);
+  }, [scheduleAutosave]);
+
+  const handleClearFloorBrush = () => {
+    if (!mapDoc) return;
+    pushUndoSnapshot();
+    const nextDoc: EditorMapRecord = {
+      ...mapDoc,
+      floorBrush: createEmptyFloorBrushData(mapDoc.cols, mapDoc.rows)
+    };
+    setMapDoc(nextDoc);
+    setFloorBrushRevision((r) => r + 1);
+    scheduleAutosave(nextDoc);
+    showNotice('Pincel de suelos limpiado.');
+  };
 
   const handleCaveMutated = useCallback(() => {
     const curr = mapDocRef.current;
@@ -1207,6 +1259,7 @@ export const MapEditorApp: React.FC = () => {
 
       if (decision.action === 'pattern') {
         setPatternSettings((prev) => ({ ...prev, assetRef }));
+        localEditorTextureLoader.loadSeamlessTexture(assetRef, folderHandles).catch(() => {});
         if (!switchedTool && shouldApplyTextureToSelectedElement(activeTool, 'pattern', selectedPatternId)) {
           const nextPatterns = curr.floorPatterns.map((p) =>
             p.id === selectedPatternId ? { ...p, assetRef } : p
@@ -1244,6 +1297,7 @@ export const MapEditorApp: React.FC = () => {
       setMissingTextureFiles((prev) => prev.filter((item) => item.folderId !== folderId));
       setTextureReloadVersion((v) => v + 1);
       setTerrainRevision((r) => r + 1);
+      setFloorBrushRevision((r) => r + 1);
       setCaveRevision((r) => r + 1);
       showNotice('Carpeta reconectada: recargando texturas del mapa…');
     },
@@ -1504,10 +1558,12 @@ export const MapEditorApp: React.FC = () => {
             mapDoc={mapDoc}
             activeLevel={activeLevel}
             terrainRevision={terrainRevision}
+            floorBrushRevision={floorBrushRevision}
             caveRevision={caveRevision}
             folderHandles={folderHandles}
             activeTool={activeTool}
             brushSettings={brushSettings}
+            floorBrushSettings={floorBrushSettings}
             objectBrushSettings={objectBrushSettings}
             patternSettings={patternSettings}
             pathSettings={pathSettings}
@@ -1532,6 +1588,7 @@ export const MapEditorApp: React.FC = () => {
             }}
             onBeforeMutate={pushUndoSnapshot}
             onTerrainMutated={handleTerrainMutated}
+            onFloorBrushMutated={handleFloorBrushMutated}
             onCaveMutated={handleCaveMutated}
             onFloorPatternsChange={handleFloorPatternsChange}
             onFloorTilesChange={handleFloorTilesChange}
@@ -1544,6 +1601,9 @@ export const MapEditorApp: React.FC = () => {
             onToggleLineOfSight={handleToggleLineOfSight}
             onChangeBrushSize={(sizeCells) =>
               setBrushSettings((prev) => ({ ...prev, sizeCells }))
+            }
+            onChangeFloorBrushSize={(sizeCells) =>
+              setFloorBrushSettings((prev) => ({ ...prev, sizeCells }))
             }
             onSelectTool={handleSelectTool}
             onSelectLevel={handleSelectLevel}
@@ -1606,6 +1666,11 @@ export const MapEditorApp: React.FC = () => {
             onToggleSelectedObjectsShadow={handleToggleSelectedObjectsShadow}
             onDuplicateSelectedObjects={handleDuplicateSelectedObjects}
             onDeleteSelectedObjects={handleDeleteSelectedObjects}
+            floorBrushSettings={floorBrushSettings}
+            onChangeFloorBrushSettings={(patch) =>
+              setFloorBrushSettings((prev) => ({ ...prev, ...patch }))
+            }
+            onClearFloorBrush={handleClearFloorBrush}
             patternSettings={patternSettings}
             onChangePatternSettings={(patch) =>
               setPatternSettings((prev) => ({ ...prev, ...patch }))

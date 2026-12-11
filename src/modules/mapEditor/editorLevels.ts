@@ -15,6 +15,7 @@ import type { EditorAssetRecord, EditorAssetToolType } from '../../db/dexie';
 import type { EditorLevelId, EditorMapRecord, EditorObjectLayer } from '../../types/mapEditor';
 import type { MapEditorToolId } from '../../ui/mapEditor/MapEditorCanvas';
 import { normalizeSearchString } from './editorAssetCategories';
+import { hasPaintedFloorBrushPixels } from './floorBrushEngine';
 
 export interface EditorLevelDefinition {
   id: EditorLevelId;
@@ -47,8 +48,8 @@ export const EDITOR_LEVELS: readonly EditorLevelDefinition[] = [
     id: 3,
     shortName: 'Suelos',
     title: '3. Suelos',
-    helpLine: 'Pinta casillas completas o patrones de baldosas y tablones',
-    defaultTool: 'floor_tile_brush',
+    helpLine: 'Pinta suelos con bordes suaves, rectángulos o formas libres (baldosas, tablones…)',
+    defaultTool: 'floor_brush',
     assetToolType: 'pattern'
   },
   {
@@ -124,7 +125,7 @@ export function getLevelForTool(
   if (tool === 'object_brush' || tool === 'object_place' || tool === 'object_select') {
     return currentLevel === 2 ? 2 : 5;
   }
-  if (tool === 'floor_tile_brush' || tool.startsWith('pattern_')) return 3;
+  if (tool === 'floor_brush' || tool === 'floor_tile_brush' || tool.startsWith('pattern_')) return 3;
   if (tool.startsWith('wall_') || tool.startsWith('portal_') || tool.startsWith('cave_')) return 4;
   if (tool.startsWith('path_')) return 6;
   if (tool === 'lights_placeholder') return 7;
@@ -387,9 +388,12 @@ export function computeFirstStepsGuide(
 ): FirstStepsGuideState | null {
   if (dismissed || !doc) return null;
 
-  const hasBaseTerrain = Boolean(doc.terrain?.slots?.[0]?.assetRef);
+  const hasBaseTerrain = Boolean(doc.terrain?.slots?.[0]?.assetRef) || Boolean(doc.voidBackground);
   const hasExteriorObjects = (doc.objects || []).some((o) => o.layer === 'exterior');
-  const hasFloors = (doc.floorPatterns?.length || 0) > 0 || (doc.floorTiles?.length || 0) > 0;
+  const hasFloors =
+    (doc.floorPatterns?.length || 0) > 0 ||
+    (doc.floorTiles?.length || 0) > 0 ||
+    hasPaintedFloorBrushPixels(doc.floorBrush);
   const hasWalls = (doc.walls?.length || 0) > 0 || (doc.caves?.contours?.length || 0) > 0;
   const hasInteriorObjects = (doc.objects || []).some((o) => o.layer === 'interior');
   const hasPaths = (doc.paths?.length || 0) > 0;

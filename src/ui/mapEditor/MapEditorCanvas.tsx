@@ -112,6 +112,13 @@ import {
   getObjectLayerForLevel
 } from '../../modules/mapEditor/editorLevels';
 import {
+  applyFloorBrushStamp,
+  applyFloorBrushStroke,
+  createEmptyFloorBrushData,
+  ensureFloorBrushLayer,
+  worldToFloorMaskCoords
+} from '../../modules/mapEditor/floorBrushEngine';
+import {
   advanceLiveObjectScatterStroke,
   computePlaceRotationAngle,
   createPlacedObjectInstance,
@@ -136,6 +143,7 @@ export type MapEditorToolId =
   | 'terrain_erase'
   | 'terrain_fill'
   | 'terrain_eyedropper'
+  | 'floor_brush'
   | 'floor_tile_brush'
   | 'pattern_rect'
   | 'pattern_poly'
@@ -157,6 +165,12 @@ export type MapEditorToolId =
 
 export interface TerrainBrushSettings {
   activeSlotIndex: number;
+  sizeCells: number;
+  hardness: number;
+  opacity: number;
+}
+
+export interface FloorBrushSettings {
   sizeCells: number;
   hardness: number;
   opacity: number;
@@ -205,10 +219,12 @@ export interface MapEditorCanvasProps {
   mapDoc: EditorMapRecord;
   activeLevel: EditorLevelId;
   terrainRevision: number;
+  floorBrushRevision: number;
   caveRevision: number;
   folderHandles: Record<string, EditorDirectoryHandleLike | undefined>;
   activeTool: MapEditorToolId;
   brushSettings: TerrainBrushSettings;
+  floorBrushSettings: FloorBrushSettings;
   objectBrushSettings: ObjectBrushSettings;
   patternSettings: FloorPatternDraftSettings;
   pathSettings: PathDraftSettings;
@@ -229,6 +245,7 @@ export interface MapEditorCanvasProps {
   onPickTerrainSlot: (slotIndex: number) => void;
   onBeforeMutate: () => void;
   onTerrainMutated: () => void;
+  onFloorBrushMutated: () => void;
   onCaveMutated: () => void;
   onFloorPatternsChange: (nextPatterns: FloorPatternShape[], recordUndo?: boolean) => void;
   onFloorTilesChange: (nextTiles: EditorFloorTileCell[], recordUndo?: boolean) => void;
@@ -240,6 +257,7 @@ export interface MapEditorCanvasProps {
   onToggleSnap: () => void;
   onToggleLineOfSight: () => void;
   onChangeBrushSize?: (nextSizeCells: number) => void;
+  onChangeFloorBrushSize?: (nextSizeCells: number) => void;
   onSelectTool?: (tool: MapEditorToolId) => void;
   onSelectLevel?: (level: EditorLevelId) => void;
   onChangePortalSettings?: (patch: Partial<PortalDraftSettings>) => void;
@@ -339,10 +357,12 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   mapDoc,
   activeLevel,
   terrainRevision,
+  floorBrushRevision,
   caveRevision,
   folderHandles,
   activeTool,
   brushSettings,
+  floorBrushSettings,
   objectBrushSettings,
   patternSettings,
   pathSettings,
@@ -363,6 +383,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   onPickTerrainSlot,
   onBeforeMutate,
   onTerrainMutated,
+  onFloorBrushMutated,
   onCaveMutated,
   onFloorPatternsChange,
   onFloorTilesChange,
@@ -374,6 +395,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   onToggleSnap,
   onToggleLineOfSight,
   onChangeBrushSize,
+  onChangeFloorBrushSize,
   onSelectTool,
   onSelectLevel,
   onChangePortalSettings,
@@ -400,11 +422,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const mapBgRef = useRef<Graphics | null>(null);
   const terrainLayerRef = useRef<Container | null>(null);
   const exteriorObjectsLayerRef = useRef<Container | null>(null);
+  const floorBrushLayerRef = useRef<Container | null>(null);
+  const floorBrushGridsRef = useRef<Map<string, SlotChunkGridRuntime>>(new Map());
   const floorTilesLayerRef = useRef<Container | null>(null);
   const baseTerrainSpriteRef = useRef<TilingSprite | null>(null);
   const slotGridsRef = useRef<Map<number, SlotChunkGridRuntime>>(new Map());
   const caveLayerRef = useRef<Container | null>(null);
   const patternsLayerRef = useRef<Container | null>(null);
+  const patternLiveLayerRef = useRef<Container | null>(null);
   const interiorObjectsLayerRef = useRef<Container | null>(null);
   const pathsLayerRef = useRef<Container | null>(null);
   const pathLiveLayerRef = useRef<Container | null>(null);
@@ -438,6 +463,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   activeToolRef.current = activeTool;
   const brushRef = useRef(brushSettings);
   brushRef.current = brushSettings;
+  const floorBrushRef = useRef(floorBrushSettings);
+  floorBrushRef.current = floorBrushSettings;
   const objectBrushSettingsRef = useRef(objectBrushSettings);
   objectBrushSettingsRef.current = objectBrushSettings;
   const patternSettingsRef = useRef(patternSettings);
@@ -502,6 +529,13 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   // Estado interactivo de puntero
   const panDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
   const paintingRef = useRef<{ lastMx: number; lastMy: number; dirty: boolean; mode: 'paint' | 'erase' } | null>(null);
+  const floorBrushPaintingRef = useRef<{
+    lastMx: number;
+    lastMy: number;
+    dirty: boolean;
+    mode: 'paint' | 'erase';
+    layerIndex: number;
+  } | null>(null);
   const cavePaintingRef = useRef<{ lastMx: number; lastMy: number; dirty: boolean } | null>(null);
   const rectDraftRef = useRef<{ x0: number; y0: number; x1: number; y1: number; target: 'pattern' | 'wall' } | null>(null);
   const polyDraftRef = useRef<EditorPoint2D[]>([]);
@@ -645,7 +679,171 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       grid.container.destroy({ children: true });
     }
     slotGridsRef.current.clear();
+
+    for (const grid of floorBrushGridsRef.current.values()) {
+      for (const ch of grid.chunks) {
+        try {
+          ch.texture.destroy(true);
+        } catch {
+          // ignore
+        }
+      }
+      grid.container.destroy({ children: true });
+    }
+    floorBrushGridsRef.current.clear();
   }, []);
+
+  const uploadFloorBrushDirtyRect = useCallback(
+    (layerKey: string, maskBuf: Uint8Array, maskWidth: number, dirty: DirtyMaskRect | null) => {
+      const grid = floorBrushGridsRef.current.get(layerKey);
+      if (!grid) return;
+
+      for (const ch of grid.chunks) {
+        const x0 = dirty ? Math.max(ch.maskX0, dirty.minX) : ch.maskX0;
+        const y0 = dirty ? Math.max(ch.maskY0, dirty.minY) : ch.maskY0;
+        const x1 = dirty ? Math.min(ch.maskX0 + ch.maskW - 1, dirty.maxX) : ch.maskX0 + ch.maskW - 1;
+        const y1 = dirty ? Math.min(ch.maskY0 + ch.maskH - 1, dirty.maxY) : ch.maskY0 + ch.maskH - 1;
+        if (x0 > x1 || y0 > y1) continue;
+
+        const data = ch.imageData.data;
+        for (let my = y0; my <= y1; my++) {
+          const srcRow = my * maskWidth;
+          const dstRow = (my - ch.maskY0) * ch.maskW;
+          for (let mx = x0; mx <= x1; mx++) {
+            const w = maskBuf[srcRow + mx] || 0;
+            const p = (dstRow + (mx - ch.maskX0)) * 4;
+            data[p] = w;
+            data[p + 1] = w;
+            data[p + 2] = w;
+            data[p + 3] = w;
+          }
+        }
+
+        ch.ctx.putImageData(
+          ch.imageData,
+          0,
+          0,
+          x0 - ch.maskX0,
+          y0 - ch.maskY0,
+          x1 - x0 + 1,
+          y1 - y0 + 1
+        );
+        ch.texture.source.update();
+      }
+    },
+    []
+  );
+
+  const ensureFloorBrushChunkGrid = useCallback(
+    (layerKey: string, zIndex: number, tex: Texture, tileScale: number) => {
+      const fbLayer = floorBrushLayerRef.current;
+      if (!fbLayer) return null;
+
+      const existing = floorBrushGridsRef.current.get(layerKey);
+      if (existing) {
+        existing.container.zIndex = zIndex;
+        for (const ch of existing.chunks) {
+          ch.tilingSprite.texture = tex;
+          ch.tilingSprite.tileScale.set(tileScale);
+        }
+        fbLayer.sortChildren();
+        return existing;
+      }
+
+      const doc = mapDocRef.current;
+      if (!doc.floorBrush) {
+        doc.floorBrush = createEmptyFloorBrushData(doc.cols, doc.rows);
+      }
+      const { cols, rows, pixelsPerGrid } = doc;
+      const { maskWidth, maskHeight } = doc.floorBrush;
+      const mapW = cols * pixelsPerGrid;
+      const mapH = rows * pixelsPerGrid;
+
+      const numChunksX = Math.max(1, Math.ceil(cols / CHUNK_CELLS));
+      const numChunksY = Math.max(1, Math.ceil(rows / CHUNK_CELLS));
+
+      const layerContainer = new Container();
+      layerContainer.label = `FloorBrushLayer_${zIndex}`;
+      layerContainer.zIndex = zIndex;
+
+      const chunks: MaskChunkRuntime[] = [];
+      for (let cy = 0; cy < numChunksY; cy++) {
+        const cellY0 = cy * CHUNK_CELLS;
+        const cellY1 = Math.min(rows, (cy + 1) * CHUNK_CELLS);
+        const maskY0 = Math.floor((cellY0 / rows) * maskHeight);
+        const maskY1 = Math.ceil((cellY1 / rows) * maskHeight);
+        const maskH = Math.max(1, maskY1 - maskY0);
+        const worldY = (maskY0 / maskHeight) * mapH;
+        const worldH = (maskH / maskHeight) * mapH;
+
+        for (let cx = 0; cx < numChunksX; cx++) {
+          const cellX0 = cx * CHUNK_CELLS;
+          const cellX1 = Math.min(cols, (cx + 1) * CHUNK_CELLS);
+          const maskX0 = Math.floor((cellX0 / cols) * maskWidth);
+          const maskX1 = Math.ceil((cellX1 / cols) * maskWidth);
+          const maskW = Math.max(1, maskX1 - maskX0);
+          const worldX = (maskX0 / maskWidth) * mapW;
+          const worldW = (maskW / maskWidth) * mapW;
+
+          const canvas = document.createElement('canvas');
+          canvas.width = maskW;
+          canvas.height = maskH;
+          const ctx = canvas.getContext('2d')!;
+          const imageData = ctx.createImageData(maskW, maskH);
+          const maskTexture = Texture.from(canvas);
+          try {
+            maskTexture.source.style.scaleMode = 'linear';
+          } catch {
+            // ignore
+          }
+
+          const chunkContainer = new Container();
+          chunkContainer.position.set(worldX, worldY);
+
+          const tilingSprite = new TilingSprite({ texture: tex, width: worldW, height: worldH });
+          tilingSprite.tileScale.set(tileScale);
+          tilingSprite.tilePosition.set(-worldX, -worldY);
+
+          const maskSprite = new Sprite(maskTexture);
+          maskSprite.width = worldW;
+          maskSprite.height = worldH;
+
+          chunkContainer.addChild(tilingSprite);
+          chunkContainer.addChild(maskSprite);
+          tilingSprite.mask = maskSprite;
+          layerContainer.addChild(chunkContainer);
+
+          chunks.push({
+            cx,
+            cy,
+            maskX0,
+            maskY0,
+            maskW,
+            maskH,
+            worldX,
+            worldY,
+            worldW,
+            worldH,
+            canvas,
+            ctx,
+            imageData,
+            texture: maskTexture,
+            container: chunkContainer,
+            tilingSprite,
+            maskSprite
+          });
+        }
+      }
+
+      fbLayer.addChild(layerContainer);
+      fbLayer.sortChildren();
+
+      const runtime: SlotChunkGridRuntime = { slotIndex: zIndex, container: layerContainer, chunks };
+      floorBrushGridsRef.current.set(layerKey, runtime);
+      return runtime;
+    },
+    []
+  );
 
   const uploadMaskDirtyRectForSlot = useCallback(
     (slotIndex: number, dirty: DirtyMaskRect | null) => {
@@ -1035,16 +1233,50 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       }
     }
 
-    // 2. Borradores de rectángulo (patrón o pared)
+    // 2. Borradores de rectángulo (patrón con textura real en vivo, o pared)
+    const patLive = patternLiveLayerRef.current;
+    if (patLive) {
+      patLive.removeChildren().forEach((c) => c.destroy({ children: true }));
+    }
     if (rectDraftRef.current) {
       const { x0, y0, x1, y1, target } = rectDraftRef.current;
       const pts = createRectanglePoints(x0, y0, x1, y1);
       const col = target === 'wall' ? 0xf43f5e : 0x38bdf8;
+      const rx = Math.min(x0, x1);
+      const ry = Math.min(y0, y1);
+      const rw = Math.abs(x1 - x0);
+      const rh = Math.abs(y1 - y0);
+
+      let drewTexturedPreview = false;
+      if (target === 'pattern' && patLive && rw >= 4 && rh >= 4) {
+        const ps = patternSettingsRef.current;
+        if (hasExpectedTextureAsset(ps.assetRef)) {
+          const cachedTex = localEditorTextureLoader.getCachedTextureSync(ps.assetRef, 'tile');
+          if (cachedTex) {
+            const tiling = new TilingSprite({ texture: cachedTex, width: rw, height: rh });
+            tiling.position.set(rx, ry);
+            tiling.tileScale.set(ps.scale || 1);
+            tiling.tileRotation = ((ps.rotationDeg || 0) * Math.PI) / 180;
+            tiling.tilePosition.set(-rx, -ry);
+            tiling.alpha = Math.min(0.94, ps.opacity ?? 1);
+            patLive.addChild(tiling);
+            drewTexturedPreview = true;
+          } else {
+            localEditorTextureLoader
+              .loadSeamlessTexture(ps.assetRef, folderHandlesRef.current)
+              .then(() => redrawOverlay())
+              .catch(() => {});
+          }
+        }
+      }
+
       g.moveTo(pts[0].x, pts[0].y);
       for (let i = 1; i < pts.length; i++) g.lineTo(pts[i].x, pts[i].y);
       g.closePath();
-      g.fill({ color: col, alpha: 0.14 });
-      g.stroke({ color: col, width: invStroke * 1.4 });
+      if (!drewTexturedPreview) {
+        g.fill({ color: col, alpha: 0.14 });
+      }
+      g.stroke({ color: col, width: invStroke * 1.4, alpha: drewTexturedPreview ? 0.85 : 1 });
     }
 
     // 3. Borrador de polígono de patrón
@@ -1282,7 +1514,50 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     }
 
     if (hoverWorldRef.current && !spaceRef.current) {
-      if (tool === 'floor_tile_brush') {
+      if (tool === 'floor_brush') {
+        const radiusWorld = (floorBrushRef.current.sizeCells * doc.pixelsPerGrid) / 2;
+        const innerR = radiusWorld * (0.04 + floorBrushRef.current.hardness * 0.88);
+        const isErasingPreview =
+          altRef.current || floorBrushPaintingRef.current?.mode === 'erase';
+
+        if (!isErasingPreview && previewContainer && previewTiling && previewMask) {
+          const floorRef = patternSettingsRef.current.assetRef;
+          if (hasExpectedTextureAsset(floorRef)) {
+            const cachedTex = localEditorTextureLoader.getCachedTextureSync(floorRef, 'tile');
+            if (cachedTex) {
+              const cx = hoverWorldRef.current.x;
+              const cy = hoverWorldRef.current.y;
+              const scale = patternSettingsRef.current.scale || 1;
+              previewTiling.texture = cachedTex;
+              previewTiling.position.set(cx - radiusWorld, cy - radiusWorld);
+              previewTiling.width = radiusWorld * 2;
+              previewTiling.height = radiusWorld * 2;
+              previewTiling.tileScale.set(scale);
+              previewTiling.tilePosition.set(-(cx - radiusWorld), -(cy - radiusWorld));
+              previewTiling.alpha = Math.max(0.45, Math.min(0.84, floorBrushRef.current.opacity));
+
+              previewMask.clear();
+              previewMask.circle(cx, cy, radiusWorld);
+              previewMask.fill({ color: 0xffffff });
+              previewContainer.visible = true;
+              showingTexturePreview = true;
+            } else {
+              localEditorTextureLoader
+                .loadSeamlessTexture(floorRef, folderHandlesRef.current)
+                .then(() => redrawOverlay())
+                .catch(() => {});
+            }
+          }
+        }
+
+        const color = isErasingPreview ? 0xfb7185 : 0x818cf8;
+        g.circle(hoverWorldRef.current.x, hoverWorldRef.current.y, radiusWorld);
+        g.stroke({ color, width: invStroke * 1.15, alpha: 0.95 });
+        if (innerR > 4 && floorBrushRef.current.hardness < 0.95) {
+          g.circle(hoverWorldRef.current.x, hoverWorldRef.current.y, innerR);
+          g.stroke({ color, width: invStroke * 0.7, alpha: 0.45 });
+        }
+      } else if (tool === 'floor_tile_brush') {
         const ppg = doc.pixelsPerGrid;
         const col = Math.floor(hoverWorldRef.current.x / ppg);
         const row = Math.floor(hoverWorldRef.current.y / ppg);
@@ -1412,11 +1687,18 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         const exteriorObjectsLayer = new Container();
         exteriorObjectsLayer.label = 'ExteriorObjectsLayer';
 
+        const floorBrushLayer = new Container();
+        floorBrushLayer.label = 'FloorBrushLayer';
+        floorBrushLayer.sortableChildren = true;
+
         const floorTilesLayer = new Container();
         floorTilesLayer.label = 'FloorTilesLayer';
 
         const patternsLayer = new Container();
         patternsLayer.label = 'FloorPatternsLayer';
+
+        const patternLiveLayer = new Container();
+        patternLiveLayer.label = 'PatternLivePreviewLayer';
 
         const caveLayer = new Container();
         caveLayer.label = 'CavesLayer';
@@ -1463,8 +1745,10 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         world.addChild(mapBg);
         world.addChild(terrainLayer);
         world.addChild(exteriorObjectsLayer);
+        world.addChild(floorBrushLayer);
         world.addChild(floorTilesLayer);
         world.addChild(patternsLayer);
+        world.addChild(patternLiveLayer);
         world.addChild(caveLayer);
         world.addChild(wallsLayer);
         world.addChild(portalsLayer);
@@ -1485,9 +1769,11 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         mapBgRef.current = mapBg;
         terrainLayerRef.current = terrainLayer;
         exteriorObjectsLayerRef.current = exteriorObjectsLayer;
+        floorBrushLayerRef.current = floorBrushLayer;
         floorTilesLayerRef.current = floorTilesLayer;
         caveLayerRef.current = caveLayer;
         patternsLayerRef.current = patternsLayer;
+        patternLiveLayerRef.current = patternLiveLayer;
         interiorObjectsLayerRef.current = interiorObjectsLayer;
         pathsLayerRef.current = pathsLayer;
         pathLiveLayerRef.current = pathLiveLayer;
@@ -2235,6 +2521,65 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     reportTextureFailure
   ]);
 
+  // Sincronizar capas del Pincel libre de Suelos (Nivel 3, chunks suaves encima del terreno)
+  useEffect(() => {
+    if (!pixiReady || !floorBrushLayerRef.current) return;
+    let cancelled = false;
+
+    const syncFloorBrush = async () => {
+      const fb = mapDoc.floorBrush;
+      const activeKeys = new Set<string>();
+      const layers = fb?.layers || [];
+
+      for (let i = 0; i < layers.length; i++) {
+        const layerItem = layers[i];
+        const key = `${layerItem.assetRef.folderId}::${layerItem.assetRef.relativePath}`;
+        activeKeys.add(key);
+
+        if (!hasExpectedTextureAsset(layerItem.assetRef)) continue;
+        const tex = await localEditorTextureLoader.loadSeamlessTexture(
+          layerItem.assetRef,
+          folderHandlesRef.current
+        );
+        if (cancelled) return;
+        if (!tex) {
+          reportTextureFailure(layerItem.assetRef);
+          const existing = floorBrushGridsRef.current.get(key);
+          if (existing) existing.container.visible = false;
+          continue;
+        }
+        const grid = ensureFloorBrushChunkGrid(key, i, tex, layerItem.scale || 1);
+        if (grid && fb) {
+          grid.container.visible = true;
+          uploadFloorBrushDirtyRect(key, layerItem.mask, fb.maskWidth, null);
+        }
+      }
+
+      for (const [key, grid] of floorBrushGridsRef.current.entries()) {
+        if (!activeKeys.has(key)) {
+          grid.container.visible = false;
+        }
+      }
+    };
+
+    syncFloorBrush();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    pixiReady,
+    mapDoc.id,
+    mapDoc.cols,
+    mapDoc.rows,
+    mapDoc.floorBrush,
+    floorBrushRevision,
+    folderHandles,
+    textureReloadVersion,
+    ensureFloorBrushChunkGrid,
+    uploadFloorBrushDirtyRect,
+    reportTextureFailure
+  ]);
+
   // Sincronizar Suelos por casillas (Nivel 3 — pincel por casillas)
   useEffect(() => {
     if (!pixiReady || !floorTilesLayerRef.current) return;
@@ -2439,15 +2784,26 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         return;
       }
 
-      // Teclas [ y ] para cambiar el tamaño del pincel de terreno
+      // Teclas [ y ] para cambiar el tamaño del pincel de terreno o del pincel libre de suelos
       if (!e.ctrlKey && !e.metaKey && (e.key === '[' || e.key === ']')) {
-        const nextSize = stepTerrainBrushSize(brushRef.current.sizeCells, e.key);
-        if (nextSize !== null && activeToolRef.current.startsWith('terrain_')) {
-          e.preventDefault();
-          brushRef.current = { ...brushRef.current, sizeCells: nextSize };
-          onChangeBrushSize?.(nextSize);
-          redrawOverlay();
-          return;
+        if (activeToolRef.current.startsWith('terrain_')) {
+          const nextSize = stepTerrainBrushSize(brushRef.current.sizeCells, e.key);
+          if (nextSize !== null) {
+            e.preventDefault();
+            brushRef.current = { ...brushRef.current, sizeCells: nextSize };
+            onChangeBrushSize?.(nextSize);
+            redrawOverlay();
+            return;
+          }
+        } else if (activeToolRef.current === 'floor_brush') {
+          const nextSize = stepTerrainBrushSize(floorBrushRef.current.sizeCells, e.key);
+          if (nextSize !== null) {
+            e.preventDefault();
+            floorBrushRef.current = { ...floorBrushRef.current, sizeCells: nextSize };
+            onChangeFloorBrushSize?.(nextSize);
+            redrawOverlay();
+            return;
+          }
         }
       }
 
@@ -2696,6 +3052,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     onToggleSnap,
     onToggleLineOfSight,
     onChangeBrushSize,
+    onChangeFloorBrushSize,
     onChangePortalSettings,
     triggerFitMapToView,
     redrawLivePathPreview,
@@ -2774,6 +3131,85 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       return { mx, my, dirty: Boolean(dirty) };
     },
     [ensureSlotChunkGrid, onNotice, uploadMaskDirtyRectForSlot]
+  );
+
+  const applyLiveFloorBrushAt = useCallback(
+    async (
+      wx: number,
+      wy: number,
+      prevMask: { mx: number; my: number } | null,
+      mode: 'paint' | 'erase',
+      layerIndexOverride?: number
+    ) => {
+      const doc = mapDocRef.current;
+      if (!doc.floorBrush) {
+        doc.floorBrush = createEmptyFloorBrushData(doc.cols, doc.rows);
+      }
+      const fb = doc.floorBrush;
+      let layerIndex = layerIndexOverride ?? -1;
+
+      if (mode === 'paint') {
+        const ref = patternSettingsRef.current.assetRef;
+        if (!hasExpectedTextureAsset(ref)) {
+          onNotice?.('Elige primero una textura de Suelo en el panel derecho.');
+          return null;
+        }
+        const scale = patternSettingsRef.current.scale || 1;
+        layerIndex = ensureFloorBrushLayer(fb, ref!, scale);
+        const tex = await localEditorTextureLoader.loadSeamlessTexture(ref, folderHandlesRef.current);
+        if (tex) {
+          const key = `${ref!.folderId}::${ref!.relativePath}`;
+          const grid = ensureFloorBrushChunkGrid(key, layerIndex, tex, scale);
+          if (grid) grid.container.visible = true;
+        }
+      }
+
+      const { mx, my } = worldToFloorMaskCoords(
+        wx,
+        wy,
+        doc.cols,
+        doc.rows,
+        doc.pixelsPerGrid,
+        fb.maskWidth,
+        fb.maskHeight
+      );
+      const maskPerCell = fb.maskWidth / Math.max(1, doc.cols);
+      const radiusMaskPx = Math.max(1, (floorBrushRef.current.sizeCells * maskPerCell) / 2);
+
+      const dirty = prevMask
+        ? applyFloorBrushStroke(fb, {
+            x0: prevMask.mx,
+            y0: prevMask.my,
+            x1: mx,
+            y1: my,
+            radiusMaskPx,
+            layerIndex,
+            hardness: floorBrushRef.current.hardness,
+            opacity: floorBrushRef.current.opacity,
+            mode
+          })
+        : applyFloorBrushStamp(fb, {
+            cx: mx,
+            cy: my,
+            radiusMaskPx,
+            layerIndex,
+            hardness: floorBrushRef.current.hardness,
+            opacity: floorBrushRef.current.opacity,
+            mode
+          });
+
+      if (dirty) {
+        for (const layerItem of fb.layers) {
+          const key = `${layerItem.assetRef.folderId}::${layerItem.assetRef.relativePath}`;
+          if (floorBrushGridsRef.current.has(key)) {
+            uploadFloorBrushDirtyRect(key, layerItem.mask, fb.maskWidth, dirty);
+          }
+        }
+      }
+
+      return { mx, my, dirty: Boolean(dirty), layerIndex };
+    },
+    [ensureFloorBrushChunkGrid, onNotice, uploadFloorBrushDirtyRect]
   );
 
   // Intenta iniciar arrastre sobre vértice, punto medio (curvar) o tirador Bézier de una forma seleccionada
@@ -2965,6 +3401,43 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           paintingRef.current.lastMx = res.mx;
           paintingRef.current.lastMy = res.my;
           if (res.dirty) paintingRef.current.dirty = true;
+        }
+      });
+      redrawOverlay();
+      return;
+    }
+
+    // ── PINCEL LIBRE DE SUELOS (Nivel 3: clic izquierdo pinta con bordes suaves; clic derecho o Alt borra) ──
+    if (tool === 'floor_brush') {
+      const isErase = e.button === 2 || (e.button === 0 && e.altKey);
+      if (e.button !== 0 && e.button !== 2) return;
+      if (e.button === 2) e.preventDefault();
+      if (!isErase && !hasExpectedTextureAsset(patternSettingsRef.current.assetRef)) {
+        onNotice?.('Elige primero una textura de Suelo en el panel derecho.');
+        return;
+      }
+      if (!doc.floorBrush) {
+        doc.floorBrush = createEmptyFloorBrushData(doc.cols, doc.rows);
+      }
+      onBeforeMutate();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      const { mx, my } = worldToFloorMaskCoords(
+        rawWorld.x,
+        rawWorld.y,
+        doc.cols,
+        doc.rows,
+        doc.pixelsPerGrid,
+        doc.floorBrush.maskWidth,
+        doc.floorBrush.maskHeight
+      );
+      const mode: 'paint' | 'erase' = isErase ? 'erase' : 'paint';
+      floorBrushPaintingRef.current = { lastMx: mx, lastMy: my, dirty: false, mode, layerIndex: -1 };
+      applyLiveFloorBrushAt(rawWorld.x, rawWorld.y, null, mode).then((res) => {
+        if (res && floorBrushPaintingRef.current) {
+          floorBrushPaintingRef.current.lastMx = res.mx;
+          floorBrushPaintingRef.current.lastMy = res.my;
+          floorBrushPaintingRef.current.layerIndex = res.layerIndex;
+          if (res.dirty) floorBrushPaintingRef.current.dirty = true;
         }
       });
       redrawOverlay();
@@ -3529,6 +4002,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     const snappedWorld =
       tool === 'terrain_brush' ||
       tool === 'terrain_erase' ||
+      tool === 'floor_brush' ||
       tool === 'floor_tile_brush' ||
       tool === 'cave_brush' ||
       tool === 'cave_erase' ||
@@ -3538,6 +4012,31 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         : resolveInteractivePoint(rawWorld, angleOrigin, shapeDragRef.current?.shapeId);
 
     hoverWorldRef.current = snappedWorld;
+
+    if (floorBrushPaintingRef.current) {
+      const prev = {
+        mx: floorBrushPaintingRef.current.lastMx,
+        my: floorBrushPaintingRef.current.lastMy
+      };
+      const strokeMode = floorBrushPaintingRef.current.mode;
+      const layerIdx = floorBrushPaintingRef.current.layerIndex;
+      applyLiveFloorBrushAt(
+        rawWorld.x,
+        rawWorld.y,
+        prev,
+        strokeMode,
+        layerIdx >= 0 ? layerIdx : undefined
+      ).then((res) => {
+        if (res && floorBrushPaintingRef.current) {
+          floorBrushPaintingRef.current.lastMx = res.mx;
+          floorBrushPaintingRef.current.lastMy = res.my;
+          floorBrushPaintingRef.current.layerIndex = res.layerIndex;
+          if (res.dirty) floorBrushPaintingRef.current.dirty = true;
+        }
+      });
+      redrawOverlay();
+      return;
+    }
 
     if (floorTilePaintingRef.current) {
       const ppg = doc.pixelsPerGrid;
@@ -3916,6 +4415,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       return;
     }
 
+    if (floorBrushPaintingRef.current) {
+      const hadDirty = floorBrushPaintingRef.current.dirty;
+      floorBrushPaintingRef.current = null;
+      if (hadDirty) onFloorBrushMutated();
+      redrawOverlay();
+      return;
+    }
+
     if (floorTilePaintingRef.current) {
       floorTilePaintingRef.current = null;
       redrawOverlay();
@@ -4203,6 +4710,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     ? 'cursor-grab active:cursor-grabbing'
     : activeTool === 'terrain_brush' ||
       activeTool === 'terrain_erase' ||
+      activeTool === 'floor_brush' ||
       activeTool === 'floor_tile_brush' ||
       activeTool === 'cave_brush' ||
       activeTool === 'cave_erase' ||

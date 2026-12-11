@@ -5,6 +5,7 @@
 
 import type {
   EditorCaveData,
+  EditorFloorBrushData,
   EditorFloorTileCell,
   EditorMapTerrainData,
   EditorObjectInstance,
@@ -23,9 +24,14 @@ import {
   cloneFloorPatterns,
   cloneTerrainData
 } from './editorMapStorage';
+import { cloneFloorBrushData } from './floorBrushEngine';
 
 export interface EditorDocumentSnapshot {
+  cols?: number;
+  rows?: number;
+  voidBackground?: boolean;
   terrain: EditorMapTerrainData;
+  floorBrush?: EditorFloorBrushData;
   floorPatterns: FloorPatternShape[];
   floorTiles?: EditorFloorTileCell[];
   paths?: EditorPathShape[];
@@ -36,13 +42,19 @@ export interface EditorDocumentSnapshot {
 }
 
 export function cloneEditorSnapshot(snap: EditorDocumentSnapshot): EditorDocumentSnapshot {
+  const cols = snap.cols ?? 30;
+  const rows = snap.rows ?? 20;
   return {
+    ...(snap.cols !== undefined ? { cols: snap.cols } : {}),
+    ...(snap.rows !== undefined ? { rows: snap.rows } : {}),
+    ...(snap.voidBackground !== undefined ? { voidBackground: snap.voidBackground } : {}),
     terrain: cloneTerrainData(snap.terrain),
+    ...(snap.floorBrush ? { floorBrush: cloneFloorBrushData(snap.floorBrush, cols, rows) } : {}),
     floorPatterns: cloneFloorPatterns(snap.floorPatterns),
     floorTiles: cloneEditorFloorTiles(snap.floorTiles),
     paths: cloneEditorPaths(snap.paths),
     walls: cloneEditorWalls(snap.walls),
-    caves: snap.caves ? cloneEditorCaveData(snap.caves, 30, 20) : undefined,
+    caves: snap.caves ? cloneEditorCaveData(snap.caves, cols, rows) : undefined,
     portals: cloneEditorPortals(snap.portals),
     objects: cloneEditorObjects(snap.objects)
   };

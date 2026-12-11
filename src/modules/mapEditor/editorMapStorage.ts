@@ -8,6 +8,10 @@
  */
 
 import { db, EditorMapRecord } from '../../db/dexie';
+import {
+  cloneFloorBrushData,
+  createEmptyFloorBrushData
+} from './floorBrushEngine';
 import type {
   EditorAssetRef,
   EditorCaveData,
@@ -281,7 +285,9 @@ export function cloneEditorMapDocument(doc: EditorMapRecord): EditorMapRecord {
     showGrid: doc.showGrid,
     snapToGrid: Boolean(doc.snapToGrid),
     showLineOfSight: Boolean(doc.showLineOfSight),
+    voidBackground: Boolean(doc.voidBackground),
     terrain: cloneTerrainData(doc.terrain),
+    floorBrush: cloneFloorBrushData(doc.floorBrush, doc.cols, doc.rows),
     floorPatterns: cloneFloorPatterns(doc.floorPatterns),
     floorTiles: cloneEditorFloorTiles(doc.floorTiles),
     paths: cloneEditorPaths(doc.paths),
@@ -299,6 +305,7 @@ export interface CreateEditorMapOptions {
   cols?: number;
   rows?: number;
   pixelsPerGrid?: number;
+  voidBackground?: boolean;
 }
 
 export function createEditorMapDocument(options: CreateEditorMapOptions = {}): EditorMapRecord {
@@ -321,12 +328,14 @@ export function createEditorMapDocument(options: CreateEditorMapOptions = {}): E
     showGrid: true,
     snapToGrid: false,
     showLineOfSight: false,
+    voidBackground: Boolean(options.voidBackground),
     terrain: {
       slots: createEmptyTerrainSlots(),
       maskWidth,
       maskHeight,
       blendMaps: {}
     },
+    floorBrush: createEmptyFloorBrushData(cols, rows),
     floorPatterns: [],
     floorTiles: [],
     paths: [],
