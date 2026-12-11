@@ -84,6 +84,7 @@ export interface MapEditorToolsPanelProps {
   onToggleSelectedObjectsShadow: (castShadow: boolean) => void;
   onDuplicateSelectedObjects: () => void;
   onDeleteSelectedObjects: () => void;
+  onCreateWallsAroundSelectedObject?: () => void;
   // Nivel 3: Suelos (Pincel libre principal + Patrones rectángulo/forma libre + Casillas)
   floorBrushSettings: FloorBrushSettings;
   onChangeFloorBrushSettings: (patch: Partial<FloorBrushSettings>) => void;
@@ -161,6 +162,7 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
   onToggleSelectedObjectsShadow,
   onDuplicateSelectedObjects,
   onDeleteSelectedObjects,
+  onCreateWallsAroundSelectedObject,
   floorBrushSettings,
   onChangeFloorBrushSettings,
   onClearFloorBrush,
@@ -394,6 +396,7 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
             onToggleSelectedObjectsShadow={onToggleSelectedObjectsShadow}
             onDuplicateSelectedObjects={onDuplicateSelectedObjects}
             onDeleteSelectedObjects={onDeleteSelectedObjects}
+            onCreateWallsAroundSelectedObject={onCreateWallsAroundSelectedObject}
             onOpenAdvancedLibrary={onOpenAdvancedLibrary}
           />
         ) : activeLevel === 3 ? (
@@ -1467,6 +1470,7 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
             onToggleSelectedObjectsShadow={onToggleSelectedObjectsShadow}
             onDuplicateSelectedObjects={onDuplicateSelectedObjects}
             onDeleteSelectedObjects={onDeleteSelectedObjects}
+            onCreateWallsAroundSelectedObject={onCreateWallsAroundSelectedObject}
             onOpenAdvancedLibrary={onOpenAdvancedLibrary}
           />
         ) : activeLevel === 6 ? (

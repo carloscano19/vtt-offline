@@ -91,6 +91,10 @@ import {
 import { EditorLevelRail } from './EditorLevelRail';
 import { LocalAssetExplorer } from './LocalAssetExplorer';
 import {
+  buildWallsFromObjectAlpha,
+  readLocalObjectImageRgba
+} from '../../modules/mapEditor/objectAutoWallEngine';
+import {
   createEmptyFloorBrushData
 } from '../../modules/mapEditor/floorBrushEngine';
 import {
@@ -1156,6 +1160,44 @@ export const MapEditorApp: React.FC = () => {
     handleObjectsChange(next, true);
   };
 
+  // PRIORIDAD: Crear paredes de visión editables alrededor de un objeto/edificio desde su canal alfa
+  const handleCreateWallsAroundSelectedObject = useCallback(async () => {
+    const curr = mapDocRef.current;
+    if (!curr || selectedObjectIds.length !== 1) return;
+    const targetObj = (curr.objects || []).find((o) => o.id === selectedObjectIds[0]);
+    if (!targetObj) return;
+
+    const rgba = await readLocalObjectImageRgba(targetObj.assetRef, folderHandles, 256);
+    if (!rgba) {
+      showNotice(
+        'No se pudo leer la imagen del objeto. Comprueba que la carpeta local esté conectada.'
+      );
+      return;
+    }
+
+    const generated = buildWallsFromObjectAlpha({
+      object: targetObj,
+      rgbaData: rgba.rgbaData,
+      imageWidth: rgba.width,
+      imageHeight: rgba.height,
+      wallAssetRef: wallSettings.assetRef,
+      existingWallsCount: (curr.walls || []).length
+    });
+
+    if (generated.length === 0) {
+      showNotice('No se detectó un contorno opaco suficiente en la imagen del objeto.');
+      return;
+    }
+
+    const nextWalls = [...(curr.walls || []), ...generated];
+    handleWallsChange(nextWalls, true);
+    showNotice(
+      `Paredes creadas alrededor de «${targetObj.assetRef.name || 'objeto'}» (${generated.length} contorno${
+        generated.length > 1 ? 's' : ''
+      }, editables y listas para puertas).`
+    );
+  }, [folderHandles, handleWallsChange, selectedObjectIds, showNotice, wallSettings.assetRef]);
+
   // Asignación rápida de assets del explorador local:
   // - Terreno -> asigna a la ranura activa y deja activo el Pincel (o suelo de cueva si estás en Cuevas).
   // - Patrones / Caminos / Paredes / Puertas -> solo modifica un elemento existente si estás en modo "Editar" (`*_select`),
@@ -1693,6 +1735,7 @@ export const MapEditorApp: React.FC = () => {
             onToggleSelectedObjectsShadow={handleToggleSelectedObjectsShadow}
             onDuplicateSelectedObjects={handleDuplicateSelectedObjects}
             onDeleteSelectedObjects={handleDeleteSelectedObjects}
+            onCreateWallsAroundSelectedObject={handleCreateWallsAroundSelectedObject}
             floorBrushSettings={floorBrushSettings}
             onChangeFloorBrushSettings={(patch) =>
               setFloorBrushSettings((prev) => ({ ...prev, ...patch }))

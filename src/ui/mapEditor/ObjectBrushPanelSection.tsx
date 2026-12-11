@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Copy, Crosshair, MousePointer2, Paintbrush, RotateCw, Trash2 } from 'lucide-react';
+import { BrickWall, Copy, Crosshair, MousePointer2, Paintbrush, RotateCw, Trash2 } from 'lucide-react';
 import type { EditorAssetRecord } from '../../db/dexie';
 import type {
   EditorObjectInstance,
@@ -27,6 +27,7 @@ export interface ObjectBrushPanelSectionProps {
   onToggleSelectedObjectsShadow: (castShadow: boolean) => void;
   onDuplicateSelectedObjects: () => void;
   onDeleteSelectedObjects: () => void;
+  onCreateWallsAroundSelectedObject?: () => void;
   onOpenAdvancedLibrary: () => void;
 }
 
@@ -46,6 +47,7 @@ export const ObjectBrushPanelSection: React.FC<ObjectBrushPanelSectionProps> = (
   onToggleSelectedObjectsShadow,
   onDuplicateSelectedObjects,
   onDeleteSelectedObjects,
+  onCreateWallsAroundSelectedObject,
   onOpenAdvancedLibrary
 }) => {
   const [showAllObjects, setShowAllObjects] = useState(false);
@@ -241,6 +243,19 @@ export const ObjectBrushPanelSection: React.FC<ObjectBrushPanelSectionProps> = (
             />
             <span>Sombra suave</span>
           </label>
+
+          {/* PRIORIDAD: Crear paredes alrededor del edificio/objeto desde su canal alfa */}
+          {singleSelected && onCreateWallsAroundSelectedObject && (
+            <button
+              type="button"
+              onClick={onCreateWallsAroundSelectedObject}
+              className="w-full py-2 px-2.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 shadow cursor-pointer transition-colors"
+              title="Genera paredes de visión editables siguiendo el contorno de la imagen del objeto (compatibles con puertas)"
+            >
+              <BrickWall className="w-3.5 h-3.5 shrink-0" />
+              <span>Crear paredes alrededor</span>
+            </button>
+          )}
 
           {/* Duplicar (Ctrl+D) y Borrar (Supr) */}
           <div className="grid grid-cols-2 gap-1.5 pt-1">

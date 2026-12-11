@@ -178,7 +178,10 @@ function pointKey(x: number, y: number): string {
   return `${Math.round(x * 2)},${Math.round(y * 2)}`;
 }
 
-function simplifyClosedLoop(pts: readonly EditorPoint2D[], tolPx: number): EditorPoint2D[] {
+export function simplifyClosedLoopDouglasPeucker(
+  pts: readonly EditorPoint2D[],
+  tolPx: number
+): EditorPoint2D[] {
   if (pts.length <= 4) return pts.map((p) => ({ ...p }));
   const tolSq = tolPx * tolPx;
 
@@ -231,6 +234,81 @@ function simplifyClosedLoop(pts: readonly EditorPoint2D[], tolPx: number): Edito
 }
 
 /**
+ * Extrae bucles cerrados de una máscara binaria mediante Marching Squares (en coordenadas de píxeles de la máscara).
+ * Reutilizado tanto por las Cuevas orgánicas como por "Crear paredes alrededor" de edificios/objetos.
+ */
+export function extractMarchingSquaresLoops(
+  mask: Uint8Array,
+  maskWidth: number,
+  maskHeight: number,
+  threshold = 128
+): EditorPoint2D[][] {
+  if (!mask || maskWidth < 2 || maskHeight < 2 || mask.length !== maskWidth * maskHeight) {
+    return [];
+  }
+
+  // 1. Recopilar aristas dirigidas de Marching Squares
+  const adjacency = new Map<string, Array<{ x: number; y: number; toKey: string; used: boolean }>>();
+
+  for (let y = 0; y < maskHeight - 1; y++) {
+    const row0 = y * maskWidth;
+    const row1 = (y + 1) * maskWidth;
+    for (let x = 0; x < maskWidth - 1; x++) {
+      const tl = mask[row0 + x] >= threshold ? 8 : 0;
+      const tr = mask[row0 + x + 1] >= threshold ? 4 : 0;
+      const br = mask[row1 + x + 1] >= threshold ? 2 : 0;
+      const bl = mask[row1 + x] >= threshold ? 1 : 0;
+      const code = tl | tr | br | bl;
+      const pairs = MARCHING_SQUARES_EDGES[code];
+      if (!pairs || pairs.length === 0) continue;
+
+      for (const [e0, e1] of pairs) {
+        const [x0, y0] = edgePoint(x, y, e0);
+        const [x1, y1] = edgePoint(x, y, e1);
+        const k0 = pointKey(x0, y0);
+        const k1 = pointKey(x1, y1);
+        let list = adjacency.get(k0);
+        if (!list) {
+          list = [];
+          adjacency.set(k0, list);
+        }
+        list.push({ x: x1, y: y1, toKey: k1, used: false });
+      }
+    }
+  }
+
+  // 2. Encadenar aristas en bucles cerrados
+  const rawLoops: EditorPoint2D[][] = [];
+
+  for (const [startKey, edges] of adjacency.entries()) {
+    for (const firstEdge of edges) {
+      if (firstEdge.used) continue;
+      firstEdge.used = true;
+      const loop: EditorPoint2D[] = [{ x: firstEdge.x, y: firstEdge.y }];
+      let currKey = firstEdge.toKey;
+      let guard = 0;
+
+      while (currKey !== startKey && guard < 20000) {
+        guard++;
+        const nextList = adjacency.get(currKey);
+        if (!nextList) break;
+        const nextEdge = nextList.find((e) => !e.used);
+        if (!nextEdge) break;
+        nextEdge.used = true;
+        loop.push({ x: nextEdge.x, y: nextEdge.y });
+        currKey = nextEdge.toKey;
+      }
+
+      if (loop.length >= 4) {
+        rawLoops.push(loop);
+      }
+    }
+  }
+
+  return rawLoops;
+}
+
+/**
  * Extrae los contornos orgánicos cerrados de `cave.mask` mediante Marching Squares,
  * aplica suavizado + ruido orgánico rocoso y actualiza `cave.contours` y `cave.solidSegments`.
  */
@@ -262,68 +340,15 @@ export function rebuildCaveContoursAndSolids(
     return { contours: [], solidSegments: [] };
   }
 
-  // 1. Recopilar aristas dirigidas de Marching Squares
-  const adjacency = new Map<string, Array<{ x: number; y: number; toKey: string; used: boolean }>>();
-
-  for (let y = 0; y < maskHeight - 1; y++) {
-    const row0 = y * maskWidth;
-    const row1 = (y + 1) * maskWidth;
-    for (let x = 0; x < maskWidth - 1; x++) {
-      const tl = mask[row0 + x] >= 128 ? 8 : 0;
-      const tr = mask[row0 + x + 1] >= 128 ? 4 : 0;
-      const br = mask[row1 + x + 1] >= 128 ? 2 : 0;
-      const bl = mask[row1 + x] >= 128 ? 1 : 0;
-      const code = tl | tr | br | bl;
-      const pairs = MARCHING_SQUARES_EDGES[code];
-      if (!pairs || pairs.length === 0) continue;
-
-      for (const [e0, e1] of pairs) {
-        const [x0, y0] = edgePoint(x, y, e0);
-        const [x1, y1] = edgePoint(x, y, e1);
-        const k0 = pointKey(x0, y0);
-        const k1 = pointKey(x1, y1);
-        let list = adjacency.get(k0);
-        if (!list) {
-          list = [];
-          adjacency.set(k0, list);
-        }
-        list.push({ x: x1, y: y1, toKey: k1, used: false });
-      }
-    }
-  }
-
-  // 2. Encadenar aristas en bucles cerrados
   const mapW = Math.max(1, cols * pixelsPerGrid);
   const mapH = Math.max(1, rows * pixelsPerGrid);
   const scaleX = mapW / maskWidth;
   const scaleY = mapH / maskHeight;
 
-  const rawLoops: EditorPoint2D[][] = [];
-
-  for (const [startKey, edges] of adjacency.entries()) {
-    for (const firstEdge of edges) {
-      if (firstEdge.used) continue;
-      firstEdge.used = true;
-      const loop: EditorPoint2D[] = [{ x: firstEdge.x * scaleX, y: firstEdge.y * scaleY }];
-      let currKey = firstEdge.toKey;
-      let guard = 0;
-
-      while (currKey !== startKey && guard < 10000) {
-        guard++;
-        const nextList = adjacency.get(currKey);
-        if (!nextList) break;
-        const nextEdge = nextList.find((e) => !e.used);
-        if (!nextEdge) break;
-        nextEdge.used = true;
-        loop.push({ x: nextEdge.x * scaleX, y: nextEdge.y * scaleY });
-        currKey = nextEdge.toKey;
-      }
-
-      if (loop.length >= 4) {
-        rawLoops.push(loop);
-      }
-    }
-  }
+  const maskLoops = extractMarchingSquaresLoops(mask, maskWidth, maskHeight, 128);
+  const rawLoops: EditorPoint2D[][] = maskLoops.map((loop) =>
+    loop.map((pt) => ({ x: pt.x * scaleX, y: pt.y * scaleY }))
+  );
 
   // 3. Suavizado + perturbación orgánica rocosa + simplificación
   const irregularity = Math.max(0, Math.min(1, cave.irregularity ?? 0.55));
@@ -365,7 +390,7 @@ export function rebuildCaveContoursAndSolids(
       };
     }
 
-    const simplified = simplifyClosedLoop(organic, simplifyTolPx);
+    const simplified = simplifyClosedLoopDouglasPeucker(organic, simplifyTolPx);
     if (simplified.length < 3) continue;
 
     finalContours.push(simplified);
