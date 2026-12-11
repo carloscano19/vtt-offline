@@ -9,10 +9,12 @@ import {
   Texture,
   TilingSprite
 } from 'pixi.js';
-import { AlertTriangle, Crosshair, Eye, FolderKey, Grid as GridIcon, Magnet, Moon, Sparkles, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { AlertTriangle, Crosshair, Eye, EyeOff, FolderKey, Grid as GridIcon, Layers, Magnet, Moon, Sparkles, X, ZoomIn, ZoomOut } from 'lucide-react';
 import type {
   EditorAssetRef,
   EditorFloorTileCell,
+  EditorLayerVisibility,
+  EditorLayerVisibilityKey,
   EditorLevelId,
   EditorLightSource,
   EditorLiquidType,
@@ -23,6 +25,7 @@ import type {
   EditorPoint2D,
   EditorPortalKind,
   EditorPortalShape,
+  EditorRoofZone,
   EditorWallShape,
   FloorPatternShape
 } from '../../types/mapEditor';
@@ -114,6 +117,16 @@ import {
   getObjectLayerForLevel
 } from '../../modules/mapEditor/editorLevels';
 import {
+  createObjectRoofZone,
+  createPolygonRoofZone,
+  DEFAULT_LAYER_VISIBILITY,
+  deleteRoofZoneById,
+  EDITOR_LAYERS_LIST,
+  findTopmostRoofAt,
+  translateRoofZone,
+  updateRoofZoneProperties
+} from '../../modules/mapEditor/roofAndLayersEngine';
+import {
   collectLightBlockerSegments,
   computeLightFlickerFactor,
   computeLightVisibilityPolygon,
@@ -190,6 +203,10 @@ export type MapEditorToolId =
   | 'object_select'
   | 'light_place'
   | 'light_select'
+  | 'roof_rect'
+  | 'roof_poly'
+  | 'roof_object_place'
+  | 'roof_select'
   | 'lights_placeholder';
 
 export interface TerrainBrushSettings {
@@ -219,6 +236,15 @@ export interface LightDraftSettings {
   intensity: number;
   flicker: boolean;
   shadows: boolean;
+}
+
+export interface RoofDraftSettings {
+  assetRef: EditorAssetRef | null;
+  objectAssetRef: EditorAssetRef | null;
+  rotationDeg: number;
+  scale: number;
+  opacity: number;
+  castShadow: boolean;
 }
 
 export interface FloorPatternDraftSettings {
@@ -279,8 +305,14 @@ export interface MapEditorCanvasProps {
   caveSettings: CaveBrushSettings;
   portalSettings: PortalDraftSettings;
   lightSettings: LightDraftSettings;
+  roofSettings?: RoofDraftSettings;
   previewDarkness: boolean;
   onTogglePreviewDarkness: () => void;
+  layerVisibility?: EditorLayerVisibility;
+  onToggleLayerVisibility?: (key: EditorLayerVisibilityKey) => void;
+  layersPanelOpen?: boolean;
+  onToggleLayersPanel?: () => void;
+  onActivateRoofLayer?: () => void;
   selectedPatternId: string | null;
   selectedPathId: string | null;
   selectedWallId: string | null;
@@ -288,12 +320,14 @@ export interface MapEditorCanvasProps {
   selectedPortalId: string | null;
   selectedObjectIds: string[];
   selectedLightId: string | null;
+  selectedRoofId?: string | null;
   onSelectPattern: (id: string | null) => void;
   onSelectPath: (id: string | null) => void;
   onSelectWall: (id: string | null, vertexIndex?: number | null) => void;
   onSelectPortal: (id: string | null) => void;
   onSelectObjects: (ids: string[]) => void;
   onSelectLight: (id: string | null) => void;
+  onSelectRoof?: (id: string | null) => void;
   onPickTerrainSlot: (slotIndex: number) => void;
   onBeforeMutate: () => void;
   onTerrainMutated: () => void;
@@ -307,6 +341,7 @@ export interface MapEditorCanvasProps {
   onCreateRoom?: (floorPattern: FloorPatternShape | null, wall: EditorWallShape) => void;
   onPortalsChange: (nextPortals: EditorPortalShape[], recordUndo?: boolean) => void;
   onObjectsChange: (nextObjects: EditorObjectInstance[], recordUndo?: boolean) => void;
+  onRoofsChange?: (nextRoofs: EditorRoofZone[], recordUndo?: boolean) => void;
   onLightsChange: (nextLights: EditorLightSource[], recordUndo?: boolean) => void;
   onToggleGrid: () => void;
   onToggleSnap: () => void;
@@ -428,8 +463,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   caveSettings,
   portalSettings,
   lightSettings,
+  roofSettings,
   previewDarkness,
   onTogglePreviewDarkness,
+  layerVisibility = DEFAULT_LAYER_VISIBILITY,
+  onToggleLayerVisibility,
+  layersPanelOpen = false,
+  onToggleLayersPanel,
+  onActivateRoofLayer,
   selectedPatternId,
   selectedPathId,
   selectedWallId,
@@ -437,12 +478,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   selectedPortalId,
   selectedObjectIds,
   selectedLightId,
+  selectedRoofId = null,
   onSelectPattern,
   onSelectPath,
   onSelectWall,
   onSelectPortal,
   onSelectObjects,
   onSelectLight,
+  onSelectRoof,
   onPickTerrainSlot,
   onBeforeMutate,
   onTerrainMutated,
@@ -456,6 +499,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   onCreateRoom,
   onPortalsChange,
   onObjectsChange,
+  onRoofsChange,
   onLightsChange,
   onToggleGrid,
   onToggleSnap,
@@ -515,6 +559,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const portalsLayerRef = useRef<Container | null>(null);
   const portalGhostLayerRef = useRef<Container | null>(null);
   const objectGhostLayerRef = useRef<Container | null>(null);
+  const roofsLayerRef = useRef<Container | null>(null);
   const lightingLayerRef = useRef<Container | null>(null);
   const lightingRuntimeRef = useRef<{
     darkCanvas: HTMLCanvasElement;
@@ -591,6 +636,19 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   portalSettingsRef.current = portalSettings;
   const lightSettingsRef = useRef(lightSettings);
   lightSettingsRef.current = lightSettings;
+  const roofSettingsRef = useRef<RoofDraftSettings>(
+    roofSettings || {
+      assetRef: null,
+      objectAssetRef: null,
+      rotationDeg: 0,
+      scale: 1,
+      opacity: 1,
+      castShadow: true
+    }
+  );
+  roofSettingsRef.current = roofSettings || roofSettingsRef.current;
+  const layerVisibilityRef = useRef<EditorLayerVisibility>(layerVisibility);
+  layerVisibilityRef.current = layerVisibility;
   const previewDarknessRef = useRef(previewDarkness);
   previewDarknessRef.current = previewDarkness;
   const selectedPatternIdRef = useRef(selectedPatternId);
@@ -607,6 +665,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   selectedObjectIdsRef.current = selectedObjectIds;
   const selectedLightIdRef = useRef(selectedLightId);
   selectedLightIdRef.current = selectedLightId;
+  const selectedRoofIdRef = useRef(selectedRoofId);
+  selectedRoofIdRef.current = selectedRoofId;
   const folderHandlesRef = useRef(folderHandles);
   folderHandlesRef.current = folderHandles;
 
@@ -642,10 +702,11 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     mode: 'paint' | 'erase';
   } | null>(null);
   const cavePaintingRef = useRef<{ lastMx: number; lastMy: number; dirty: boolean } | null>(null);
-  const rectDraftRef = useRef<{ x0: number; y0: number; x1: number; y1: number; target: 'pattern' | 'wall' | 'room' } | null>(null);
+  const rectDraftRef = useRef<{ x0: number; y0: number; x1: number; y1: number; target: 'pattern' | 'wall' | 'room' | 'roof' } | null>(null);
   const polyDraftRef = useRef<EditorPoint2D[]>([]);
   const wallDraftRef = useRef<EditorPoint2D[]>([]);
   const roomPolyDraftRef = useRef<EditorPoint2D[]>([]);
+  const roofPolyDraftRef = useRef<EditorPoint2D[]>([]);
   const pathFreehandRef = useRef<EditorPoint2D[] | null>(null);
   const pathPointsDraftRef = useRef<EditorPoint2D[]>([]);
   const portalHoverPreviewRef = useRef<PortalPlacementPreview | null>(null);
@@ -706,6 +767,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const lightDragRef = useRef<{
     lightId: string;
     initialLights: EditorLightSource[];
+    pushedUndo: boolean;
+  } | null>(null);
+
+  const roofDragRef = useRef<{
+    roofId: string;
+    startWorldX: number;
+    startWorldY: number;
+    initialRoofs: EditorRoofZone[];
     pushedUndo: boolean;
   } | null>(null);
 
@@ -1590,29 +1659,39 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     if (rectDraftRef.current) {
       const { x0, y0, x1, y1, target } = rectDraftRef.current;
       const pts = createRectanglePoints(x0, y0, x1, y1);
-      const col = target === 'wall' ? 0xf43f5e : target === 'room' ? 0xf59e0b : 0x38bdf8;
+      const col =
+        target === 'wall'
+          ? 0xf43f5e
+          : target === 'room'
+          ? 0xf59e0b
+          : target === 'roof'
+          ? 0xa78bfa
+          : 0x38bdf8;
       const rx = Math.min(x0, x1);
       const ry = Math.min(y0, y1);
       const rw = Math.abs(x1 - x0);
       const rh = Math.abs(y1 - y0);
 
       let drewTexturedPreview = false;
-      if ((target === 'pattern' || target === 'room') && patLive && rw >= 4 && rh >= 4) {
-        const ps = patternSettingsRef.current;
-        if (hasExpectedTextureAsset(ps.assetRef)) {
-          const cachedTex = localEditorTextureLoader.getCachedTextureSync(ps.assetRef, 'tile');
+      if ((target === 'pattern' || target === 'room' || target === 'roof') && patLive && rw >= 4 && rh >= 4) {
+        const refToUse = target === 'roof' ? roofSettingsRef.current.assetRef : patternSettingsRef.current.assetRef;
+        const scaleToUse = target === 'roof' ? roofSettingsRef.current.scale : patternSettingsRef.current.scale;
+        const rotToUse = target === 'roof' ? roofSettingsRef.current.rotationDeg : patternSettingsRef.current.rotationDeg;
+        const opToUse = target === 'roof' ? roofSettingsRef.current.opacity : patternSettingsRef.current.opacity;
+        if (hasExpectedTextureAsset(refToUse)) {
+          const cachedTex = localEditorTextureLoader.getCachedTextureSync(refToUse, 'tile');
           if (cachedTex) {
             const tiling = new TilingSprite({ texture: cachedTex, width: rw, height: rh });
             tiling.position.set(rx, ry);
-            tiling.tileScale.set(ps.scale || 1);
-            tiling.tileRotation = ((ps.rotationDeg || 0) * Math.PI) / 180;
+            tiling.tileScale.set(scaleToUse || 1);
+            tiling.tileRotation = ((rotToUse || 0) * Math.PI) / 180;
             tiling.tilePosition.set(-rx, -ry);
-            tiling.alpha = Math.min(0.94, ps.opacity ?? 1);
+            tiling.alpha = Math.min(0.94, opToUse ?? 1);
             patLive.addChild(tiling);
             drewTexturedPreview = true;
           } else {
             localEditorTextureLoader
-              .loadSeamlessTexture(ps.assetRef, folderHandlesRef.current)
+              .loadSeamlessTexture(refToUse, folderHandlesRef.current)
               .then(() => redrawOverlay())
               .catch(() => {});
           }
@@ -1679,6 +1758,32 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         g.circle(pt.x, pt.y, idx === 0 ? vSize * 1.35 : vSize);
         g.fill({ color: idx === 0 ? 0x10b981 : 0xf59e0b, alpha: 0.95 });
       });
+    }
+
+    // 3b3. Borrador de tejado poligonal + contorno de tejado seleccionado
+    const roofDraft = roofPolyDraftRef.current;
+    if (roofDraft.length > 0) {
+      g.moveTo(roofDraft[0].x, roofDraft[0].y);
+      for (let i = 1; i < roofDraft.length; i++) g.lineTo(roofDraft[i].x, roofDraft[i].y);
+      if (hoverWorldRef.current) g.lineTo(hoverWorldRef.current.x, hoverWorldRef.current.y);
+      g.stroke({ color: 0xa78bfa, width: invStroke * 1.4, alpha: 0.92 });
+      const vSize = Math.max(5.5, 7 / zoom);
+      roofDraft.forEach((pt, idx) => {
+        g.circle(pt.x, pt.y, idx === 0 ? vSize * 1.3 : vSize);
+        g.fill({ color: idx === 0 ? 0x10b981 : 0xa78bfa, alpha: 0.95 });
+      });
+    }
+
+    if (selectedRoofIdRef.current && layerVisibilityRef.current.roofs) {
+      const selRoof = (doc.roofs || []).find((r) => r.id === selectedRoofIdRef.current);
+      if (selRoof && selRoof.contour.length >= 3) {
+        g.moveTo(selRoof.contour[0].x, selRoof.contour[0].y);
+        for (let i = 1; i < selRoof.contour.length; i++) {
+          g.lineTo(selRoof.contour[i].x, selRoof.contour[i].y);
+        }
+        g.closePath();
+        g.stroke({ color: 0xa78bfa, width: invStroke * 1.8, alpha: 0.96 });
+      }
     }
 
     // 3c. Borrador de camino: dibuja la textura real en vivo en pathLiveLayer (sin taparla con línea naranja)
@@ -1859,20 +1964,24 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       objGhostLayer.removeChildren().forEach((c) => c.destroy({ children: true }));
     }
     if (
-      (tool === 'object_brush' || tool === 'object_place') &&
+      (tool === 'object_brush' || tool === 'object_place' || tool === 'roof_object_place') &&
       !spaceRef.current &&
       !objectPlaceDragRef.current
     ) {
       const obs = objectBrushSettingsRef.current;
-      if (hoverWorldRef.current && obs.selectedAssetRefs.length > 0 && objGhostLayer) {
-        const previewRef = obs.selectedAssetRefs[0];
+      const previewRef =
+        tool === 'roof_object_place'
+          ? roofSettingsRef.current.objectAssetRef
+          : obs.selectedAssetRefs[0] || null;
+      const previewScale = tool === 'roof_object_place' ? roofSettingsRef.current.scale : obs.baseScale;
+      if (hoverWorldRef.current && previewRef && objGhostLayer) {
         const cachedObjTex = localEditorTextureLoader.getCachedTextureSync(previewRef, 'sprite');
         if (cachedObjTex) {
           const spr = new Sprite(cachedObjTex);
           spr.anchor.set(0.5);
           spr.position.set(hoverWorldRef.current.x, hoverWorldRef.current.y);
-          spr.width = Math.max(12, cachedObjTex.width * obs.baseScale);
-          spr.height = Math.max(12, cachedObjTex.height * obs.baseScale);
+          spr.width = Math.max(12, cachedObjTex.width * previewScale);
+          spr.height = Math.max(12, cachedObjTex.height * previewScale);
           spr.alpha = 0.58;
           objGhostLayer.addChild(spr);
           if (tool === 'object_brush') {
@@ -2032,9 +2141,10 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     // 5. Indicadores de Luces (visibles en Nivel 7 o cuando hay una luz seleccionada)
     const lightsList = doc.lights || [];
     const showLightHandles =
-      activeLevelRef.current === 7 ||
-      activeToolRef.current === 'light_place' ||
-      activeToolRef.current === 'light_select';
+      layerVisibilityRef.current.lights &&
+      (activeLevelRef.current === 7 ||
+        activeToolRef.current === 'light_place' ||
+        activeToolRef.current === 'light_select');
     if (showLightHandles) {
       const markerR = Math.max(12, 13 / zoom);
       for (const light of lightsList) {
@@ -2162,6 +2272,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         const objectGhostLayer = new Container();
         objectGhostLayer.label = 'ObjectGhostPreviewLayer';
 
+        const roofsLayer = new Container();
+        roofsLayer.label = 'RoofsLayer';
+
         const lightingLayer = new Container();
         lightingLayer.label = 'LightingLayer';
 
@@ -2198,6 +2311,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         world.addChild(interiorObjectsLayer);
         world.addChild(pathsLayer);
         world.addChild(pathLiveLayer);
+        world.addChild(roofsLayer);
         world.addChild(objectGhostLayer);
         world.addChild(lightingLayer);
         world.addChild(gridGfx);
@@ -2225,6 +2339,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         portalsLayerRef.current = portalsLayer;
         portalGhostLayerRef.current = portalGhostLayer;
         objectGhostLayerRef.current = objectGhostLayer;
+        roofsLayerRef.current = roofsLayer;
         lightingLayerRef.current = lightingLayer;
         gridGfxRef.current = gridGfx;
         losOverlayGfxRef.current = losOverlayGfx;
@@ -2363,7 +2478,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     const hasBaseTexture = !isVoid && Boolean(baseSlotPath) && baseSlotGranted;
 
     if (terrainLayerRef.current) {
-      terrainLayerRef.current.visible = !isVoid;
+      terrainLayerRef.current.visible = !isVoid && layerVisibility.terrain;
     }
 
     const bg = mapBgRef.current;
@@ -3231,6 +3346,144 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       .catch(() => {});
   }, [pixiReady, pathSettings.assetRef, folderHandles, textureReloadVersion, redrawLivePathPreview, redrawOverlay]);
 
+  // Sincronizar visibilidad de capas (Panel de Capas con ojos: terreno, suelos, objetos, paredes, tejados, luces)
+  useEffect(() => {
+    if (!pixiReady) return;
+    const isVoid = Boolean(mapDoc.voidBackground);
+    if (terrainLayerRef.current) terrainLayerRef.current.visible = !isVoid && layerVisibility.terrain;
+    if (liquidLayerRef.current) liquidLayerRef.current.visible = layerVisibility.terrain;
+    if (floorBrushLayerRef.current) floorBrushLayerRef.current.visible = layerVisibility.floors;
+    if (floorTilesLayerRef.current) floorTilesLayerRef.current.visible = layerVisibility.floors;
+    if (patternsLayerRef.current) patternsLayerRef.current.visible = layerVisibility.floors;
+    if (exteriorObjectsLayerRef.current) exteriorObjectsLayerRef.current.visible = layerVisibility.objects;
+    if (interiorObjectsLayerRef.current) interiorObjectsLayerRef.current.visible = layerVisibility.objects;
+    if (caveLayerRef.current) caveLayerRef.current.visible = layerVisibility.walls;
+    if (wallsLayerRef.current) wallsLayerRef.current.visible = layerVisibility.walls;
+    if (portalsLayerRef.current) portalsLayerRef.current.visible = layerVisibility.walls;
+    if (roofsLayerRef.current) roofsLayerRef.current.visible = layerVisibility.roofs;
+    if (lightingLayerRef.current) lightingLayerRef.current.visible = layerVisibility.lights;
+    redrawOverlay();
+  }, [pixiReady, layerVisibility, mapDoc.voidBackground, redrawOverlay]);
+
+  // Sincronizar capa Tejados (objetos o zonas con textura + contorno cerrado ocultable)
+  useEffect(() => {
+    if (!pixiReady || !roofsLayerRef.current) return;
+    let cancelled = false;
+
+    const rebuildRoofs = async () => {
+      const roofs = [...(mapDoc.roofs || [])].sort((a, b) => (a.zIndex ?? 0) - (b.zIndex ?? 0));
+      const loadedTextures = await Promise.all(
+        roofs.map((roof) => {
+          if (!hasExpectedTextureAsset(roof.assetRef)) return Promise.resolve(null);
+          return roof.kind === 'object'
+            ? localEditorTextureLoader.loadPortalTexture(roof.assetRef, folderHandlesRef.current)
+            : localEditorTextureLoader.loadSeamlessTexture(roof.assetRef, folderHandlesRef.current);
+        })
+      );
+      if (cancelled || !roofsLayerRef.current) return;
+
+      const layer = roofsLayerRef.current;
+      layer.removeChildren().forEach((c) => c.destroy({ children: true }));
+
+      roofs.forEach((roof, idx) => {
+        const tex = loadedTextures[idx];
+        if (!tex && hasExpectedTextureAsset(roof.assetRef)) {
+          reportTextureFailure(roof.assetRef);
+          return;
+        }
+
+        if (roof.kind === 'object' && roof.x !== undefined && roof.y !== undefined) {
+          if (!tex) return;
+          const displayW = Math.max(16, (roof.baseWidthPx || tex.width || 256) * roof.scale);
+          const displayH = Math.max(16, (roof.baseHeightPx || tex.height || 256) * roof.scale);
+          const holder = new Container();
+          holder.position.set(roof.x, roof.y);
+
+          if (roof.castShadow) {
+            const shadowSpr = new Sprite(tex);
+            shadowSpr.anchor.set(0.5);
+            shadowSpr.position.set(18, 22);
+            shadowSpr.rotation = roof.rotationRad || 0;
+            shadowSpr.width = displayW;
+            shadowSpr.height = displayH;
+            if (roof.flipX) shadowSpr.scale.x = -Math.abs(shadowSpr.scale.x);
+            shadowSpr.tint = 0x020617;
+            shadowSpr.alpha = 0.36 * roof.opacity;
+            holder.addChild(shadowSpr);
+          }
+
+          const spr = new Sprite(tex);
+          spr.anchor.set(0.5);
+          spr.rotation = roof.rotationRad || 0;
+          spr.width = displayW;
+          spr.height = displayH;
+          if (roof.flipX) spr.scale.x = -Math.abs(spr.scale.x);
+          spr.alpha = roof.opacity;
+          holder.addChild(spr);
+          layer.addChild(holder);
+        } else if (roof.contour && roof.contour.length >= 3) {
+          const bounds = getPolygonBounds(roof.contour);
+          if (bounds.width < 4 || bounds.height < 4) return;
+          const holder = new Container();
+
+          if (roof.castShadow) {
+            const shadowGfx = new Graphics();
+            shadowGfx.moveTo(roof.contour[0].x + 18, roof.contour[0].y + 22);
+            for (let i = 1; i < roof.contour.length; i++) {
+              shadowGfx.lineTo(roof.contour[i].x + 18, roof.contour[i].y + 22);
+            }
+            shadowGfx.closePath();
+            shadowGfx.fill({ color: 0x020617, alpha: 0.36 * roof.opacity });
+            holder.addChild(shadowGfx);
+          }
+
+          if (tex) {
+            const tiling = new TilingSprite({
+              texture: tex,
+              width: bounds.width,
+              height: bounds.height
+            });
+            tiling.position.set(bounds.minX, bounds.minY);
+            tiling.tileScale.set(roof.scale || 1);
+            tiling.tileRotation = ((roof.rotationDeg || 0) * Math.PI) / 180;
+            tiling.tilePosition.set(-bounds.minX, -bounds.minY);
+            tiling.alpha = roof.opacity;
+
+            const maskGfx = new Graphics();
+            maskGfx.moveTo(roof.contour[0].x, roof.contour[0].y);
+            for (let i = 1; i < roof.contour.length; i++) {
+              maskGfx.lineTo(roof.contour[i].x, roof.contour[i].y);
+            }
+            maskGfx.closePath();
+            maskGfx.fill({ color: 0xffffff });
+            holder.addChild(tiling);
+            holder.addChild(maskGfx);
+            tiling.mask = maskGfx;
+          } else {
+            const fillGfx = new Graphics();
+            fillGfx.moveTo(roof.contour[0].x, roof.contour[0].y);
+            for (let i = 1; i < roof.contour.length; i++) {
+              fillGfx.lineTo(roof.contour[i].x, roof.contour[i].y);
+            }
+            fillGfx.closePath();
+            fillGfx.fill({ color: 0x4c1d95, alpha: 0.72 * roof.opacity });
+            fillGfx.stroke({ color: 0xa78bfa, width: 4, alpha: 0.9 });
+            holder.addChild(fillGfx);
+          }
+
+          layer.addChild(holder);
+        }
+      });
+
+      redrawOverlay();
+    };
+
+    rebuildRoofs();
+    return () => {
+      cancelled = true;
+    };
+  }, [pixiReady, mapDoc.roofs, folderHandles, textureReloadVersion, redrawOverlay, reportTextureFailure]);
+
   // Sincronizar oscuridad + luces bloqueadas por paredes (con parpadeo de antorcha si hay luces con flicker)
   useEffect(() => {
     if (!pixiReady) return;
@@ -3447,6 +3700,11 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           redrawOverlay();
           return;
         }
+        if (roofPolyDraftRef.current.length > 0) {
+          roofPolyDraftRef.current = [];
+          redrawOverlay();
+          return;
+        }
         if (pathPointsDraftRef.current.length > 0 || pathFreehandRef.current) {
           pathPointsDraftRef.current = [];
           pathFreehandRef.current = null;
@@ -3472,6 +3730,25 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           polyDraftRef.current = [];
           onFloorPatternsChange([...mapDocRef.current.floorPatterns, newPat], true);
           onSelectPattern(newPat.id);
+          redrawOverlay();
+          return;
+        }
+        if (roofPolyDraftRef.current.length >= 3) {
+          const rs = roofSettingsRef.current;
+          const created = createPolygonRoofZone({
+            points: roofPolyDraftRef.current,
+            assetRef: rs.assetRef || { folderId: '', relativePath: '' },
+            rotationDeg: rs.rotationDeg,
+            scale: rs.scale,
+            opacity: rs.opacity,
+            castShadow: rs.castShadow,
+            zIndex: (mapDocRef.current.roofs || []).length
+          });
+          roofPolyDraftRef.current = [];
+          if (created) {
+            onRoofsChange?.([...(mapDocRef.current.roofs || []), created], true);
+            onSelectRoof?.(created.id);
+          }
           redrawOverlay();
           return;
         }
@@ -3546,6 +3823,12 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
         const doc = mapDocRef.current;
+        if (selectedRoofIdRef.current && activeToolRef.current === 'roof_select') {
+          const next = deleteRoofZoneById(doc.roofs || [], selectedRoofIdRef.current);
+          onSelectRoof?.(null);
+          onRoofsChange?.(next, true);
+          return;
+        }
         if (
           selectedLightIdRef.current &&
           (activeToolRef.current === 'light_select' || activeToolRef.current === 'light_place')
@@ -3623,6 +3906,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     onCreateRoom,
     onPortalsChange,
     onObjectsChange,
+    onRoofsChange,
     onLightsChange,
     onSelectPattern,
     onSelectPath,
@@ -3630,6 +3914,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     onSelectPortal,
     onSelectObjects,
     onSelectLight,
+    onSelectRoof,
     onToggleGrid,
     onToggleSnap,
     onToggleLineOfSight,
@@ -4107,6 +4392,95 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     }
 
     if (e.button !== 0) return;
+
+    // ── TEJADOS (Capa ocultable con contorno cerrado: rectángulo, polígono, objeto o editar) ──
+    if (tool === 'roof_rect') {
+      const world = resolveInteractivePoint(rawWorld);
+      e.currentTarget.setPointerCapture(e.pointerId);
+      rectDraftRef.current = { x0: world.x, y0: world.y, x1: world.x, y1: world.y, target: 'roof' };
+      redrawOverlay();
+      return;
+    }
+
+    if (tool === 'roof_poly') {
+      const prevAnchor =
+        roofPolyDraftRef.current.length > 0
+          ? roofPolyDraftRef.current[roofPolyDraftRef.current.length - 1]
+          : null;
+      const world = resolveInteractivePoint(rawWorld, prevAnchor);
+      const pts = roofPolyDraftRef.current;
+      if (pts.length >= 3) {
+        const closeR = Math.max(18, 18 / Math.max(0.05, cameraRef.current.zoom));
+        if (Math.hypot(world.x - pts[0].x, world.y - pts[0].y) <= closeR) {
+          const rs = roofSettingsRef.current;
+          const created = createPolygonRoofZone({
+            points: pts,
+            assetRef: rs.assetRef || { folderId: '', relativePath: '' },
+            rotationDeg: rs.rotationDeg,
+            scale: rs.scale,
+            opacity: rs.opacity,
+            castShadow: rs.castShadow,
+            zIndex: (doc.roofs || []).length
+          });
+          roofPolyDraftRef.current = [];
+          if (created) {
+            onRoofsChange?.([...(doc.roofs || []), created], true);
+            onSelectRoof?.(created.id);
+          }
+          redrawOverlay();
+          return;
+        }
+      }
+      roofPolyDraftRef.current = [...pts, world];
+      redrawOverlay();
+      return;
+    }
+
+    if (tool === 'roof_object_place') {
+      const rs = roofSettingsRef.current;
+      if (!rs.objectAssetRef) {
+        onNotice?.('Elige un objeto de tejado en el panel derecho antes de colocarlo.');
+        return;
+      }
+      const pt = doc.snapToGrid ? resolveInteractivePoint(rawWorld) : rawWorld;
+      const dims = lookupObjectDimensions(rs.objectAssetRef);
+      const created = createObjectRoofZone({
+        x: pt.x,
+        y: pt.y,
+        baseWidthPx: dims?.width || 512,
+        baseHeightPx: dims?.height || 512,
+        assetRef: rs.objectAssetRef,
+        scale: rs.scale,
+        rotationRad: ((rs.rotationDeg || 0) * Math.PI) / 180,
+        opacity: rs.opacity,
+        castShadow: rs.castShadow,
+        zIndex: (doc.roofs || []).length
+      });
+      onRoofsChange?.([...(doc.roofs || []), created], true);
+      onSelectRoof?.(created.id);
+      redrawOverlay();
+      return;
+    }
+
+    if (tool === 'roof_select') {
+      const roofs = doc.roofs || [];
+      const hit = findTopmostRoofAt(roofs, rawWorld.x, rawWorld.y);
+      if (hit) {
+        onSelectRoof?.(hit.id);
+        e.currentTarget.setPointerCapture(e.pointerId);
+        roofDragRef.current = {
+          roofId: hit.id,
+          startWorldX: rawWorld.x,
+          startWorldY: rawWorld.y,
+          initialRoofs: roofs,
+          pushedUndo: false
+        };
+      } else {
+        onSelectRoof?.(null);
+      }
+      redrawOverlay();
+      return;
+    }
 
     // ── LUCES (Nivel 7: colocar con 1 clic o seleccionar y mover) ─────────────
     if (tool === 'light_place') {
@@ -4731,6 +5105,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       angleOrigin = wallDraftRef.current[wallDraftRef.current.length - 1];
     } else if (tool === 'room_poly' && roomPolyDraftRef.current.length > 0) {
       angleOrigin = roomPolyDraftRef.current[roomPolyDraftRef.current.length - 1];
+    } else if (tool === 'roof_poly' && roofPolyDraftRef.current.length > 0) {
+      angleOrigin = roofPolyDraftRef.current[roofPolyDraftRef.current.length - 1];
     } else if (tool === 'pattern_poly' && polyDraftRef.current.length > 0) {
       angleOrigin = polyDraftRef.current[polyDraftRef.current.length - 1];
     } else if (tool === 'path_points' && pathPointsDraftRef.current.length > 0) {
@@ -4838,6 +5214,22 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             : currentTiles;
         onFloorTilesChange(nextTiles, false);
       }
+      redrawOverlay();
+      return;
+    }
+
+    if (roofDragRef.current) {
+      const drag = roofDragRef.current;
+      if (!drag.pushedUndo) {
+        onBeforeMutate();
+        drag.pushedUndo = true;
+      }
+      const dx = rawWorld.x - drag.startWorldX;
+      const dy = rawWorld.y - drag.startWorldY;
+      const nextRoofs = drag.initialRoofs.map((r) =>
+        r.id === drag.roofId ? translateRoofZone(r, dx, dy) : r
+      );
+      onRoofsChange?.(nextRoofs, false);
       redrawOverlay();
       return;
     }
@@ -5222,6 +5614,12 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       return;
     }
 
+    if (roofDragRef.current) {
+      roofDragRef.current = null;
+      redrawOverlay();
+      return;
+    }
+
     if (lightDragRef.current) {
       lightDragRef.current = null;
       redrawOverlay();
@@ -5339,6 +5737,21 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             onCreateRoom?.(built.floorPattern, built.wall);
             onSelectWall(built.wall.id, null);
           }
+        } else if (target === 'roof') {
+          const rs = roofSettingsRef.current;
+          const created = createPolygonRoofZone({
+            points: createRectanglePoints(x0, y0, x1, y1),
+            assetRef: rs.assetRef || { folderId: '', relativePath: '' },
+            rotationDeg: rs.rotationDeg,
+            scale: rs.scale,
+            opacity: rs.opacity,
+            castShadow: rs.castShadow,
+            zIndex: (mapDocRef.current.roofs || []).length
+          });
+          if (created) {
+            onRoofsChange?.([...(mapDocRef.current.roofs || []), created], true);
+            onSelectRoof?.(created.id);
+          }
         }
       }
       redrawOverlay();
@@ -5409,6 +5822,33 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       polyDraftRef.current = [];
       onFloorPatternsChange([...doc.floorPatterns, newPat], true);
       onSelectPattern(newPat.id);
+      redrawOverlay();
+      return;
+    }
+
+    if (tool === 'roof_poly' && roofPolyDraftRef.current.length >= 3) {
+      const pts = [...roofPolyDraftRef.current];
+      if (
+        pts.length >= 4 &&
+        Math.hypot(pts[pts.length - 1].x - pts[pts.length - 2].x, pts[pts.length - 1].y - pts[pts.length - 2].y) < 12
+      ) {
+        pts.pop();
+      }
+      const rs = roofSettingsRef.current;
+      const created = createPolygonRoofZone({
+        points: pts,
+        assetRef: rs.assetRef || { folderId: '', relativePath: '' },
+        rotationDeg: rs.rotationDeg,
+        scale: rs.scale,
+        opacity: rs.opacity,
+        castShadow: rs.castShadow,
+        zIndex: (doc.roofs || []).length
+      });
+      roofPolyDraftRef.current = [];
+      if (created) {
+        onRoofsChange?.([...(doc.roofs || []), created], true);
+        onSelectRoof?.(created.id);
+      }
       redrawOverlay();
       return;
     }
@@ -5583,7 +6023,10 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       activeTool === 'portal_place' ||
       activeTool === 'object_brush' ||
       activeTool === 'object_place' ||
-      activeTool === 'light_place'
+      activeTool === 'light_place' ||
+      activeTool === 'roof_rect' ||
+      activeTool === 'roof_poly' ||
+      activeTool === 'roof_object_place'
     ? 'cursor-crosshair'
     : activeTool === 'terrain_eyedropper' || activeTool === 'terrain_fill'
     ? 'cursor-copy'
@@ -5787,6 +6230,75 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           <span className="flex items-center gap-1">
             <span className="w-2.5 h-2.5 rounded-full bg-green-400 inline-block" /> Ventanas
           </span>
+        </div>
+      )}
+
+      {/* Panel flotante de Capas con ojo para mostrar/ocultar cada capa */}
+      {layersPanelOpen && onToggleLayerVisibility && (
+        <div
+          role="region"
+          aria-label="Panel de capas"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute top-12 left-3 z-25 w-56 rounded-xl bg-slate-950/95 border border-slate-700 shadow-2xl p-2.5 text-slate-100 space-y-1.5"
+        >
+          <div className="flex items-center justify-between pb-1 border-b border-slate-800">
+            <div className="flex items-center gap-1.5 text-[11px] font-bold text-sky-300">
+              <Layers className="w-3.5 h-3.5" />
+              <span>Capas del mapa</span>
+            </div>
+            {onToggleLayersPanel && (
+              <button
+                type="button"
+                onClick={onToggleLayersPanel}
+                aria-label="Cerrar panel de capas"
+                className="p-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+          <div className="space-y-1">
+            {EDITOR_LAYERS_LIST.map((layerDef) => {
+              const visible = layerVisibility[layerDef.key];
+              return (
+                <div
+                  key={layerDef.key}
+                  className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg border text-[11px] ${
+                    visible
+                      ? 'bg-slate-900/90 border-slate-800 text-slate-100'
+                      : 'bg-slate-950/60 border-slate-900 text-slate-500'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => onToggleLayerVisibility(layerDef.key)}
+                      aria-pressed={visible}
+                      aria-label={`${visible ? 'Ocultar' : 'Mostrar'} capa ${layerDef.label}`}
+                      title={layerDef.description}
+                      className={`p-1 rounded cursor-pointer transition-colors ${
+                        visible
+                          ? 'bg-sky-600/25 text-sky-300 hover:bg-sky-600/40'
+                          : 'bg-slate-800/80 text-slate-500 hover:text-slate-200'
+                      }`}
+                    >
+                      {visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                    </button>
+                    <span className="font-semibold truncate">{layerDef.label}</span>
+                  </div>
+                  {layerDef.key === 'roofs' && onActivateRoofLayer && (
+                    <button
+                      type="button"
+                      onClick={onActivateRoofLayer}
+                      className="px-1.5 py-0.5 rounded bg-violet-600/35 hover:bg-violet-600/55 border border-violet-400/60 text-[10px] font-semibold text-violet-100 cursor-pointer shrink-0"
+                    >
+                      Editar
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 

@@ -3,6 +3,7 @@ import {
   Armchair,
   BrickWall,
   FolderOpen,
+  Home,
   Layers,
   Paintbrush,
   Route,
@@ -15,6 +16,8 @@ import { EDITOR_LEVELS, EditorLevelDefinition } from '../../modules/mapEditor/ed
 export interface EditorLevelRailProps {
   activeLevel: EditorLevelId;
   onSelectLevel: (level: EditorLevelId) => void;
+  roofModeActive?: boolean;
+  onActivateRoofLayer?: () => void;
   advancedLibraryOpen: boolean;
   onToggleAdvancedLibrary: () => void;
   indexedAssetCount: number;
@@ -44,6 +47,8 @@ const LEVEL_ACTIVE_STYLES: Record<EditorLevelId, string> = {
 export const EditorLevelRail: React.FC<EditorLevelRailProps> = ({
   activeLevel,
   onSelectLevel,
+  roofModeActive = false,
+  onActivateRoofLayer,
   advancedLibraryOpen,
   onToggleAdvancedLibrary,
   indexedAssetCount,
@@ -61,7 +66,7 @@ export const EditorLevelRail: React.FC<EditorLevelRailProps> = ({
       <div className="flex flex-col gap-1 overflow-y-auto overflow-x-hidden">
         {EDITOR_LEVELS.map((lvl) => {
           const Icon = LEVEL_ICONS[lvl.id];
-          const isActive = activeLevel === lvl.id;
+          const isActive = !roofModeActive && activeLevel === lvl.id;
           return (
             <button
               key={lvl.id}
@@ -96,6 +101,27 @@ export const EditorLevelRail: React.FC<EditorLevelRailProps> = ({
             </button>
           );
         })}
+
+        {/* Capa dedicada Tejados (por encima de paredes y objetos, con contorno ocultable) */}
+        {onActivateRoofLayer && (
+          <button
+            type="button"
+            onClick={onActivateRoofLayer}
+            title="Capa Tejados — Coloca tejados u objetos de cubierta con contorno ocultable"
+            aria-pressed={roofModeActive}
+            aria-label="Capa Tejados"
+            className={`relative w-full py-2 px-1 mt-0.5 rounded-xl border flex flex-col items-center justify-center gap-1 transition-all cursor-pointer ${
+              roofModeActive
+                ? 'bg-violet-600/40 border-violet-400 text-white shadow-md ring-1 ring-violet-400/50'
+                : 'bg-slate-900/75 border-slate-800/90 text-slate-400 hover:text-white hover:border-slate-600 hover:bg-slate-800/80'
+            }`}
+          >
+            <Home className="w-5 h-5 shrink-0" />
+            <span className="text-[10px] font-semibold leading-tight text-center truncate w-full">
+              Tejados
+            </span>
+          </button>
+        )}
       </div>
 
       {/* Botón inferior: Biblioteca avanzada (abre el explorador completo plegable) */}

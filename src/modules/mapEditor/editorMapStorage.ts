@@ -26,6 +26,7 @@ import type {
   EditorObjectInstance,
   EditorPathShape,
   EditorPortalShape,
+  EditorRoofZone,
   EditorTerrainSlot,
   EditorWallShape,
   FloorPatternShape,
@@ -281,6 +282,29 @@ export function cloneEditorObjects(
   }));
 }
 
+export function cloneEditorRoofs(
+  roofs: readonly EditorRoofZone[] | undefined
+): EditorRoofZone[] {
+  return (roofs || []).map((r) => ({
+    id: r.id,
+    name: r.name || 'Tejado',
+    kind: r.kind === 'object' ? 'object' : 'polygon',
+    contour: (r.contour || []).map((pt) => ({ x: Number(pt.x) || 0, y: Number(pt.y) || 0 })),
+    assetRef: sanitizeAssetRef(r.assetRef) || { folderId: '', relativePath: '' },
+    ...(r.x !== undefined ? { x: Number(r.x) || 0 } : {}),
+    ...(r.y !== undefined ? { y: Number(r.y) || 0 } : {}),
+    ...(r.baseWidthPx !== undefined ? { baseWidthPx: Number(r.baseWidthPx) || DEFAULT_PIXELS_PER_GRID } : {}),
+    ...(r.baseHeightPx !== undefined ? { baseHeightPx: Number(r.baseHeightPx) || DEFAULT_PIXELS_PER_GRID } : {}),
+    ...(r.rotationRad !== undefined ? { rotationRad: Number(r.rotationRad) || 0 } : {}),
+    ...(r.flipX !== undefined ? { flipX: Boolean(r.flipX) } : {}),
+    ...(r.rotationDeg !== undefined ? { rotationDeg: Number(r.rotationDeg) || 0 } : {}),
+    scale: Number.isFinite(r.scale) && r.scale > 0 ? r.scale : 1,
+    opacity: Number.isFinite(r.opacity) ? Math.max(0.15, Math.min(1, r.opacity)) : 1,
+    castShadow: r.castShadow !== false,
+    zIndex: Number.isFinite(r.zIndex) ? r.zIndex : 0
+  }));
+}
+
 export function cloneEditorLights(
   lights: readonly EditorLightSource[] | undefined
 ): EditorLightSource[] {
@@ -323,6 +347,7 @@ export function cloneEditorMapDocument(doc: EditorMapRecord): EditorMapRecord {
     caves: cloneEditorCaveData(doc.caves, doc.cols, doc.rows),
     portals: cloneEditorPortals(doc.portals),
     objects: cloneEditorObjects(doc.objects),
+    roofs: cloneEditorRoofs(doc.roofs),
     lights: cloneEditorLights(doc.lights),
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt
@@ -373,6 +398,7 @@ export function createEditorMapDocument(options: CreateEditorMapOptions = {}): E
     caves: createEmptyCaveData(cols, rows),
     portals: [],
     objects: [],
+    roofs: [],
     lights: [],
     createdAt: now,
     updatedAt: now

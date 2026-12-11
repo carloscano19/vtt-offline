@@ -6,6 +6,7 @@ import {
   FilePlus2,
   FolderOpen,
   HardDrive,
+  Layers,
   Loader2,
   Magnet,
   Map as MapIcon,
@@ -17,12 +18,15 @@ import { useUIStore } from '../../stores/useUIStore';
 import type { EditorAssetRecord } from '../../db/dexie';
 import type {
   EditorFloorTileCell,
+  EditorLayerVisibility,
+  EditorLayerVisibilityKey,
   EditorLevelId,
   EditorLightSource,
   EditorMapRecord,
   EditorObjectInstance,
   EditorPathShape,
   EditorPortalShape,
+  EditorRoofZone,
   EditorWallShape,
   FloorPatternShape
 } from '../../types/mapEditor';
@@ -105,6 +109,12 @@ import {
   createEmptyFloorBrushData
 } from '../../modules/mapEditor/floorBrushEngine';
 import {
+  DEFAULT_LAYER_VISIBILITY,
+  deleteRoofZoneById,
+  toggleLayerVisibility,
+  updateRoofZoneProperties
+} from '../../modules/mapEditor/roofAndLayersEngine';
+import {
   deleteLightById,
   updateLightProperties
 } from '../../modules/mapEditor/lightEngine';
@@ -122,6 +132,7 @@ import {
   MapEditorToolId,
   PathDraftSettings,
   PortalDraftSettings,
+  RoofDraftSettings,
   TerrainBrushSettings,
   WallDraftSettings
 } from './MapEditorCanvas';
@@ -293,6 +304,19 @@ export const MapEditorApp: React.FC = () => {
     shadows: true
   });
   const [previewDarkness, setPreviewDarkness] = useState(false);
+  const [layerVisibility, setLayerVisibility] = useState<EditorLayerVisibility>(
+    DEFAULT_LAYER_VISIBILITY
+  );
+  const [layersPanelOpen, setLayersPanelOpen] = useState(false);
+  const [roofModeActive, setRoofModeActive] = useState(false);
+  const [roofSettings, setRoofSettings] = useState<RoofDraftSettings>({
+    assetRef: null,
+    objectAssetRef: null,
+    rotationDeg: 0,
+    scale: 1,
+    opacity: 1,
+    castShadow: true
+  });
 
   const [selectedPatternId, setSelectedPatternId] = useState<string | null>(null);
   const [selectedPathId, setSelectedPathId] = useState<string | null>(null);
@@ -301,6 +325,7 @@ export const MapEditorApp: React.FC = () => {
   const [selectedPortalId, setSelectedPortalId] = useState<string | null>(null);
   const [selectedObjectIds, setSelectedObjectIds] = useState<string[]>([]);
   const [selectedLightId, setSelectedLightId] = useState<string | null>(null);
+  const [selectedRoofId, setSelectedRoofId] = useState<string | null>(null);
 
   const historyRef = useRef<EditorHistoryStack>(new EditorHistoryStack(40));
   const [historyVersion, setHistoryVersion] = useState(0);
@@ -316,6 +341,7 @@ export const MapEditorApp: React.FC = () => {
     setSelectedPortalId(null);
     setSelectedObjectIds([]);
     setSelectedLightId(null);
+    setSelectedRoofId(null);
     setMissingTextureFiles([]);
   }, []);
 
@@ -323,6 +349,7 @@ export const MapEditorApp: React.FC = () => {
   const handleSelectLevel = useCallback(
     (level: EditorLevelId) => {
       clearSelections();
+      setRoofModeActive(false);
       setActiveLevel(level);
       const def = getLevelDefinition(level);
       setActiveTool(def.defaultTool);
@@ -331,12 +358,24 @@ export const MapEditorApp: React.FC = () => {
     [clearSelections]
   );
 
+  const handleActivateRoofLayer = useCallback(() => {
+    clearSelections();
+    setRoofModeActive(true);
+    setActiveTool('roof_rect');
+    setLayerVisibility((prev) => (prev.roofs ? prev : { ...prev, roofs: true }));
+  }, [clearSelections]);
+
   // Cambiar de pestaña o herramienta deselecciona cualquier elemento y sincroniza nivel y explorador
   const handleSelectTool = useCallback(
     (nextTool: MapEditorToolId) => {
       clearSelections();
       setActiveTool(nextTool);
-      setActiveLevel((prev) => getLevelForTool(nextTool, prev));
+      if (nextTool.startsWith('roof_')) {
+        setRoofModeActive(true);
+      } else {
+        setRoofModeActive(false);
+        setActiveLevel((prev) => getLevelForTool(nextTool, prev));
+      }
       setExplorerSyncVersion((v) => v + 1);
     },
     [clearSelections]
@@ -491,6 +530,7 @@ export const MapEditorApp: React.FC = () => {
       caves: curr.caves,
       portals: curr.portals || [],
       objects: curr.objects || [],
+      roofs: curr.roofs || [],
       lights: curr.lights || []
     });
     setHistoryVersion((v) => v + 1);
@@ -513,6 +553,7 @@ export const MapEditorApp: React.FC = () => {
       caves: curr.caves,
       portals: curr.portals || [],
       objects: curr.objects || [],
+      roofs: curr.roofs || [],
       lights: curr.lights || []
     });
     if (!restored) return;
@@ -531,6 +572,7 @@ export const MapEditorApp: React.FC = () => {
       caves: restored.caves,
       portals: restored.portals || [],
       objects: restored.objects || [],
+      roofs: restored.roofs || [],
       lights: restored.lights || []
     };
     setMapDoc(nextDoc);
@@ -559,6 +601,7 @@ export const MapEditorApp: React.FC = () => {
       caves: curr.caves,
       portals: curr.portals || [],
       objects: curr.objects || [],
+      roofs: curr.roofs || [],
       lights: curr.lights || []
     });
     if (!restored) return;
@@ -577,6 +620,7 @@ export const MapEditorApp: React.FC = () => {
       caves: restored.caves,
       portals: restored.portals || [],
       objects: restored.objects || [],
+      roofs: restored.roofs || [],
       lights: restored.lights || []
     };
     setMapDoc(nextDoc);
@@ -1327,6 +1371,71 @@ export const MapEditorApp: React.FC = () => {
     handleLightsChange(next, true);
   };
 
+  // --- Capa Tejados ---
+  const handleRoofsChange = useCallback(
+    (nextRoofs: EditorRoofZone[], recordUndo = true) => {
+      const curr = mapDocRef.current;
+      if (!curr) return;
+      if (recordUndo) {
+        pushUndoSnapshot();
+      }
+      const nextDoc: EditorMapRecord = {
+        ...curr,
+        roofs: nextRoofs
+      };
+      setMapDoc(nextDoc);
+      scheduleAutosave(nextDoc);
+    },
+    [pushUndoSnapshot, scheduleAutosave]
+  );
+
+  const handlePickRoofTextureAsset = useCallback(
+    (asset: EditorAssetRecord) => {
+      const assetRef = {
+        folderId: asset.folderId,
+        relativePath: asset.relativePath,
+        name: asset.cleanName
+      };
+      localEditorTextureLoader.loadSeamlessTexture(assetRef, folderHandles).catch(() => {});
+      setRoofSettings((prev) => ({ ...prev, assetRef }));
+      showNotice(`Textura de tejado «${asset.cleanName}» lista.`);
+    },
+    [folderHandles, showNotice]
+  );
+
+  const handlePickRoofObjectAsset = useCallback(
+    (asset: EditorAssetRecord) => {
+      const assetRef = {
+        folderId: asset.folderId,
+        relativePath: asset.relativePath,
+        name: asset.cleanName
+      };
+      localEditorTextureLoader.loadPortalTexture(assetRef, folderHandles).catch(() => {});
+      setRoofSettings((prev) => ({ ...prev, objectAssetRef: assetRef }));
+      showNotice(`Objeto de tejado «${asset.cleanName}» listo para colocar.`);
+    },
+    [folderHandles, showNotice]
+  );
+
+  const handleUpdateSelectedRoof = (patch: Partial<EditorRoofZone>) => {
+    if (!mapDoc || !selectedRoofId) return;
+    const next = (mapDoc.roofs || []).map((r) =>
+      r.id === selectedRoofId ? updateRoofZoneProperties(r, patch) : r
+    );
+    handleRoofsChange(next, true);
+  };
+
+  const handleDeleteRoof = (id: string) => {
+    if (!mapDoc) return;
+    const next = deleteRoofZoneById(mapDoc.roofs || [], id);
+    if (selectedRoofId === id) setSelectedRoofId(null);
+    handleRoofsChange(next, true);
+  };
+
+  const handleToggleLayerVisibility = useCallback((key: EditorLayerVisibilityKey) => {
+    setLayerVisibility((prev) => toggleLayerVisibility(prev, key));
+  }, []);
+
   // PRIORIDAD: Crear paredes de visión editables alrededor de un objeto/edificio desde su canal alfa
   const handleCreateWallsAroundSelectedObject = useCallback(async () => {
     const curr = mapDocRef.current;
@@ -1678,6 +1787,21 @@ export const MapEditorApp: React.FC = () => {
             <div className="flex items-center gap-1 mr-0.5">
               <button
                 type="button"
+                onClick={() => setLayersPanelOpen((o) => !o)}
+                title="Mostrar u ocultar capas del mapa (terreno, suelos, objetos, paredes, tejados, luces)"
+                aria-pressed={layersPanelOpen}
+                className={`px-2 py-1 rounded-lg border text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                  layersPanelOpen || Object.values(layerVisibility).some((v) => !v)
+                    ? 'bg-sky-600/35 border-sky-400/80 text-sky-100'
+                    : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span className="hidden lg:inline">Capas</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={handleToggleSnap}
                 title="Imán a la cuadrícula y vértices (tecla S)"
                 aria-pressed={snapActive}
@@ -1778,6 +1902,8 @@ export const MapEditorApp: React.FC = () => {
         <EditorLevelRail
           activeLevel={activeLevel}
           onSelectLevel={handleSelectLevel}
+          roofModeActive={roofModeActive}
+          onActivateRoofLayer={handleActivateRoofLayer}
           advancedLibraryOpen={!leftPanelCollapsed}
           onToggleAdvancedLibrary={() => setLeftPanelCollapsed((c) => !c)}
           indexedAssetCount={indexedAssets.length}
@@ -1820,8 +1946,14 @@ export const MapEditorApp: React.FC = () => {
             caveSettings={caveSettings}
             portalSettings={portalSettings}
             lightSettings={lightSettings}
+            roofSettings={roofSettings}
             previewDarkness={previewDarkness}
             onTogglePreviewDarkness={() => setPreviewDarkness((v) => !v)}
+            layerVisibility={layerVisibility}
+            onToggleLayerVisibility={handleToggleLayerVisibility}
+            layersPanelOpen={layersPanelOpen}
+            onToggleLayersPanel={() => setLayersPanelOpen((o) => !o)}
+            onActivateRoofLayer={handleActivateRoofLayer}
             selectedPatternId={selectedPatternId}
             selectedPathId={selectedPathId}
             selectedWallId={selectedWallId}
@@ -1829,12 +1961,14 @@ export const MapEditorApp: React.FC = () => {
             selectedPortalId={selectedPortalId}
             selectedObjectIds={selectedObjectIds}
             selectedLightId={selectedLightId}
+            selectedRoofId={selectedRoofId}
             onSelectPattern={setSelectedPatternId}
             onSelectPath={setSelectedPathId}
             onSelectWall={handleSelectWall}
             onSelectPortal={setSelectedPortalId}
             onSelectObjects={setSelectedObjectIds}
             onSelectLight={setSelectedLightId}
+            onSelectRoof={setSelectedRoofId}
             onPickTerrainSlot={(slotIndex) => {
               setBrushSettings((prev) => ({ ...prev, activeSlotIndex: slotIndex }));
               handleSelectTool('terrain_brush');
@@ -1852,6 +1986,7 @@ export const MapEditorApp: React.FC = () => {
             onCreateRoom={handleCreateRoom}
             onPortalsChange={handlePortalsChange}
             onObjectsChange={handleObjectsChange}
+            onRoofsChange={handleRoofsChange}
             onLightsChange={handleLightsChange}
             onToggleGrid={handleToggleGrid}
             onToggleSnap={handleToggleSnap}
@@ -1996,6 +2131,17 @@ export const MapEditorApp: React.FC = () => {
             onDeleteLight={handleDeleteLight}
             previewDarkness={previewDarkness}
             onTogglePreviewDarkness={() => setPreviewDarkness((v) => !v)}
+            roofModeActive={roofModeActive}
+            roofSettings={roofSettings}
+            onChangeRoofSettings={(patch) =>
+              setRoofSettings((prev) => ({ ...prev, ...patch }))
+            }
+            onPickRoofTextureAsset={handlePickRoofTextureAsset}
+            onPickRoofObjectAsset={handlePickRoofObjectAsset}
+            selectedRoofId={selectedRoofId}
+            onSelectRoof={setSelectedRoofId}
+            onUpdateSelectedRoof={handleUpdateSelectedRoof}
+            onDeleteRoof={handleDeleteRoof}
             collapsed={rightPanelCollapsed}
             onToggleCollapse={() => setRightPanelCollapsed((c) => !c)}
           />

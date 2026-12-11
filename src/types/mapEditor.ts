@@ -234,6 +234,40 @@ export interface Dd2vttLightEntry {
   shadows: boolean;
 }
 
+export type EditorLayerVisibilityKey =
+  | 'terrain'
+  | 'floors'
+  | 'objects'
+  | 'walls'
+  | 'roofs'
+  | 'lights';
+
+export type EditorLayerVisibility = Record<EditorLayerVisibilityKey, boolean>;
+
+export type EditorRoofKind = 'polygon' | 'object';
+
+export interface EditorRoofZone {
+  id: string;
+  name: string;
+  kind: EditorRoofKind;
+  /** Contorno cerrado en coordenadas del mundo (px) para ocultar el tejado en el VTT al entrar una ficha o pulsar botón. */
+  contour: EditorPoint2D[];
+  assetRef: EditorAssetRef;
+  /** Propiedades cuando `kind === 'object'`. */
+  x?: number;
+  y?: number;
+  baseWidthPx?: number;
+  baseHeightPx?: number;
+  rotationRad?: number;
+  flipX?: boolean;
+  /** Propiedades cuando `kind === 'polygon'`. */
+  rotationDeg?: number;
+  scale: number;
+  opacity: number;
+  castShadow: boolean;
+  zIndex: number;
+}
+
 export interface EditorMapRecord {
   id: string;
   name: string;
@@ -259,6 +293,8 @@ export interface EditorMapRecord {
   portals?: EditorPortalShape[];
   /** Objetos del Nivel 2 (exterior) y Nivel 5 (interior). */
   objects?: EditorObjectInstance[];
+  /** Capa de tejados ocultables con contorno cerrado (objetos o texturas). */
+  roofs?: EditorRoofZone[];
   /** Fuentes de luz del Nivel 7 (compatibles con .dd2vtt `lights`). */
   lights?: EditorLightSource[];
   createdAt: number;

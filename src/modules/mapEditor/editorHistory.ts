@@ -13,6 +13,7 @@ import type {
   EditorObjectInstance,
   EditorPathShape,
   EditorPortalShape,
+  EditorRoofZone,
   EditorWallShape,
   FloorPatternShape
 } from '../../types/mapEditor';
@@ -23,6 +24,7 @@ import {
   cloneEditorObjects,
   cloneEditorPaths,
   cloneEditorPortals,
+  cloneEditorRoofs,
   cloneEditorWalls,
   cloneFloorPatterns,
   cloneTerrainData
@@ -44,6 +46,7 @@ export interface EditorDocumentSnapshot {
   caves?: EditorCaveData;
   portals?: EditorPortalShape[];
   objects?: EditorObjectInstance[];
+  roofs?: EditorRoofZone[];
   lights?: EditorLightSource[];
 }
 
@@ -64,6 +67,7 @@ export function cloneEditorSnapshot(snap: EditorDocumentSnapshot): EditorDocumen
     caves: snap.caves ? cloneEditorCaveData(snap.caves, cols, rows) : undefined,
     portals: cloneEditorPortals(snap.portals),
     objects: cloneEditorObjects(snap.objects),
+    roofs: cloneEditorRoofs(snap.roofs),
     lights: cloneEditorLights(snap.lights)
   };
 }

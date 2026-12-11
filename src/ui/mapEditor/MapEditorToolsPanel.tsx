@@ -33,6 +33,7 @@ import type {
   EditorPathShape,
   EditorPortalKind,
   EditorPortalShape,
+  EditorRoofZone,
   EditorWallShape,
   FloorPatternShape
 } from '../../types/mapEditor';
@@ -55,6 +56,7 @@ import type {
   MapEditorToolId,
   PathDraftSettings,
   PortalDraftSettings,
+  RoofDraftSettings,
   TerrainBrushSettings,
   WallDraftSettings
 } from './MapEditorCanvas';
@@ -152,6 +154,16 @@ export interface MapEditorToolsPanelProps {
   onDeleteLight: (id: string) => void;
   previewDarkness: boolean;
   onTogglePreviewDarkness: () => void;
+  // Capa Tejados
+  roofModeActive?: boolean;
+  roofSettings?: RoofDraftSettings;
+  onChangeRoofSettings?: (patch: Partial<RoofDraftSettings>) => void;
+  onPickRoofTextureAsset?: (asset: EditorAssetRecord) => void;
+  onPickRoofObjectAsset?: (asset: EditorAssetRecord) => void;
+  selectedRoofId?: string | null;
+  onSelectRoof?: (id: string | null) => void;
+  onUpdateSelectedRoof?: (patch: Partial<EditorRoofZone>) => void;
+  onDeleteRoof?: (id: string) => void;
   // Plegado
   collapsed?: boolean;
   onToggleCollapse?: () => void;
@@ -240,6 +252,15 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
   onDeleteLight,
   previewDarkness,
   onTogglePreviewDarkness,
+  roofModeActive = false,
+  roofSettings,
+  onChangeRoofSettings,
+  onPickRoofTextureAsset,
+  onPickRoofObjectAsset,
+  selectedRoofId = null,
+  onSelectRoof,
+  onUpdateSelectedRoof,
+  onDeleteRoof,
   collapsed = false,
   onToggleCollapse
 }) => {
@@ -263,6 +284,10 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
   const lightsList = mapDoc.lights || [];
   const selectedLight = selectedLightId
     ? lightsList.find((l) => l.id === selectedLightId) || null
+    : null;
+  const roofsList = mapDoc.roofs || [];
+  const selectedRoof = selectedRoofId
+    ? roofsList.find((r) => r.id === selectedRoofId) || null
     : null;
   const floorTilesCount = mapDoc.floorTiles?.length ?? 0;
 
@@ -396,11 +421,17 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
       style={{ overflowX: 'clip', overscrollBehavior: 'none', touchAction: 'pan-y' }}
       className="w-[280px] xl:w-[300px] 2xl:w-[324px] max-w-[34vw] min-w-[240px] h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden shrink-0 text-xs text-slate-200 select-none"
     >
-      {/* Cabecera contextual del nivel activo */}
+      {/* Cabecera contextual del nivel activo o capa Tejados */}
       <div className="px-3 py-2 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
         <div className="min-w-0">
-          <div className="text-xs font-bold text-white truncate">{levelDef.title}</div>
-          <div className="text-[10px] text-slate-400 truncate">{levelDef.helpLine}</div>
+          <div className="text-xs font-bold text-white truncate">
+            {roofModeActive ? 'Capa: Tejados' : levelDef.title}
+          </div>
+          <div className="text-[10px] text-slate-400 truncate">
+            {roofModeActive
+              ? 'Objetos o zonas con textura cuyo contorno se ocultará al entrar en el VTT'
+              : levelDef.helpLine}
+          </div>
         </div>
         {onToggleCollapse && (
           <button
@@ -415,12 +446,203 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
         )}
       </div>
 
-      {/* Contenido estrictamente contextual del nivel activo */}
+      {/* Contenido estrictamente contextual del nivel activo (o capa Tejados) */}
       <div
         style={{ overflowX: 'clip', overscrollBehavior: 'contain' }}
         className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain p-3 space-y-3.5"
       >
-        {activeLevel === 1 ? (
+        {roofModeActive && roofSettings && onChangeRoofSettings ? (
+          <>
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-bold text-violet-300 uppercase tracking-wide">
+                Tejados ocultables
+              </div>
+              <div className="grid grid-cols-4 gap-1">
+                {(
+                  [
+                    { id: 'roof_rect', label: 'Rect.', icon: Square },
+                    { id: 'roof_poly', label: 'Políg.', icon: Pentagon },
+                    { id: 'roof_object_place', label: 'Objeto', icon: Home },
+                    { id: 'roof_select', label: 'Editar', icon: MousePointer2 }
+                  ] as const
+                ).map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTool === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => onSelectTool(item.id)}
+                      className={`py-1.5 px-1 rounded-lg border flex flex-col items-center gap-0.5 text-[10px] font-semibold cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-violet-600/45 border-violet-400 text-white'
+                          : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[10px] text-slate-400 leading-snug">
+                {activeTool === 'roof_object_place'
+                  ? 'Elige un objeto de tejado y haz clic para colocarlo (guarda su contorno cerrado automáticamente).'
+                  : activeTool === 'roof_rect'
+                  ? 'Arrastra un rectángulo sobre el edificio para taparlo con una textura de tejado.'
+                  : activeTool === 'roof_poly'
+                  ? 'Marca los vértices del tejado y cierra en el 1.er punto (o doble clic / Enter).'
+                  : 'Haz clic para seleccionar un tejado, arrástralo para moverlo o pulsa Supr para borrarlo.'}
+              </p>
+            </div>
+
+            {activeTool === 'roof_object_place' ? (
+              <ContextualAssetGrid
+                title="Objetos de tejado"
+                assets={objectAssets}
+                toolType="object"
+                folderHandles={folderHandles}
+                selectedRefs={roofSettings.objectAssetRef ? [roofSettings.objectAssetRef] : []}
+                onSelectAsset={(asset) => onPickRoofObjectAsset?.(asset)}
+                onOpenAdvancedLibrary={onOpenAdvancedLibrary}
+                emptyHint="Conecta tu pack de objetos en Biblioteca avanzada para colocar tejados."
+                maxHeightClass="max-h-48"
+              />
+            ) : (
+              <ContextualAssetGrid
+                title="Texturas para zonas de tejado"
+                assets={patternAssets}
+                toolType="pattern"
+                folderHandles={folderHandles}
+                selectedRefs={roofSettings.assetRef ? [roofSettings.assetRef] : []}
+                onSelectAsset={(asset) => onPickRoofTextureAsset?.(asset)}
+                onOpenAdvancedLibrary={onOpenAdvancedLibrary}
+                emptyHint="Elige una textura de tejas/paja/madera o dibuja un tejado directamente."
+                maxHeightClass="max-h-48"
+              />
+            )}
+
+            <div className="space-y-2.5 rounded-lg bg-slate-950/75 border border-slate-800 p-2.5">
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-slate-300">Escala</span>
+                  <span className="font-mono text-violet-300">
+                    {(selectedRoof ? selectedRoof.scale : roofSettings.scale).toFixed(2)}×
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Escala del tejado"
+                  min={0.25}
+                  max={4}
+                  step={0.05}
+                  value={selectedRoof ? selectedRoof.scale : roofSettings.scale}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (selectedRoof && onUpdateSelectedRoof) onUpdateSelectedRoof({ scale: val });
+                    else onChangeRoofSettings({ scale: val });
+                  }}
+                  className="w-full accent-violet-500"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px]">
+                  <span className="text-slate-300">Opacidad</span>
+                  <span className="font-mono text-violet-300">
+                    {Math.round((selectedRoof ? selectedRoof.opacity : roofSettings.opacity) * 100)}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  aria-label="Opacidad del tejado"
+                  min={0.2}
+                  max={1}
+                  step={0.05}
+                  value={selectedRoof ? selectedRoof.opacity : roofSettings.opacity}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (selectedRoof && onUpdateSelectedRoof) onUpdateSelectedRoof({ opacity: val });
+                    else onChangeRoofSettings({ opacity: val });
+                  }}
+                  className="w-full accent-violet-500"
+                />
+              </div>
+
+              <label className="flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={selectedRoof ? selectedRoof.castShadow : roofSettings.castShadow}
+                  onChange={(e) => {
+                    const val = e.target.checked;
+                    if (selectedRoof && onUpdateSelectedRoof) onUpdateSelectedRoof({ castShadow: val });
+                    else onChangeRoofSettings({ castShadow: val });
+                  }}
+                  className="accent-violet-500 w-3.5 h-3.5"
+                />
+                <span>Sombra proyectada</span>
+              </label>
+
+              {selectedRoof && onDeleteRoof && (
+                <button
+                  type="button"
+                  onClick={() => onDeleteRoof(selectedRoof.id)}
+                  className="w-full py-1.5 px-2 rounded-lg bg-rose-900/75 hover:bg-rose-800 border border-rose-600/60 text-rose-100 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Borrar tejado seleccionado</span>
+                </button>
+              )}
+            </div>
+
+            {roofsList.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wide">
+                  Tejados ({roofsList.length})
+                </div>
+                {roofsList.map((roof, idx) => {
+                  const isSel = roof.id === selectedRoofId;
+                  return (
+                    <div
+                      key={roof.id}
+                      onClick={() => {
+                        onSelectTool('roof_select');
+                        onSelectRoof?.(roof.id);
+                      }}
+                      className={`px-2 py-1.5 rounded-lg border flex items-center justify-between gap-2 cursor-pointer ${
+                        isSel
+                          ? 'bg-violet-950/65 border-violet-400 text-white'
+                          : 'bg-slate-950/75 border-slate-800 text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-semibold truncate">
+                          {idx + 1}. {roof.name}
+                        </div>
+                        <div className="text-[9px] text-slate-400">
+                          {roof.kind === 'object' ? 'Objeto tejado' : 'Zona tejado'} · contorno {roof.contour.length} v.
+                        </div>
+                      </div>
+                      {onDeleteRoof && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteRoof(roof.id);
+                          }}
+                          className="p-1 rounded hover:bg-rose-900/70 text-slate-400 hover:text-rose-200 cursor-pointer shrink-0"
+                          title="Borrar tejado"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        ) : activeLevel === 1 ? (
           <TerrainPanelSection
             mapDoc={mapDoc}
             activeTool={activeTool}

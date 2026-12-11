@@ -329,6 +329,13 @@ export function resizeEditorMapBySides(
     y: l.y + dy
   }));
 
+  cloned.roofs = (cloned.roofs || []).map((r) => ({
+    ...r,
+    ...(r.x !== undefined ? { x: r.x + dx } : {}),
+    ...(r.y !== undefined ? { y: r.y + dy } : {}),
+    contour: (r.contour || []).map((pt) => shiftPoint(pt, dx, dy))
+  }));
+
   // 9. Desplazar y remapear Cuevas
   if (cloned.caves) {
     const newCaveW = Math.max(32, Math.min(768, Math.round(newCols * 12)));
@@ -430,6 +437,12 @@ export function computeMapContentBoundsCells(doc: EditorMapRecord): ContentBound
 
   for (const l of doc.lights || []) {
     includeWorldPoint(l.x, l.y);
+  }
+
+  for (const r of doc.roofs || []) {
+    for (const pt of r.contour || []) {
+      includeWorldPoint(pt.x, pt.y);
+    }
   }
 
   for (const loop of doc.caves?.contours || []) {
