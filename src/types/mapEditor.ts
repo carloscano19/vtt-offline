@@ -194,6 +194,17 @@ export interface EditorFloorBrushData {
   layers: EditorFloorBrushLayer[];
 }
 
+export type EditorLiquidType = 'water' | 'lava' | 'acid' | 'quicksand';
+
+export interface EditorLiquidData {
+  maskWidth: number;
+  maskHeight: number;
+  /** Máscaras de opacidad (0..255 por píxel) por tipo de líquido (generado por código, sin assets). */
+  masks: Partial<Record<EditorLiquidType, Uint8Array>>;
+  /** Animación suave de ondas/brillo en el editor (al exportar se renderiza estático). */
+  animateInEditor: boolean;
+}
+
 export interface EditorMapRecord {
   id: string;
   name: string;
@@ -208,6 +219,8 @@ export interface EditorMapRecord {
   terrain: EditorMapTerrainData;
   /** Capas pintadas a mano alzada con el Pincel de Suelos del Nivel 3 (bordes suaves encima del terreno). */
   floorBrush?: EditorFloorBrushData;
+  /** Líquidos generados proceduralmente (agua, lava, ácido, arenas movedizas) del Nivel 6. */
+  liquid?: EditorLiquidData;
   floorPatterns: FloorPatternShape[];
   /** Casillas rellenadas con el pincel por casillas del Nivel 3 (Suelos). */
   floorTiles?: EditorFloorTileCell[];

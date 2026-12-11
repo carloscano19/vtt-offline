@@ -12,6 +12,10 @@ import {
   cloneFloorBrushData,
   createEmptyFloorBrushData
 } from './floorBrushEngine';
+import {
+  cloneLiquidData,
+  createEmptyLiquidData
+} from './liquidEngine';
 import type {
   EditorAssetRef,
   EditorCaveData,
@@ -288,6 +292,7 @@ export function cloneEditorMapDocument(doc: EditorMapRecord): EditorMapRecord {
     voidBackground: Boolean(doc.voidBackground),
     terrain: cloneTerrainData(doc.terrain),
     floorBrush: cloneFloorBrushData(doc.floorBrush, doc.cols, doc.rows),
+    liquid: cloneLiquidData(doc.liquid, doc.cols, doc.rows),
     floorPatterns: cloneFloorPatterns(doc.floorPatterns),
     floorTiles: cloneEditorFloorTiles(doc.floorTiles),
     paths: cloneEditorPaths(doc.paths),
@@ -336,6 +341,7 @@ export function createEditorMapDocument(options: CreateEditorMapOptions = {}): E
       blendMaps: {}
     },
     floorBrush: createEmptyFloorBrushData(cols, rows),
+    liquid: createEmptyLiquidData(cols, rows),
     floorPatterns: [],
     floorTiles: [],
     paths: [],

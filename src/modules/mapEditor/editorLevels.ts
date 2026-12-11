@@ -133,7 +133,7 @@ export function getLevelForTool(
     tool.startsWith('cave_')
   )
     return 4;
-  if (tool.startsWith('path_')) return 6;
+  if (tool.startsWith('path_') || tool === 'liquid_brush') return 6;
   if (tool === 'lights_placeholder') return 7;
   return currentLevel;
 }

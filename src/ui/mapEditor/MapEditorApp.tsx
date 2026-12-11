@@ -104,9 +104,14 @@ import {
   createEmptyFloorBrushData
 } from '../../modules/mapEditor/floorBrushEngine';
 import {
+  cloneLiquidData,
+  createEmptyLiquidData
+} from '../../modules/mapEditor/liquidEngine';
+import {
   CaveBrushSettings,
   FloorBrushSettings,
   FloorPatternDraftSettings,
+  LiquidBrushSettings,
   MapEditorCanvas,
   MapEditorToolId,
   PathDraftSettings,
@@ -133,6 +138,7 @@ export const MapEditorApp: React.FC = () => {
   const [savedMaps, setSavedMaps] = useState<EditorMapRecord[]>([]);
   const [terrainRevision, setTerrainRevision] = useState(0);
   const [floorBrushRevision, setFloorBrushRevision] = useState(0);
+  const [liquidRevision, setLiquidRevision] = useState(0);
   const [caveRevision, setCaveRevision] = useState(0);
   const [saveState, setSaveState] = useState<'saved' | 'saving'>('saved');
   const [notice, setNotice] = useState<string | null>(null);
@@ -228,6 +234,12 @@ export const MapEditorApp: React.FC = () => {
     sizeCells: 2,
     hardness: 0.45,
     opacity: 0.9
+  });
+  const [liquidBrushSettings, setLiquidBrushSettings] = useState<LiquidBrushSettings>({
+    liquidType: 'water',
+    sizeCells: 2,
+    hardness: 0.4,
+    opacity: 0.92
   });
   const [objectBrushSettings, setObjectBrushSettings] = useState<ObjectBrushSettings>(
     DEFAULT_OBJECT_BRUSH_SETTINGS
@@ -454,6 +466,7 @@ export const MapEditorApp: React.FC = () => {
       voidBackground: Boolean(curr.voidBackground),
       terrain: curr.terrain,
       floorBrush: curr.floorBrush,
+      liquid: curr.liquid,
       floorPatterns: curr.floorPatterns,
       floorTiles: curr.floorTiles || [],
       paths: curr.paths || [],
@@ -474,6 +487,7 @@ export const MapEditorApp: React.FC = () => {
       voidBackground: Boolean(curr.voidBackground),
       terrain: curr.terrain,
       floorBrush: curr.floorBrush,
+      liquid: curr.liquid,
       floorPatterns: curr.floorPatterns,
       floorTiles: curr.floorTiles || [],
       paths: curr.paths || [],
@@ -490,6 +504,7 @@ export const MapEditorApp: React.FC = () => {
       voidBackground: restored.voidBackground ?? curr.voidBackground,
       terrain: restored.terrain,
       floorBrush: restored.floorBrush ?? createEmptyFloorBrushData(restored.cols ?? curr.cols, restored.rows ?? curr.rows),
+      liquid: restored.liquid ?? createEmptyLiquidData(restored.cols ?? curr.cols, restored.rows ?? curr.rows),
       floorPatterns: restored.floorPatterns,
       floorTiles: restored.floorTiles || [],
       paths: restored.paths || [],
@@ -501,6 +516,7 @@ export const MapEditorApp: React.FC = () => {
     setMapDoc(nextDoc);
     setTerrainRevision((r) => r + 1);
     setFloorBrushRevision((r) => r + 1);
+    setLiquidRevision((r) => r + 1);
     setCaveRevision((r) => r + 1);
     setHistoryVersion((v) => v + 1);
     scheduleAutosave(nextDoc);
@@ -515,6 +531,7 @@ export const MapEditorApp: React.FC = () => {
       voidBackground: Boolean(curr.voidBackground),
       terrain: curr.terrain,
       floorBrush: curr.floorBrush,
+      liquid: curr.liquid,
       floorPatterns: curr.floorPatterns,
       floorTiles: curr.floorTiles || [],
       paths: curr.paths || [],
@@ -531,6 +548,7 @@ export const MapEditorApp: React.FC = () => {
       voidBackground: restored.voidBackground ?? curr.voidBackground,
       terrain: restored.terrain,
       floorBrush: restored.floorBrush ?? createEmptyFloorBrushData(restored.cols ?? curr.cols, restored.rows ?? curr.rows),
+      liquid: restored.liquid ?? createEmptyLiquidData(restored.cols ?? curr.cols, restored.rows ?? curr.rows),
       floorPatterns: restored.floorPatterns,
       floorTiles: restored.floorTiles || [],
       paths: restored.paths || [],
@@ -542,6 +560,7 @@ export const MapEditorApp: React.FC = () => {
     setMapDoc(nextDoc);
     setTerrainRevision((r) => r + 1);
     setFloorBrushRevision((r) => r + 1);
+    setLiquidRevision((r) => r + 1);
     setCaveRevision((r) => r + 1);
     setHistoryVersion((v) => v + 1);
     scheduleAutosave(nextDoc);
@@ -598,6 +617,7 @@ export const MapEditorApp: React.FC = () => {
     setMapDoc(created);
     setTerrainRevision((r) => r + 1);
     setFloorBrushRevision((r) => r + 1);
+    setLiquidRevision((r) => r + 1);
     setCaveRevision((r) => r + 1);
     setNewMapModalOpen(false);
     await refreshSavedMapsList();
@@ -650,6 +670,7 @@ export const MapEditorApp: React.FC = () => {
     setMapDoc(cropped);
     setTerrainRevision((r) => r + 1);
     setFloorBrushRevision((r) => r + 1);
+    setLiquidRevision((r) => r + 1);
     setCaveRevision((r) => r + 1);
     scheduleAutosave(cropped);
     showNotice(`Mapa recortado al contenido (${cropped.cols}×${cropped.rows} casillas con 1 de margen).`);
@@ -755,6 +776,36 @@ export const MapEditorApp: React.FC = () => {
     setFloorBrushRevision((r) => r + 1);
     scheduleAutosave(nextDoc);
     showNotice('Pincel de suelos limpiado.');
+  };
+
+  const handleLiquidMutated = useCallback(() => {
+    const curr = mapDocRef.current;
+    if (!curr) return;
+    setLiquidRevision((r) => r + 1);
+    scheduleAutosave(curr);
+  }, [scheduleAutosave]);
+
+  const handleToggleLiquidAnimate = (animate: boolean) => {
+    if (!mapDoc) return;
+    const nextLiq = cloneLiquidData(mapDoc.liquid, mapDoc.cols, mapDoc.rows);
+    nextLiq.animateInEditor = animate;
+    const nextDoc: EditorMapRecord = { ...mapDoc, liquid: nextLiq };
+    setMapDoc(nextDoc);
+    setLiquidRevision((r) => r + 1);
+    scheduleAutosave(nextDoc);
+  };
+
+  const handleClearLiquid = () => {
+    if (!mapDoc) return;
+    pushUndoSnapshot();
+    const nextDoc: EditorMapRecord = {
+      ...mapDoc,
+      liquid: createEmptyLiquidData(mapDoc.cols, mapDoc.rows)
+    };
+    setMapDoc(nextDoc);
+    setLiquidRevision((r) => r + 1);
+    scheduleAutosave(nextDoc);
+    showNotice('Líquidos limpiados.');
   };
 
   const handleCaveMutated = useCallback(() => {
@@ -1702,11 +1753,13 @@ export const MapEditorApp: React.FC = () => {
             activeLevel={activeLevel}
             terrainRevision={terrainRevision}
             floorBrushRevision={floorBrushRevision}
+            liquidRevision={liquidRevision}
             caveRevision={caveRevision}
             folderHandles={folderHandles}
             activeTool={activeTool}
             brushSettings={brushSettings}
             floorBrushSettings={floorBrushSettings}
+            liquidBrushSettings={liquidBrushSettings}
             objectBrushSettings={objectBrushSettings}
             patternSettings={patternSettings}
             pathSettings={pathSettings}
@@ -1732,6 +1785,7 @@ export const MapEditorApp: React.FC = () => {
             onBeforeMutate={pushUndoSnapshot}
             onTerrainMutated={handleTerrainMutated}
             onFloorBrushMutated={handleFloorBrushMutated}
+            onLiquidMutated={handleLiquidMutated}
             onCaveMutated={handleCaveMutated}
             onFloorPatternsChange={handleFloorPatternsChange}
             onFloorTilesChange={handleFloorTilesChange}
@@ -1748,6 +1802,9 @@ export const MapEditorApp: React.FC = () => {
             }
             onChangeFloorBrushSize={(sizeCells) =>
               setFloorBrushSettings((prev) => ({ ...prev, sizeCells }))
+            }
+            onChangeLiquidBrushSize={(sizeCells) =>
+              setLiquidBrushSettings((prev) => ({ ...prev, sizeCells }))
             }
             onSelectTool={handleSelectTool}
             onSelectLevel={handleSelectLevel}
@@ -1827,6 +1884,12 @@ export const MapEditorApp: React.FC = () => {
             onUpdateSelectedPattern={handleUpdateSelectedPattern}
             onDeletePattern={handleDeletePattern}
             onClearFloorTiles={handleClearFloorTiles}
+            liquidBrushSettings={liquidBrushSettings}
+            onChangeLiquidBrushSettings={(patch) =>
+              setLiquidBrushSettings((prev) => ({ ...prev, ...patch }))
+            }
+            onToggleLiquidAnimate={handleToggleLiquidAnimate}
+            onClearLiquid={handleClearLiquid}
             pathSettings={pathSettings}
             onChangePathSettings={(patch) =>
               setPathSettings((prev) => ({ ...prev, ...patch }))

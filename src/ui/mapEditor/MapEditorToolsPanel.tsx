@@ -38,10 +38,16 @@ import type { EditorDirectoryHandleLike } from '../../modules/mapEditor/localAss
 import { isFreestandingPortal } from '../../modules/mapEditor/wallAndPortalEngine';
 import { getLevelDefinition } from '../../modules/mapEditor/editorLevels';
 import type { ObjectBrushSettings } from '../../modules/mapEditor/objectBrushEngine';
+import {
+  hasPaintedLiquidPixels,
+  LIQUID_PRESETS,
+  LIQUID_TYPES
+} from '../../modules/mapEditor/liquidEngine';
 import type {
   CaveBrushSettings,
   FloorBrushSettings,
   FloorPatternDraftSettings,
+  LiquidBrushSettings,
   MapEditorToolId,
   PathDraftSettings,
   PortalDraftSettings,
@@ -121,7 +127,11 @@ export interface MapEditorToolsPanelProps {
   onSelectPortal: (id: string | null) => void;
   onUpdateSelectedPortal: (patch: Partial<EditorPortalShape>) => void;
   onDeletePortal: (id: string) => void;
-  // Nivel 6: Caminos
+  // Nivel 6: Agua, líquidos y Caminos
+  liquidBrushSettings: LiquidBrushSettings;
+  onChangeLiquidBrushSettings: (patch: Partial<LiquidBrushSettings>) => void;
+  onToggleLiquidAnimate: (animate: boolean) => void;
+  onClearLiquid: () => void;
   pathSettings: PathDraftSettings;
   onChangePathSettings: (patch: Partial<PathDraftSettings>) => void;
   onPickPathAsset: (asset: EditorAssetRecord) => void;
@@ -198,6 +208,10 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
   onSelectPortal,
   onUpdateSelectedPortal,
   onDeletePortal,
+  liquidBrushSettings,
+  onChangeLiquidBrushSettings,
+  onToggleLiquidAnimate,
+  onClearLiquid,
   pathSettings,
   onChangePathSettings,
   onPickPathAsset,
@@ -1478,7 +1492,145 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
           />
         ) : activeLevel === 6 ? (
           <>
-            {/* Nivel 6: Caminos arriba + hueco "Agua, lava y ácido · Próximamente" */}
+            {/* Subpestañas del Nivel 6: Agua y líquidos · Caminos */}
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-950 border border-slate-800">
+              <button
+                type="button"
+                onClick={() => onSelectTool('liquid_brush')}
+                className={`py-1.5 px-2 rounded-md text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  activeTool === 'liquid_brush'
+                    ? 'bg-cyan-600 text-white shadow'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                <Droplets className="w-3.5 h-3.5" />
+                <span>Agua y líquidos</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!activeTool.startsWith('path_')) onSelectTool('path_draw');
+                }}
+                className={`py-1.5 px-2 rounded-md text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  activeTool !== 'liquid_brush'
+                    ? 'bg-amber-600 text-white shadow'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                <Route className="w-3.5 h-3.5" />
+                <span>Caminos</span>
+              </button>
+            </div>
+
+            {activeTool === 'liquid_brush' ? (
+              <>
+                {/* Selector de tipo de líquido procedural (sin assets) */}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold text-cyan-300 uppercase tracking-wide">
+                    Tipo de líquido (sin assets)
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {LIQUID_TYPES.map((lt) => {
+                      const preset = LIQUID_PRESETS[lt];
+                      const active = liquidBrushSettings.liquidType === lt;
+                      return (
+                        <button
+                          key={lt}
+                          type="button"
+                          onClick={() => onChangeLiquidBrushSettings({ liquidType: lt })}
+                          className={`p-2 rounded-lg border text-left cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-cyan-950/60 border-cyan-400 text-white shadow'
+                              : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-slate-600'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 font-bold text-[11px]">
+                            <span
+                              className="w-3 h-3 rounded-full border border-white/40 shrink-0"
+                              style={{ backgroundColor: preset.swatchHex }}
+                            />
+                            <span className="truncate">{preset.label}</span>
+                          </div>
+                          <div className="text-[9px] text-slate-400 leading-tight mt-0.5 line-clamp-2">
+                            {preset.description}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[10px] text-slate-400 leading-snug">
+                    Arrastra para pintar ríos, lagos o fosos en tiempo real · Clic derecho o Alt borra · [ y ] tamaño.
+                  </p>
+                </div>
+
+                {/* Controles del pincel de líquidos */}
+                <div className="space-y-2.5 rounded-lg bg-slate-950/75 border border-slate-800 p-2.5">
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-slate-300">Tamaño ([ / ])</span>
+                      <span className="font-mono text-cyan-300">
+                        {liquidBrushSettings.sizeCells.toFixed(1)} cas.
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Tamaño del pincel de líquidos"
+                      min={0.5}
+                      max={8}
+                      step={0.25}
+                      value={liquidBrushSettings.sizeCells}
+                      onChange={(e) =>
+                        onChangeLiquidBrushSettings({ sizeCells: Number(e.target.value) })
+                      }
+                      className="w-full accent-cyan-500"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-slate-300">Suavidad / orilla</span>
+                      <span className="font-mono text-cyan-300">
+                        {Math.round(liquidBrushSettings.hardness * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Suavidad del pincel de líquidos"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={liquidBrushSettings.hardness}
+                      onChange={(e) =>
+                        onChangeLiquidBrushSettings({ hardness: Number(e.target.value) })
+                      }
+                      className="w-full accent-cyan-500"
+                    />
+                  </div>
+
+                  <label className="flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer pt-1 border-t border-slate-800/80">
+                    <input
+                      type="checkbox"
+                      checked={mapDoc.liquid?.animateInEditor !== false}
+                      onChange={(e) => onToggleLiquidAnimate(e.target.checked)}
+                      className="accent-cyan-500 w-3.5 h-3.5"
+                    />
+                    <span>Animación suave en el editor (exporta estático)</span>
+                  </label>
+
+                  {hasPaintedLiquidPixels(mapDoc.liquid) && (
+                    <button
+                      type="button"
+                      onClick={onClearLiquid}
+                      className="w-full py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-rose-900/70 border border-slate-700 text-slate-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 text-rose-300" />
+                      <span>Limpiar todos los líquidos</span>
+                    </button>
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
             <ContextualAssetGrid
               title="Texturas de caminos"
               assets={pathAssets}
@@ -1663,17 +1815,8 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                 })}
               </div>
             )}
-
-            {/* Hueco reservado para Agua, lava y ácido */}
-            <div className="rounded-xl bg-cyan-950/35 border border-cyan-800/60 p-3 space-y-1">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-cyan-200">
-                <Droplets className="w-4 h-4 text-cyan-400 shrink-0" />
-                <span>Agua, lava y ácido</span>
-              </div>
-              <p className="text-[11px] text-slate-400 leading-snug">
-                Próximamente: pincel de agua profunda, orillas suaves, lava y ácido.
-              </p>
-            </div>
+              </>
+            )}
           </>
         ) : (
           /* Nivel 7: Luces (Próximamente) */

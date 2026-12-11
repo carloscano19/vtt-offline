@@ -7,6 +7,8 @@
 
 import type {
   EditorFloorBrushData,
+  EditorLiquidData,
+  EditorLiquidType,
   EditorMapRecord,
   EditorPoint2D,
   SegmentCurveControl
@@ -15,6 +17,10 @@ import {
   cloneEditorMapDocument,
   computeTerrainMaskDimensions
 } from './editorMapStorage';
+import {
+  computeLiquidMaskDimensions,
+  LIQUID_TYPES
+} from './liquidEngine';
 import { getObjectHalfExtents } from './objectBrushEngine';
 
 export interface MapSizePreset {
@@ -232,6 +238,38 @@ export function resizeEditorMapBySides(
     cloned.floorBrush = nextFb;
   }
 
+  // 2b. Remapear máscaras de Líquidos
+  if (cloned.liquid) {
+    const { maskWidth: newLiqW, maskHeight: newLiqH } = computeLiquidMaskDimensions(newCols, newRows);
+    const oldLiqW = cloned.liquid.maskWidth;
+    const oldLiqH = cloned.liquid.maskHeight;
+    const nextMasks: Partial<Record<EditorLiquidType, Uint8Array>> = {};
+    for (const t of LIQUID_TYPES) {
+      const buf = cloned.liquid.masks?.[t];
+      if (!buf) continue;
+      nextMasks[t] = remapMaskForResize(
+        buf,
+        oldLiqW,
+        oldLiqH,
+        oldCols,
+        oldRows,
+        newLiqW,
+        newLiqH,
+        newCols,
+        newRows,
+        effLeft,
+        effTop
+      );
+    }
+    const nextLiquid: EditorLiquidData = {
+      maskWidth: newLiqW,
+      maskHeight: newLiqH,
+      masks: nextMasks,
+      animateInEditor: cloned.liquid.animateInEditor
+    };
+    cloned.liquid = nextLiquid;
+  }
+
   // 3. Desplazar Patrones de suelo
   cloned.floorPatterns = (cloned.floorPatterns || []).map((pat) => ({
     ...pat,
@@ -423,6 +461,12 @@ export function computeMapContentBoundsCells(doc: EditorMapRecord): ContentBound
   }
   for (const layer of doc.floorBrush?.layers || []) {
     includeMask(layer.mask, doc.floorBrush!.maskWidth, doc.floorBrush!.maskHeight);
+  }
+  if (doc.liquid) {
+    for (const t of LIQUID_TYPES) {
+      const buf = doc.liquid.masks?.[t];
+      if (buf) includeMask(buf, doc.liquid.maskWidth, doc.liquid.maskHeight);
+    }
   }
 
   if (!Number.isFinite(minX) || !Number.isFinite(minY) || !Number.isFinite(maxX) || !Number.isFinite(maxY)) {

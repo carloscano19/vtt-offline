@@ -14,6 +14,7 @@ import type {
   EditorAssetRef,
   EditorFloorTileCell,
   EditorLevelId,
+  EditorLiquidType,
   EditorMapRecord,
   EditorObjectInstance,
   EditorObjectLayer,
@@ -112,6 +113,15 @@ import {
   getObjectLayerForLevel
 } from '../../modules/mapEditor/editorLevels';
 import {
+  applyLiquidBrushStamp,
+  applyLiquidBrushStroke,
+  createEmptyLiquidData,
+  hasPaintedLiquidPixels,
+  LIQUID_PRESETS,
+  renderLiquidToRgba,
+  worldToLiquidMaskCoords
+} from '../../modules/mapEditor/liquidEngine';
+import {
   createRoomFloorAndWalls
 } from '../../modules/mapEditor/roomBuilderEngine';
 import {
@@ -154,6 +164,7 @@ export type MapEditorToolId =
   | 'path_draw'
   | 'path_points'
   | 'path_select'
+  | 'liquid_brush'
   | 'wall_draw'
   | 'wall_rect'
   | 'wall_select'
@@ -176,6 +187,13 @@ export interface TerrainBrushSettings {
 }
 
 export interface FloorBrushSettings {
+  sizeCells: number;
+  hardness: number;
+  opacity: number;
+}
+
+export interface LiquidBrushSettings {
+  liquidType: EditorLiquidType;
   sizeCells: number;
   hardness: number;
   opacity: number;
@@ -225,11 +243,13 @@ export interface MapEditorCanvasProps {
   activeLevel: EditorLevelId;
   terrainRevision: number;
   floorBrushRevision: number;
+  liquidRevision: number;
   caveRevision: number;
   folderHandles: Record<string, EditorDirectoryHandleLike | undefined>;
   activeTool: MapEditorToolId;
   brushSettings: TerrainBrushSettings;
   floorBrushSettings: FloorBrushSettings;
+  liquidBrushSettings: LiquidBrushSettings;
   objectBrushSettings: ObjectBrushSettings;
   patternSettings: FloorPatternDraftSettings;
   pathSettings: PathDraftSettings;
@@ -251,6 +271,7 @@ export interface MapEditorCanvasProps {
   onBeforeMutate: () => void;
   onTerrainMutated: () => void;
   onFloorBrushMutated: () => void;
+  onLiquidMutated: () => void;
   onCaveMutated: () => void;
   onFloorPatternsChange: (nextPatterns: FloorPatternShape[], recordUndo?: boolean) => void;
   onFloorTilesChange: (nextTiles: EditorFloorTileCell[], recordUndo?: boolean) => void;
@@ -264,6 +285,7 @@ export interface MapEditorCanvasProps {
   onToggleLineOfSight: () => void;
   onChangeBrushSize?: (nextSizeCells: number) => void;
   onChangeFloorBrushSize?: (nextSizeCells: number) => void;
+  onChangeLiquidBrushSize?: (nextSizeCells: number) => void;
   onSelectTool?: (tool: MapEditorToolId) => void;
   onSelectLevel?: (level: EditorLevelId) => void;
   onChangePortalSettings?: (patch: Partial<PortalDraftSettings>) => void;
@@ -364,11 +386,13 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   activeLevel,
   terrainRevision,
   floorBrushRevision,
+  liquidRevision,
   caveRevision,
   folderHandles,
   activeTool,
   brushSettings,
   floorBrushSettings,
+  liquidBrushSettings,
   objectBrushSettings,
   patternSettings,
   pathSettings,
@@ -390,6 +414,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   onBeforeMutate,
   onTerrainMutated,
   onFloorBrushMutated,
+  onLiquidMutated,
   onCaveMutated,
   onFloorPatternsChange,
   onFloorTilesChange,
@@ -403,6 +428,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   onToggleLineOfSight,
   onChangeBrushSize,
   onChangeFloorBrushSize,
+  onChangeLiquidBrushSize,
   onSelectTool,
   onSelectLevel,
   onChangePortalSettings,
@@ -428,6 +454,17 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const worldRef = useRef<Container | null>(null);
   const mapBgRef = useRef<Graphics | null>(null);
   const terrainLayerRef = useRef<Container | null>(null);
+  const liquidLayerRef = useRef<Container | null>(null);
+  const liquidRuntimeRef = useRef<{
+    canvas: HTMLCanvasElement;
+    ctx: CanvasRenderingContext2D;
+    imageData: ImageData;
+    texture: Texture;
+    sprite: Sprite;
+    maskWidth: number;
+    maskHeight: number;
+  } | null>(null);
+  const liquidPhaseRef = useRef(0);
   const exteriorObjectsLayerRef = useRef<Container | null>(null);
   const floorBrushLayerRef = useRef<Container | null>(null);
   const floorBrushGridsRef = useRef<Map<string, SlotChunkGridRuntime>>(new Map());
@@ -472,6 +509,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   brushRef.current = brushSettings;
   const floorBrushRef = useRef(floorBrushSettings);
   floorBrushRef.current = floorBrushSettings;
+  const liquidBrushRef = useRef(liquidBrushSettings);
+  liquidBrushRef.current = liquidBrushSettings;
   const objectBrushSettingsRef = useRef(objectBrushSettings);
   objectBrushSettingsRef.current = objectBrushSettings;
   const patternSettingsRef = useRef(patternSettings);
@@ -542,6 +581,12 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     dirty: boolean;
     mode: 'paint' | 'erase';
     layerIndex: number;
+  } | null>(null);
+  const liquidPaintingRef = useRef<{
+    lastMx: number;
+    lastMy: number;
+    dirty: boolean;
+    mode: 'paint' | 'erase';
   } | null>(null);
   const cavePaintingRef = useRef<{ lastMx: number; lastMy: number; dirty: boolean } | null>(null);
   const rectDraftRef = useRef<{ x0: number; y0: number; x1: number; y1: number; target: 'pattern' | 'wall' | 'room' } | null>(null);
@@ -700,6 +745,71 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     }
     floorBrushGridsRef.current.clear();
   }, []);
+
+  const disposeLiquidRuntime = useCallback(() => {
+    const rt = liquidRuntimeRef.current;
+    if (rt) {
+      try {
+        rt.sprite.destroy();
+        rt.texture.destroy(true);
+      } catch {
+        // ignore
+      }
+      liquidRuntimeRef.current = null;
+    }
+  }, []);
+
+  const redrawLiquidSurface = useCallback((phaseRad = 0) => {
+    const layer = liquidLayerRef.current;
+    if (!layer) return;
+    const doc = mapDocRef.current;
+    const liq = doc.liquid;
+    if (!liq || !hasPaintedLiquidPixels(liq)) {
+      if (liquidRuntimeRef.current) {
+        liquidRuntimeRef.current.sprite.visible = false;
+      }
+      return;
+    }
+
+    const mapW = doc.cols * doc.pixelsPerGrid;
+    const mapH = doc.rows * doc.pixelsPerGrid;
+    let rt = liquidRuntimeRef.current;
+    if (!rt || rt.maskWidth !== liq.maskWidth || rt.maskHeight !== liq.maskHeight) {
+      disposeLiquidRuntime();
+      const canvas = document.createElement('canvas');
+      canvas.width = liq.maskWidth;
+      canvas.height = liq.maskHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      const imageData = ctx.createImageData(liq.maskWidth, liq.maskHeight);
+      const texture = Texture.from(canvas);
+      try {
+        texture.source.style.scaleMode = 'linear';
+      } catch {
+        // ignore
+      }
+      const sprite = new Sprite(texture);
+      layer.addChild(sprite);
+      rt = {
+        canvas,
+        ctx,
+        imageData,
+        texture,
+        sprite,
+        maskWidth: liq.maskWidth,
+        maskHeight: liq.maskHeight
+      };
+      liquidRuntimeRef.current = rt;
+    }
+
+    renderLiquidToRgba(liq, rt.imageData.data, phaseRad);
+    rt.ctx.putImageData(rt.imageData, 0, 0);
+    rt.texture.source.update();
+    rt.sprite.position.set(0, 0);
+    rt.sprite.width = mapW;
+    rt.sprite.height = mapH;
+    rt.sprite.visible = true;
+  }, [disposeLiquidRuntime]);
 
   const uploadFloorBrushDirtyRect = useCallback(
     (layerKey: string, maskBuf: Uint8Array, maskWidth: number, dirty: DirtyMaskRect | null) => {
@@ -1559,7 +1669,21 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     }
 
     if (hoverWorldRef.current && !spaceRef.current) {
-      if (tool === 'floor_brush') {
+      if (tool === 'liquid_brush') {
+        const radiusWorld = (liquidBrushRef.current.sizeCells * doc.pixelsPerGrid) / 2;
+        const innerR = radiusWorld * (0.08 + liquidBrushRef.current.hardness * 0.84);
+        const isErasingPreview = altRef.current || liquidPaintingRef.current?.mode === 'erase';
+        const presetHex = LIQUID_PRESETS[liquidBrushRef.current.liquidType].swatchHex;
+        const parsedHex = Number.parseInt(presetHex.replace('#', ''), 16) || 0x0284c7;
+        const color = isErasingPreview ? 0xfb7185 : parsedHex;
+        g.circle(hoverWorldRef.current.x, hoverWorldRef.current.y, radiusWorld);
+        g.fill({ color, alpha: 0.16 });
+        g.stroke({ color, width: invStroke * 1.25, alpha: 0.95 });
+        if (innerR > 4 && liquidBrushRef.current.hardness < 0.95) {
+          g.circle(hoverWorldRef.current.x, hoverWorldRef.current.y, innerR);
+          g.stroke({ color, width: invStroke * 0.7, alpha: 0.45 });
+        }
+      } else if (tool === 'floor_brush') {
         const radiusWorld = (floorBrushRef.current.sizeCells * doc.pixelsPerGrid) / 2;
         const innerR = radiusWorld * (0.04 + floorBrushRef.current.hardness * 0.88);
         const isErasingPreview =
@@ -1729,6 +1853,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         terrainLayer.label = 'TerrainLayer';
         terrainLayer.sortableChildren = true;
 
+        const liquidLayer = new Container();
+        liquidLayer.label = 'LiquidLayer';
+
         const exteriorObjectsLayer = new Container();
         exteriorObjectsLayer.label = 'ExteriorObjectsLayer';
 
@@ -1789,6 +1916,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         // terreno → atrezzo exterior → suelos → paredes y puertas → atrezzo interior → caminos
         world.addChild(mapBg);
         world.addChild(terrainLayer);
+        world.addChild(liquidLayer);
         world.addChild(exteriorObjectsLayer);
         world.addChild(floorBrushLayer);
         world.addChild(floorTilesLayer);
@@ -1813,6 +1941,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         worldRef.current = world;
         mapBgRef.current = mapBg;
         terrainLayerRef.current = terrainLayer;
+        liquidLayerRef.current = liquidLayer;
         exteriorObjectsLayerRef.current = exteriorObjectsLayer;
         floorBrushLayerRef.current = floorBrushLayer;
         floorTilesLayerRef.current = floorTilesLayer;
@@ -1843,6 +1972,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     return () => {
       destroyed = true;
       disposeSlotGrids();
+      disposeLiquidRuntime();
       for (const t of patternTempTexturesRef.current) {
         try {
           t.destroy(true);
@@ -1861,7 +1991,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       }
       setPixiReady(false);
     };
-  }, [disposeSlotGrids, fitMapToView]);
+  }, [disposeSlotGrids, disposeLiquidRuntime, fitMapToView]);
 
   const triggerFitMapToView = useCallback(() => {
     fitMapToView();
@@ -2577,6 +2707,33 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     reportTextureFailure
   ]);
 
+  // Sincronizar Líquidos procedurales (estático al exportar / con animación suave opcional en el editor)
+  useEffect(() => {
+    if (!pixiReady) return;
+    const liq = mapDoc.liquid;
+    const animate = Boolean(liq?.animateInEditor && hasPaintedLiquidPixels(liq));
+    if (!animate) {
+      liquidPhaseRef.current = 0;
+    }
+    redrawLiquidSurface(animate ? liquidPhaseRef.current : 0);
+
+    if (!animate) return;
+    const intervalId = window.setInterval(() => {
+      liquidPhaseRef.current = (liquidPhaseRef.current + 0.22) % (Math.PI * 200);
+      redrawLiquidSurface(liquidPhaseRef.current);
+    }, 125);
+    return () => window.clearInterval(intervalId);
+  }, [
+    pixiReady,
+    mapDoc.id,
+    mapDoc.cols,
+    mapDoc.rows,
+    mapDoc.pixelsPerGrid,
+    mapDoc.liquid,
+    liquidRevision,
+    redrawLiquidSurface
+  ]);
+
   // Sincronizar capas del Pincel libre de Suelos (Nivel 3, chunks suaves encima del terreno)
   useEffect(() => {
     if (!pixiReady || !floorBrushLayerRef.current) return;
@@ -2872,6 +3029,15 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             redrawOverlay();
             return;
           }
+        } else if (activeToolRef.current === 'liquid_brush') {
+          const nextSize = stepTerrainBrushSize(liquidBrushRef.current.sizeCells, e.key);
+          if (nextSize !== null) {
+            e.preventDefault();
+            liquidBrushRef.current = { ...liquidBrushRef.current, sizeCells: nextSize };
+            onChangeLiquidBrushSize?.(nextSize);
+            redrawOverlay();
+            return;
+          }
         }
       }
 
@@ -3154,6 +3320,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     onToggleLineOfSight,
     onChangeBrushSize,
     onChangeFloorBrushSize,
+    onChangeLiquidBrushSize,
     onChangePortalSettings,
     triggerFitMapToView,
     redrawLivePathPreview,
@@ -3504,6 +3671,45 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           if (res.dirty) paintingRef.current.dirty = true;
         }
       });
+      redrawOverlay();
+      return;
+    }
+
+    // ── PINCEL DE LÍQUIDOS PROCEDURALES (Nivel 6: agua, lava, ácido, arenas movedizas) ──
+    if (tool === 'liquid_brush') {
+      const isErase = e.button === 2 || (e.button === 0 && e.altKey);
+      if (e.button !== 0 && e.button !== 2) return;
+      if (e.button === 2) e.preventDefault();
+      if (!doc.liquid) {
+        doc.liquid = createEmptyLiquidData(doc.cols, doc.rows);
+      }
+      onBeforeMutate();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      const { mx, my } = worldToLiquidMaskCoords(
+        rawWorld.x,
+        rawWorld.y,
+        doc.cols,
+        doc.rows,
+        doc.pixelsPerGrid,
+        doc.liquid.maskWidth,
+        doc.liquid.maskHeight
+      );
+      const maskPerCell = doc.liquid.maskWidth / Math.max(1, doc.cols);
+      const radiusMaskPx = Math.max(1.2, (liquidBrushRef.current.sizeCells * maskPerCell) / 2);
+      const mode: 'paint' | 'erase' = isErase ? 'erase' : 'paint';
+      const dirty = applyLiquidBrushStamp(doc.liquid, {
+        cx: mx,
+        cy: my,
+        radiusMaskPx,
+        liquidType: liquidBrushRef.current.liquidType,
+        hardness: liquidBrushRef.current.hardness,
+        opacity: liquidBrushRef.current.opacity,
+        mode
+      });
+      liquidPaintingRef.current = { lastMx: mx, lastMy: my, dirty: Boolean(dirty), mode };
+      if (dirty) {
+        redrawLiquidSurface(doc.liquid.animateInEditor ? liquidPhaseRef.current : 0);
+      }
       redrawOverlay();
       return;
     }
@@ -4165,6 +4371,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     const snappedWorld =
       tool === 'terrain_brush' ||
       tool === 'terrain_erase' ||
+      tool === 'liquid_brush' ||
       tool === 'floor_brush' ||
       tool === 'floor_tile_brush' ||
       tool === 'cave_brush' ||
@@ -4175,6 +4382,39 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         : resolveInteractivePoint(rawWorld, angleOrigin, shapeDragRef.current?.shapeId);
 
     hoverWorldRef.current = snappedWorld;
+
+    if (liquidPaintingRef.current && doc.liquid) {
+      const { mx, my } = worldToLiquidMaskCoords(
+        rawWorld.x,
+        rawWorld.y,
+        doc.cols,
+        doc.rows,
+        doc.pixelsPerGrid,
+        doc.liquid.maskWidth,
+        doc.liquid.maskHeight
+      );
+      const maskPerCell = doc.liquid.maskWidth / Math.max(1, doc.cols);
+      const radiusMaskPx = Math.max(1.2, (liquidBrushRef.current.sizeCells * maskPerCell) / 2);
+      const dirty = applyLiquidBrushStroke(doc.liquid, {
+        x0: liquidPaintingRef.current.lastMx,
+        y0: liquidPaintingRef.current.lastMy,
+        x1: mx,
+        y1: my,
+        radiusMaskPx,
+        liquidType: liquidBrushRef.current.liquidType,
+        hardness: liquidBrushRef.current.hardness,
+        opacity: liquidBrushRef.current.opacity,
+        mode: liquidPaintingRef.current.mode
+      });
+      liquidPaintingRef.current.lastMx = mx;
+      liquidPaintingRef.current.lastMy = my;
+      if (dirty) {
+        liquidPaintingRef.current.dirty = true;
+        redrawLiquidSurface(doc.liquid.animateInEditor ? liquidPhaseRef.current : 0);
+      }
+      redrawOverlay();
+      return;
+    }
 
     if (floorBrushPaintingRef.current) {
       const prev = {
@@ -4578,6 +4818,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       return;
     }
 
+    if (liquidPaintingRef.current) {
+      const hadDirty = liquidPaintingRef.current.dirty;
+      liquidPaintingRef.current = null;
+      if (hadDirty) onLiquidMutated();
+      redrawOverlay();
+      return;
+    }
+
     if (floorBrushPaintingRef.current) {
       const hadDirty = floorBrushPaintingRef.current.dirty;
       floorBrushPaintingRef.current = null;
@@ -4931,6 +5179,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     ? 'cursor-grab active:cursor-grabbing'
     : activeTool === 'terrain_brush' ||
       activeTool === 'terrain_erase' ||
+      activeTool === 'liquid_brush' ||
       activeTool === 'floor_brush' ||
       activeTool === 'floor_tile_brush' ||
       activeTool === 'cave_brush' ||

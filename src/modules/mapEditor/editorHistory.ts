@@ -7,6 +7,7 @@ import type {
   EditorCaveData,
   EditorFloorBrushData,
   EditorFloorTileCell,
+  EditorLiquidData,
   EditorMapTerrainData,
   EditorObjectInstance,
   EditorPathShape,
@@ -25,6 +26,7 @@ import {
   cloneTerrainData
 } from './editorMapStorage';
 import { cloneFloorBrushData } from './floorBrushEngine';
+import { cloneLiquidData } from './liquidEngine';
 
 export interface EditorDocumentSnapshot {
   cols?: number;
@@ -32,6 +34,7 @@ export interface EditorDocumentSnapshot {
   voidBackground?: boolean;
   terrain: EditorMapTerrainData;
   floorBrush?: EditorFloorBrushData;
+  liquid?: EditorLiquidData;
   floorPatterns: FloorPatternShape[];
   floorTiles?: EditorFloorTileCell[];
   paths?: EditorPathShape[];
@@ -50,6 +53,7 @@ export function cloneEditorSnapshot(snap: EditorDocumentSnapshot): EditorDocumen
     ...(snap.voidBackground !== undefined ? { voidBackground: snap.voidBackground } : {}),
     terrain: cloneTerrainData(snap.terrain),
     ...(snap.floorBrush ? { floorBrush: cloneFloorBrushData(snap.floorBrush, cols, rows) } : {}),
+    ...(snap.liquid ? { liquid: cloneLiquidData(snap.liquid, cols, rows) } : {}),
     floorPatterns: cloneFloorPatterns(snap.floorPatterns),
     floorTiles: cloneEditorFloorTiles(snap.floorTiles),
     paths: cloneEditorPaths(snap.paths),
