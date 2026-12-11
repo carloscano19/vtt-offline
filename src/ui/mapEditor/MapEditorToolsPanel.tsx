@@ -9,6 +9,7 @@ import {
   Eraser,
   FlipVertical2,
   Grid as GridIcon,
+  Home,
   Lock,
   MousePointer2,
   Mountain,
@@ -254,8 +255,10 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
   const caveContourCount = mapDoc.caves?.contours?.length ?? 0;
   const caveSolidCount = mapDoc.caves?.solidSegments?.length ?? 0;
 
-  // Subpestaña activa dentro del Nivel 4 (Paredes y puertas)
-  const level4Subtab: 'wall' | 'portal' | 'cave' = activeTool.startsWith('portal_')
+  // Subpestaña activa dentro del Nivel 4 (Habitación, Paredes, Puertas, Cuevas)
+  const level4Subtab: 'room' | 'wall' | 'portal' | 'cave' = activeTool.startsWith('room_')
+    ? 'room'
+    : activeTool.startsWith('portal_')
     ? 'portal'
     : activeTool.startsWith('cave_')
     ? 'cave'
@@ -726,14 +729,29 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
           </>
         ) : activeLevel === 4 ? (
           <>
-            {/* 3 pestañas pequeñas dentro del Nivel 4: Paredes · Puertas · Cuevas */}
-            <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-slate-950 border border-slate-800">
+            {/* 4 pestañas pequeñas dentro del Nivel 4: Habitación · Paredes · Puertas · Cuevas */}
+            <div className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-slate-950 border border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  if (level4Subtab !== 'room') onSelectTool('room_rect');
+                }}
+                className={`py-1.5 px-0.5 rounded-md text-[10px] font-semibold flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                  level4Subtab === 'room'
+                    ? 'bg-amber-600 text-white shadow'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                }`}
+                title="Crea de golpe el suelo y las paredes cerradas de una habitación"
+              >
+                <Home className="w-3.5 h-3.5" />
+                <span>Habitación</span>
+              </button>
               <button
                 type="button"
                 onClick={() => {
                   if (level4Subtab !== 'wall') onSelectTool('wall_draw');
                 }}
-                className={`py-1.5 px-1 rounded-md text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                className={`py-1.5 px-0.5 rounded-md text-[10px] font-semibold flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
                   level4Subtab === 'wall'
                     ? 'bg-rose-600 text-white shadow'
                     : 'text-slate-400 hover:text-white hover:bg-slate-800'
@@ -747,7 +765,7 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                 onClick={() => {
                   if (level4Subtab !== 'portal') onSelectTool('portal_place');
                 }}
-                className={`py-1.5 px-1 rounded-md text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                className={`py-1.5 px-0.5 rounded-md text-[10px] font-semibold flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
                   level4Subtab === 'portal'
                     ? 'bg-cyan-600 text-white shadow'
                     : 'text-slate-400 hover:text-white hover:bg-slate-800'
@@ -761,7 +779,7 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                 onClick={() => {
                   if (level4Subtab !== 'cave') onSelectTool('cave_brush');
                 }}
-                className={`py-1.5 px-1 rounded-md text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                className={`py-1.5 px-0.5 rounded-md text-[10px] font-semibold flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
                   level4Subtab === 'cave'
                     ? 'bg-emerald-600 text-white shadow'
                     : 'text-slate-400 hover:text-white hover:bg-slate-800'
@@ -772,7 +790,95 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
               </button>
             </div>
 
-            {level4Subtab === 'wall' ? (
+            {level4Subtab === 'room' ? (
+              <>
+                <div className="space-y-1.5">
+                  <div className="grid grid-cols-2 gap-1">
+                    {(
+                      [
+                        { id: 'room_rect', label: 'Rectángulo', icon: Square },
+                        { id: 'room_poly', label: 'Polígono', icon: Pentagon }
+                      ] as const
+                    ).map((item) => {
+                      const Icon = item.icon;
+                      const active = activeTool === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => onSelectTool(item.id)}
+                          className={`py-1.5 px-2 rounded-lg border flex items-center justify-center gap-1.5 text-[11px] font-semibold cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-amber-600/40 border-amber-400 text-white'
+                              : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5" />
+                          <span>{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[10px] text-slate-400 leading-snug">
+                    {activeTool === 'room_rect'
+                      ? 'Arrastra para crear de golpe suelo + 4 paredes cerradas con visión bloqueada (S: imán a cuadrícula).'
+                      : 'Haz clic en los vértices y cierra en el 1.er punto (o doble clic / Enter) para crear suelo + paredes cerradas.'}
+                  </p>
+                </div>
+
+                <ContextualAssetGrid
+                  title="Pared de la habitación"
+                  assets={wallAssets}
+                  toolType="wall"
+                  folderHandles={folderHandles}
+                  selectedRefs={wallSettings.assetRef ? [wallSettings.assetRef] : []}
+                  onSelectAsset={(asset) => onPickWallAsset(asset)}
+                  onOpenAdvancedLibrary={onOpenAdvancedLibrary}
+                  emptyHint="Elige una textura de Pared."
+                  maxHeightClass="max-h-36"
+                />
+
+                <ContextualAssetGrid
+                  title="Suelo de la habitación"
+                  assets={patternAssets}
+                  toolType="pattern"
+                  folderHandles={folderHandles}
+                  selectedRefs={patternSettings.assetRef ? [patternSettings.assetRef] : []}
+                  onSelectAsset={(asset) => onPickPatternAsset(asset)}
+                  onOpenAdvancedLibrary={onOpenAdvancedLibrary}
+                  emptyHint="Elige una textura de Suelo (opcional)."
+                  maxHeightClass="max-h-36"
+                />
+
+                <div className="space-y-2 rounded-lg bg-slate-950/70 border border-slate-800 p-2.5">
+                  <div className="space-y-1">
+                    <div className="flex justify-between text-[11px]">
+                      <span className="text-slate-300">Grosor de pared</span>
+                      <span className="font-mono text-amber-300">{Math.round(wallSettings.thicknessPx)} px</span>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Grosor de pared de la habitación"
+                      min={16}
+                      max={128}
+                      step={4}
+                      value={wallSettings.thicknessPx}
+                      onChange={(e) => onChangeWallSettings({ thicknessPx: Number(e.target.value) })}
+                      className="w-full accent-amber-500"
+                    />
+                  </div>
+                  <label className="flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={wallSettings.castShadow}
+                      onChange={(e) => onChangeWallSettings({ castShadow: e.target.checked })}
+                      className="accent-amber-500 w-3.5 h-3.5"
+                    />
+                    <span>Sombra suave al suelo</span>
+                  </label>
+                </div>
+              </>
+            ) : level4Subtab === 'wall' ? (
               <>
                 <ContextualAssetGrid
                   title="Texturas de paredes"

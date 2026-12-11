@@ -126,7 +126,13 @@ export function getLevelForTool(
     return currentLevel === 2 ? 2 : 5;
   }
   if (tool === 'floor_brush' || tool === 'floor_tile_brush' || tool.startsWith('pattern_')) return 3;
-  if (tool.startsWith('wall_') || tool.startsWith('portal_') || tool.startsWith('cave_')) return 4;
+  if (
+    tool.startsWith('wall_') ||
+    tool.startsWith('room_') ||
+    tool.startsWith('portal_') ||
+    tool.startsWith('cave_')
+  )
+    return 4;
   if (tool.startsWith('path_')) return 6;
   if (tool === 'lights_placeholder') return 7;
   return currentLevel;

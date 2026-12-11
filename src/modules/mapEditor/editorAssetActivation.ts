@@ -36,7 +36,7 @@ export function getExplorerToolFilterForActiveTool(
   if (activeTool === 'object_brush' || activeTool === 'object_place' || activeTool === 'object_select') return 'object';
   if (activeTool === 'floor_brush' || activeTool === 'floor_tile_brush' || activeTool.startsWith('pattern_')) return 'pattern';
   if (activeTool.startsWith('path_')) return 'path';
-  if (activeTool.startsWith('wall_')) return 'wall';
+  if (activeTool.startsWith('wall_') || activeTool.startsWith('room_')) return 'wall';
   if (activeTool.startsWith('portal_')) return 'portal';
   return 'terrain';
 }
@@ -155,7 +155,8 @@ export function resolveAssetActivationAction(
         nextTool:
           currentTool === 'floor_brush' ||
           currentTool === 'floor_tile_brush' ||
-          currentTool.startsWith('pattern_')
+          currentTool.startsWith('pattern_') ||
+          currentTool.startsWith('room_')
             ? currentTool
             : 'pattern_rect'
       };
@@ -169,7 +170,10 @@ export function resolveAssetActivationAction(
       return {
         supported: true,
         action: 'wall',
-        nextTool: currentTool.startsWith('wall_') ? currentTool : 'wall_draw'
+        nextTool:
+          currentTool.startsWith('wall_') || currentTool.startsWith('room_')
+            ? currentTool
+            : 'wall_draw'
       };
     case 'portal':
       return {

@@ -938,6 +938,32 @@ export const MapEditorApp: React.FC = () => {
     handleWallsChange(nextWalls, true);
   };
 
+  const handleCreateRoom = useCallback(
+    (floorPattern: FloorPatternShape | null, wall: EditorWallShape) => {
+      const curr = mapDocRef.current;
+      if (!curr) return;
+      pushUndoSnapshot();
+      const nextPatterns = floorPattern ? [...curr.floorPatterns, floorPattern] : curr.floorPatterns;
+      const nextWalls = [...(curr.walls || []), wall];
+      const nextPortals = reprojectPortalsAfterWallEdit(nextWalls, curr.portals || []);
+      const syncedWalls = syncWallsSolidSegmentsWithPortals(nextWalls, nextPortals);
+      const nextDoc: EditorMapRecord = {
+        ...curr,
+        floorPatterns: nextPatterns,
+        walls: syncedWalls,
+        portals: nextPortals
+      };
+      setMapDoc(nextDoc);
+      scheduleAutosave(nextDoc);
+      showNotice(
+        floorPattern
+          ? 'Habitación creada (suelo + paredes cerradas).'
+          : 'Paredes de habitación creadas (elige una textura de Suelo si quieres rellenar su interior).'
+      );
+    },
+    [pushUndoSnapshot, scheduleAutosave, showNotice]
+  );
+
   // --- Cuevas ---
   const handleUpdateCaveFloorSlot = (slotIndex: number) => {
     if (!mapDoc) return;
@@ -1594,6 +1620,7 @@ export const MapEditorApp: React.FC = () => {
             onFloorTilesChange={handleFloorTilesChange}
             onPathsChange={handlePathsChange}
             onWallsChange={handleWallsChange}
+            onCreateRoom={handleCreateRoom}
             onPortalsChange={handlePortalsChange}
             onObjectsChange={handleObjectsChange}
             onToggleGrid={handleToggleGrid}

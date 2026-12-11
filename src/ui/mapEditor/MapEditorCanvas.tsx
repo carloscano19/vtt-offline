@@ -112,6 +112,9 @@ import {
   getObjectLayerForLevel
 } from '../../modules/mapEditor/editorLevels';
 import {
+  createRoomFloorAndWalls
+} from '../../modules/mapEditor/roomBuilderEngine';
+import {
   applyFloorBrushStamp,
   applyFloorBrushStroke,
   createEmptyFloorBrushData,
@@ -154,6 +157,8 @@ export type MapEditorToolId =
   | 'wall_draw'
   | 'wall_rect'
   | 'wall_select'
+  | 'room_rect'
+  | 'room_poly'
   | 'cave_brush'
   | 'cave_erase'
   | 'portal_place'
@@ -251,6 +256,7 @@ export interface MapEditorCanvasProps {
   onFloorTilesChange: (nextTiles: EditorFloorTileCell[], recordUndo?: boolean) => void;
   onPathsChange: (nextPaths: EditorPathShape[], recordUndo?: boolean) => void;
   onWallsChange: (nextWalls: EditorWallShape[], recordUndo?: boolean) => void;
+  onCreateRoom?: (floorPattern: FloorPatternShape | null, wall: EditorWallShape) => void;
   onPortalsChange: (nextPortals: EditorPortalShape[], recordUndo?: boolean) => void;
   onObjectsChange: (nextObjects: EditorObjectInstance[], recordUndo?: boolean) => void;
   onToggleGrid: () => void;
@@ -389,6 +395,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   onFloorTilesChange,
   onPathsChange,
   onWallsChange,
+  onCreateRoom,
   onPortalsChange,
   onObjectsChange,
   onToggleGrid,
@@ -537,9 +544,10 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     layerIndex: number;
   } | null>(null);
   const cavePaintingRef = useRef<{ lastMx: number; lastMy: number; dirty: boolean } | null>(null);
-  const rectDraftRef = useRef<{ x0: number; y0: number; x1: number; y1: number; target: 'pattern' | 'wall' } | null>(null);
+  const rectDraftRef = useRef<{ x0: number; y0: number; x1: number; y1: number; target: 'pattern' | 'wall' | 'room' } | null>(null);
   const polyDraftRef = useRef<EditorPoint2D[]>([]);
   const wallDraftRef = useRef<EditorPoint2D[]>([]);
+  const roomPolyDraftRef = useRef<EditorPoint2D[]>([]);
   const pathFreehandRef = useRef<EditorPoint2D[] | null>(null);
   const pathPointsDraftRef = useRef<EditorPoint2D[]>([]);
   const portalHoverPreviewRef = useRef<PortalPlacementPreview | null>(null);
@@ -1241,14 +1249,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     if (rectDraftRef.current) {
       const { x0, y0, x1, y1, target } = rectDraftRef.current;
       const pts = createRectanglePoints(x0, y0, x1, y1);
-      const col = target === 'wall' ? 0xf43f5e : 0x38bdf8;
+      const col = target === 'wall' ? 0xf43f5e : target === 'room' ? 0xf59e0b : 0x38bdf8;
       const rx = Math.min(x0, x1);
       const ry = Math.min(y0, y1);
       const rw = Math.abs(x1 - x0);
       const rh = Math.abs(y1 - y0);
 
       let drewTexturedPreview = false;
-      if (target === 'pattern' && patLive && rw >= 4 && rh >= 4) {
+      if ((target === 'pattern' || target === 'room') && patLive && rw >= 4 && rh >= 4) {
         const ps = patternSettingsRef.current;
         if (hasExpectedTextureAsset(ps.assetRef)) {
           const cachedTex = localEditorTextureLoader.getCachedTextureSync(ps.assetRef, 'tile');
@@ -1276,7 +1284,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       if (!drewTexturedPreview) {
         g.fill({ color: col, alpha: 0.14 });
       }
-      g.stroke({ color: col, width: invStroke * 1.4, alpha: drewTexturedPreview ? 0.85 : 1 });
+      g.stroke({
+        color: col,
+        width:
+          target === 'room'
+            ? Math.max(invStroke * 2, wallSettingsRef.current.thicknessPx * 0.45)
+            : invStroke * 1.4,
+        alpha: drewTexturedPreview ? 0.9 : 1
+      });
     }
 
     // 3. Borrador de polígono de patrón
@@ -1304,6 +1319,24 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       wPts.forEach((pt, idx) => {
         g.circle(pt.x, pt.y, idx === 0 ? vSize * 1.3 : vSize);
         g.fill({ color: idx === 0 ? 0x10b981 : 0xf43f5e, alpha: 0.95 });
+      });
+    }
+
+    // 3b2. Borrador de Habitación poligonal (suelo + paredes cerradas)
+    const rPts = roomPolyDraftRef.current;
+    if (rPts.length > 0) {
+      g.moveTo(rPts[0].x, rPts[0].y);
+      for (let i = 1; i < rPts.length; i++) g.lineTo(rPts[i].x, rPts[i].y);
+      if (hoverWorldRef.current) g.lineTo(hoverWorldRef.current.x, hoverWorldRef.current.y);
+      g.stroke({
+        color: 0xf59e0b,
+        width: Math.max(invStroke * 1.8, wallSettingsRef.current.thicknessPx * 0.4),
+        alpha: 0.9
+      });
+      const vSize = Math.max(5.5, 7 / zoom);
+      rPts.forEach((pt, idx) => {
+        g.circle(pt.x, pt.y, idx === 0 ? vSize * 1.35 : vSize);
+        g.fill({ color: idx === 0 ? 0x10b981 : 0xf59e0b, alpha: 0.95 });
       });
     }
 
@@ -2904,6 +2937,11 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           redrawOverlay();
           return;
         }
+        if (roomPolyDraftRef.current.length > 0) {
+          roomPolyDraftRef.current = [];
+          redrawOverlay();
+          return;
+        }
         if (pathPointsDraftRef.current.length > 0 || pathFreehandRef.current) {
           pathPointsDraftRef.current = [];
           pathFreehandRef.current = null;
@@ -2929,6 +2967,33 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           polyDraftRef.current = [];
           onFloorPatternsChange([...mapDocRef.current.floorPatterns, newPat], true);
           onSelectPattern(newPat.id);
+          redrawOverlay();
+          return;
+        }
+        if (roomPolyDraftRef.current.length >= 3) {
+          const ps = patternSettingsRef.current;
+          const ws = wallSettingsRef.current;
+          const built = createRoomFloorAndWalls({
+            kind: 'polygon',
+            points: roomPolyDraftRef.current,
+            floorAssetRef: ps.assetRef,
+            wallAssetRef: ws.assetRef,
+            floorRotationDeg: ps.rotationDeg,
+            floorScale: ps.scale,
+            floorSoftEdge: ps.softEdge,
+            floorSoftEdgePx: ps.softEdgePx,
+            floorOpacity: ps.opacity,
+            wallThicknessPx: ws.thicknessPx,
+            wallCastShadow: ws.castShadow,
+            wallOpacity: ws.opacity,
+            existingPatternsCount: mapDocRef.current.floorPatterns.length,
+            existingWallsCount: (mapDocRef.current.walls || []).length
+          });
+          roomPolyDraftRef.current = [];
+          if (built) {
+            onCreateRoom?.(built.floorPattern, built.wall);
+            onSelectWall(built.wall.id, null);
+          }
           redrawOverlay();
           return;
         }
@@ -3041,6 +3106,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     onFloorPatternsChange,
     onPathsChange,
     onWallsChange,
+    onCreateRoom,
     onPortalsChange,
     onObjectsChange,
     onSelectPattern,
@@ -3686,6 +3752,66 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       return;
     }
 
+    // ── HABITACIÓN (Nivel 4: suelo activo + paredes cerradas de golpe, con imán) ──
+    if (tool === 'room_rect') {
+      if (!wallSettingsRef.current.assetRef && !patternSettingsRef.current.assetRef) {
+        onNotice?.('Elige una textura de Pared y/o Suelo en el panel derecho.');
+        return;
+      }
+      const world = resolveInteractivePoint(rawWorld);
+      e.currentTarget.setPointerCapture(e.pointerId);
+      rectDraftRef.current = { x0: world.x, y0: world.y, x1: world.x, y1: world.y, target: 'room' };
+      redrawOverlay();
+      return;
+    }
+
+    if (tool === 'room_poly') {
+      if (!wallSettingsRef.current.assetRef && !patternSettingsRef.current.assetRef) {
+        onNotice?.('Elige una textura de Pared y/o Suelo en el panel derecho.');
+        return;
+      }
+      const prevAnchor =
+        roomPolyDraftRef.current.length > 0
+          ? roomPolyDraftRef.current[roomPolyDraftRef.current.length - 1]
+          : null;
+      const world = resolveInteractivePoint(rawWorld, prevAnchor);
+      const pts = roomPolyDraftRef.current;
+
+      if (pts.length >= 3) {
+        const closeR = Math.max(18, 18 / Math.max(0.05, cameraRef.current.zoom));
+        if (Math.hypot(world.x - pts[0].x, world.y - pts[0].y) <= closeR) {
+          const ps = patternSettingsRef.current;
+          const ws = wallSettingsRef.current;
+          const built = createRoomFloorAndWalls({
+            kind: 'polygon',
+            points: pts,
+            floorAssetRef: ps.assetRef,
+            wallAssetRef: ws.assetRef,
+            floorRotationDeg: ps.rotationDeg,
+            floorScale: ps.scale,
+            floorSoftEdge: ps.softEdge,
+            floorSoftEdgePx: ps.softEdgePx,
+            floorOpacity: ps.opacity,
+            wallThicknessPx: ws.thicknessPx,
+            wallCastShadow: ws.castShadow,
+            wallOpacity: ws.opacity,
+            existingPatternsCount: doc.floorPatterns.length,
+            existingWallsCount: (doc.walls || []).length
+          });
+          roomPolyDraftRef.current = [];
+          if (built) {
+            onCreateRoom?.(built.floorPattern, built.wall);
+            onSelectWall(built.wall.id, null);
+          }
+          redrawOverlay();
+          return;
+        }
+      }
+      roomPolyDraftRef.current = [...pts, world];
+      redrawOverlay();
+      return;
+    }
+
     // ── PAREDES ───────────────────────────────────────────────────────────────
     if (tool === 'wall_draw') {
       if (!wallSettingsRef.current.assetRef) {
@@ -3993,6 +4119,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     let angleOrigin: EditorPoint2D | null = null;
     if (tool === 'wall_draw' && wallDraftRef.current.length > 0) {
       angleOrigin = wallDraftRef.current[wallDraftRef.current.length - 1];
+    } else if (tool === 'room_poly' && roomPolyDraftRef.current.length > 0) {
+      angleOrigin = roomPolyDraftRef.current[roomPolyDraftRef.current.length - 1];
     } else if (tool === 'pattern_poly' && polyDraftRef.current.length > 0) {
       angleOrigin = polyDraftRef.current[polyDraftRef.current.length - 1];
     } else if (tool === 'path_points' && pathPointsDraftRef.current.length > 0) {
@@ -4517,6 +4645,29 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           });
           onWallsChange([...existing, newWall], true);
           onSelectWall(newWall.id, null);
+        } else if (target === 'room') {
+          const ps = patternSettingsRef.current;
+          const ws = wallSettingsRef.current;
+          const built = createRoomFloorAndWalls({
+            kind: 'rectangle',
+            points: createRectanglePoints(x0, y0, x1, y1),
+            floorAssetRef: ps.assetRef,
+            wallAssetRef: ws.assetRef,
+            floorRotationDeg: ps.rotationDeg,
+            floorScale: ps.scale,
+            floorSoftEdge: ps.softEdge,
+            floorSoftEdgePx: ps.softEdgePx,
+            floorOpacity: ps.opacity,
+            wallThicknessPx: ws.thicknessPx,
+            wallCastShadow: ws.castShadow,
+            wallOpacity: ws.opacity,
+            existingPatternsCount: mapDocRef.current.floorPatterns.length,
+            existingWallsCount: (mapDocRef.current.walls || []).length
+          });
+          if (built) {
+            onCreateRoom?.(built.floorPattern, built.wall);
+            onSelectWall(built.wall.id, null);
+          }
         }
       }
       redrawOverlay();
@@ -4587,6 +4738,41 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       polyDraftRef.current = [];
       onFloorPatternsChange([...doc.floorPatterns, newPat], true);
       onSelectPattern(newPat.id);
+      redrawOverlay();
+      return;
+    }
+
+    if (tool === 'room_poly' && roomPolyDraftRef.current.length >= 3) {
+      const pts = [...roomPolyDraftRef.current];
+      if (
+        pts.length >= 4 &&
+        Math.hypot(pts[pts.length - 1].x - pts[pts.length - 2].x, pts[pts.length - 1].y - pts[pts.length - 2].y) < 12
+      ) {
+        pts.pop();
+      }
+      const ps = patternSettingsRef.current;
+      const ws = wallSettingsRef.current;
+      const built = createRoomFloorAndWalls({
+        kind: 'polygon',
+        points: pts,
+        floorAssetRef: ps.assetRef,
+        wallAssetRef: ws.assetRef,
+        floorRotationDeg: ps.rotationDeg,
+        floorScale: ps.scale,
+        floorSoftEdge: ps.softEdge,
+        floorSoftEdgePx: ps.softEdgePx,
+        floorOpacity: ps.opacity,
+        wallThicknessPx: ws.thicknessPx,
+        wallCastShadow: ws.castShadow,
+        wallOpacity: ws.opacity,
+        existingPatternsCount: doc.floorPatterns.length,
+        existingWallsCount: (doc.walls || []).length
+      });
+      roomPolyDraftRef.current = [];
+      if (built) {
+        onCreateRoom?.(built.floorPattern, built.wall);
+        onSelectWall(built.wall.id, null);
+      }
       redrawOverlay();
       return;
     }
@@ -4720,6 +4906,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       activeTool === 'path_points' ||
       activeTool === 'wall_draw' ||
       activeTool === 'wall_rect' ||
+      activeTool === 'room_rect' ||
+      activeTool === 'room_poly' ||
       activeTool === 'portal_place' ||
       activeTool === 'object_brush' ||
       activeTool === 'object_place'
