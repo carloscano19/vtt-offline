@@ -19,19 +19,13 @@ export interface AssetActivationDecision {
   /** Herramienta a la que cambiar automáticamente (o mantener si ya está en ese grupo). */
   nextTool: MapEditorToolId | null;
   /** Tipo de acción a ejecutar en el estado del editor. */
-  action: 'terrain' | 'pattern' | 'path' | 'wall' | 'portal' | 'unsupported';
+  action: 'terrain' | 'pattern' | 'path' | 'wall' | 'portal' | 'object' | 'unsupported';
   /** Aviso claro si el tipo todavía no tiene herramienta en esta fase. */
   notice?: string;
 }
 
 /**
  * Devuelve el filtro de tipo de asset que manda la herramienta activa en el explorador.
- * - Terreno -> 'terrain'
- * - Cuevas -> 'terrain' (para elegir el suelo interior de la cueva)
- * - Patrones -> 'pattern'
- * - Caminos -> 'path'
- * - Paredes -> 'wall'
- * - Puertas -> 'portal'
  */
 export function getExplorerToolFilterForActiveTool(
   activeTool: MapEditorToolId
@@ -39,7 +33,8 @@ export function getExplorerToolFilterForActiveTool(
   if (activeTool.startsWith('terrain_') || activeTool.startsWith('cave_')) {
     return 'terrain';
   }
-  if (activeTool.startsWith('pattern_')) return 'pattern';
+  if (activeTool === 'object_brush' || activeTool === 'object_select') return 'object';
+  if (activeTool === 'floor_tile_brush' || activeTool.startsWith('pattern_')) return 'pattern';
   if (activeTool.startsWith('path_')) return 'path';
   if (activeTool.startsWith('wall_')) return 'wall';
   if (activeTool.startsWith('portal_')) return 'portal';
@@ -179,10 +174,9 @@ export function resolveAssetActivationAction(
       };
     case 'object':
       return {
-        supported: false,
-        action: 'unsupported',
-        nextTool: null,
-        notice: 'Los objetos llegan en la próxima fase.'
+        supported: true,
+        action: 'object',
+        nextTool: currentTool === 'object_select' ? 'object_select' : 'object_brush'
       };
     case 'tileset':
       return {

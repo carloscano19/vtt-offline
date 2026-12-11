@@ -11,7 +11,9 @@ import { db, EditorMapRecord } from '../../db/dexie';
 import type {
   EditorAssetRef,
   EditorCaveData,
+  EditorFloorTileCell,
   EditorMapTerrainData,
+  EditorObjectInstance,
   EditorPathShape,
   EditorPortalShape,
   EditorTerrainSlot,
@@ -235,6 +237,40 @@ export function cloneEditorPortals(
   });
 }
 
+export function cloneEditorFloorTiles(
+  tiles: readonly EditorFloorTileCell[] | undefined
+): EditorFloorTileCell[] {
+  return (tiles || []).map((t) => ({
+    col: Math.max(0, Math.round(Number(t.col) || 0)),
+    row: Math.max(0, Math.round(Number(t.row) || 0)),
+    assetRef: sanitizeAssetRef(t.assetRef) || { folderId: '', relativePath: '' },
+    rotationDeg: Number.isFinite(t.rotationDeg) ? t.rotationDeg : 0,
+    scale: Number.isFinite(t.scale) && t.scale > 0 ? t.scale : 1,
+    opacity: Number.isFinite(t.opacity) ? Math.max(0.05, Math.min(1, t.opacity)) : 1
+  }));
+}
+
+export function cloneEditorObjects(
+  objects: readonly EditorObjectInstance[] | undefined
+): EditorObjectInstance[] {
+  return (objects || []).map((o) => ({
+    id: o.id,
+    layer: o.layer === 'exterior' ? 'exterior' : 'interior',
+    assetRef: sanitizeAssetRef(o.assetRef) || { folderId: '', relativePath: '' },
+    x: Number(o.x) || 0,
+    y: Number(o.y) || 0,
+    baseWidthPx: Number.isFinite(o.baseWidthPx) && o.baseWidthPx > 0 ? o.baseWidthPx : DEFAULT_PIXELS_PER_GRID,
+    baseHeightPx: Number.isFinite(o.baseHeightPx) && o.baseHeightPx > 0 ? o.baseHeightPx : DEFAULT_PIXELS_PER_GRID,
+    scale: Number.isFinite(o.scale) && o.scale > 0 ? o.scale : 1,
+    rotationRad: Number.isFinite(o.rotationRad) ? o.rotationRad : 0,
+    flipX: Boolean(o.flipX),
+    flipY: Boolean(o.flipY),
+    castShadow: o.castShadow !== false,
+    opacity: Number.isFinite(o.opacity) ? Math.max(0.05, Math.min(1, o.opacity)) : 1,
+    zIndex: Number.isFinite(o.zIndex) ? o.zIndex : 0
+  }));
+}
+
 export function cloneEditorMapDocument(doc: EditorMapRecord): EditorMapRecord {
   return {
     id: doc.id,
@@ -247,10 +283,12 @@ export function cloneEditorMapDocument(doc: EditorMapRecord): EditorMapRecord {
     showLineOfSight: Boolean(doc.showLineOfSight),
     terrain: cloneTerrainData(doc.terrain),
     floorPatterns: cloneFloorPatterns(doc.floorPatterns),
+    floorTiles: cloneEditorFloorTiles(doc.floorTiles),
     paths: cloneEditorPaths(doc.paths),
     walls: cloneEditorWalls(doc.walls),
     caves: cloneEditorCaveData(doc.caves, doc.cols, doc.rows),
     portals: cloneEditorPortals(doc.portals),
+    objects: cloneEditorObjects(doc.objects),
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt
   };
@@ -290,10 +328,12 @@ export function createEditorMapDocument(options: CreateEditorMapOptions = {}): E
       blendMaps: {}
     },
     floorPatterns: [],
+    floorTiles: [],
     paths: [],
     walls: [],
     caves: createEmptyCaveData(cols, rows),
     portals: [],
+    objects: [],
     createdAt: now,
     updatedAt: now
   };

@@ -5,7 +5,9 @@
 
 import type {
   EditorCaveData,
+  EditorFloorTileCell,
   EditorMapTerrainData,
+  EditorObjectInstance,
   EditorPathShape,
   EditorPortalShape,
   EditorWallShape,
@@ -13,6 +15,8 @@ import type {
 } from '../../types/mapEditor';
 import {
   cloneEditorCaveData,
+  cloneEditorFloorTiles,
+  cloneEditorObjects,
   cloneEditorPaths,
   cloneEditorPortals,
   cloneEditorWalls,
@@ -23,20 +27,24 @@ import {
 export interface EditorDocumentSnapshot {
   terrain: EditorMapTerrainData;
   floorPatterns: FloorPatternShape[];
+  floorTiles?: EditorFloorTileCell[];
   paths?: EditorPathShape[];
   walls?: EditorWallShape[];
   caves?: EditorCaveData;
   portals?: EditorPortalShape[];
+  objects?: EditorObjectInstance[];
 }
 
 export function cloneEditorSnapshot(snap: EditorDocumentSnapshot): EditorDocumentSnapshot {
   return {
     terrain: cloneTerrainData(snap.terrain),
     floorPatterns: cloneFloorPatterns(snap.floorPatterns),
+    floorTiles: cloneEditorFloorTiles(snap.floorTiles),
     paths: cloneEditorPaths(snap.paths),
     walls: cloneEditorWalls(snap.walls),
     caves: snap.caves ? cloneEditorCaveData(snap.caves, 30, 20) : undefined,
-    portals: cloneEditorPortals(snap.portals)
+    portals: cloneEditorPortals(snap.portals),
+    objects: cloneEditorObjects(snap.objects)
   };
 }
 

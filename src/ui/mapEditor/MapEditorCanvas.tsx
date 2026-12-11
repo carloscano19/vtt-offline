@@ -109,6 +109,7 @@ export type MapEditorToolId =
   | 'terrain_erase'
   | 'terrain_fill'
   | 'terrain_eyedropper'
+  | 'floor_tile_brush'
   | 'pattern_rect'
   | 'pattern_poly'
   | 'pattern_select'
@@ -121,7 +122,10 @@ export type MapEditorToolId =
   | 'cave_brush'
   | 'cave_erase'
   | 'portal_place'
-  | 'portal_select';
+  | 'portal_select'
+  | 'object_brush'
+  | 'object_select'
+  | 'lights_placeholder';
 
 export interface TerrainBrushSettings {
   activeSlotIndex: number;

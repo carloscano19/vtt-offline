@@ -147,6 +147,39 @@ export interface EditorMapTerrainData {
   blendMaps: Record<number, Uint8Array>;
 }
 
+export type EditorLevelId = 1 | 2 | 3 | 4 | 5 | 6 | 7;
+
+export type EditorObjectLayer = 'exterior' | 'interior';
+
+export interface EditorObjectInstance {
+  id: string;
+  /** 'exterior' = Nivel 2 (por debajo de paredes); 'interior' = Nivel 5 (por encima de suelos). */
+  layer: EditorObjectLayer;
+  assetRef: EditorAssetRef;
+  x: number;
+  y: number;
+  /** Ancho base del sprite en píxeles de mundo (por defecto ~256 px o el tamaño natural). */
+  baseWidthPx: number;
+  baseHeightPx: number;
+  /** Factor de escala uniforme (> 0). */
+  scale: number;
+  rotationRad: number;
+  flipX: boolean;
+  flipY: boolean;
+  castShadow: boolean;
+  opacity: number;
+  zIndex: number;
+}
+
+export interface EditorFloorTileCell {
+  col: number;
+  row: number;
+  assetRef: EditorAssetRef;
+  rotationDeg: number;
+  scale: number;
+  opacity: number;
+}
+
 export interface EditorMapRecord {
   id: string;
   name: string;
@@ -158,10 +191,14 @@ export interface EditorMapRecord {
   showLineOfSight?: boolean;
   terrain: EditorMapTerrainData;
   floorPatterns: FloorPatternShape[];
+  /** Casillas rellenadas con el pincel por casillas del Nivel 3 (Suelos). */
+  floorTiles?: EditorFloorTileCell[];
   paths?: EditorPathShape[];
   walls?: EditorWallShape[];
   caves?: EditorCaveData;
   portals?: EditorPortalShape[];
+  /** Objetos del Nivel 2 (exterior) y Nivel 5 (interior). */
+  objects?: EditorObjectInstance[];
   createdAt: number;
   updatedAt: number;
 }
