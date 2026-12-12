@@ -267,8 +267,8 @@ export const MapEditorApp: React.FC = () => {
   const [liquidBrushSettings, setLiquidBrushSettings] = useState<LiquidBrushSettings>({
     liquidType: 'water',
     sizeCells: 2,
-    hardness: 0.4,
-    opacity: 0.92
+    hardness: 0.25,
+    opacity: 0.9
   });
   const [objectBrushSettings, setObjectBrushSettings] = useState<ObjectBrushSettings>(
     DEFAULT_OBJECT_BRUSH_SETTINGS

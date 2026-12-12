@@ -38,42 +38,42 @@ export const LIQUID_PRESETS: Readonly<Record<EditorLiquidType, LiquidTypePreset>
   water: {
     type: 'water',
     label: 'Agua',
-    description: 'Zona profunda más oscura en el centro y orilla clara suave',
-    swatchHex: '#0284c7',
-    shoreRgb: [134, 219, 238], // orilla turquesa clara
-    midRgb: [28, 128, 168],
-    deepRgb: [10, 48, 82], // centro profundo azul oscuro
-    highlightRgb: [224, 247, 255]
+    description: 'Semitransparente con orilla ancha y suave, más profunda y oscura en el centro',
+    swatchHex: '#1e6b82',
+    shoreRgb: [94, 132, 136], // orilla natural semitransparente que tiñe la hierba/tierra
+    midRgb: [36, 78, 96],
+    deepRgb: [11, 32, 46], // centro profundo azul-verde oscuro
+    highlightRgb: [118, 152, 156]
   },
   lava: {
     type: 'lava',
     label: 'Lava',
-    description: 'Naranja incandescente con brillo y corteza oscura en la orilla',
-    swatchHex: '#f97316',
-    shoreRgb: [108, 22, 16], // orilla magmática enfriada
-    midRgb: [234, 88, 12],
-    deepRgb: [253, 212, 74], // centro ardiente brillante
-    highlightRgb: [255, 250, 205]
+    description: 'Corteza volcánica suave en la orilla y magma cálido en el centro',
+    swatchHex: '#c2410c',
+    shoreRgb: [76, 32, 22], // borde basáltico enfriado fundido con la roca
+    midRgb: [204, 72, 20],
+    deepRgb: [232, 124, 28], // núcleo fundido cálido sin neón
+    highlightRgb: [244, 166, 62]
   },
   acid: {
     type: 'acid',
     label: 'Ácido',
-    description: 'Verde tóxico brillante con borde burbujeante',
-    swatchHex: '#84cc16',
-    shoreRgb: [163, 230, 53], // borde verde ácido claro
-    midRgb: [101, 163, 13],
-    deepRgb: [38, 86, 18], // centro denso corrosivo
-    highlightRgb: [217, 249, 157]
+    description: 'Borde verdoso translúcido que se oscurece hacia un centro denso',
+    swatchHex: '#4d7c0f',
+    shoreRgb: [86, 114, 44], // borde oliva semitransparente
+    midRgb: [58, 98, 28],
+    deepRgb: [24, 52, 16], // centro oscuro denso
+    highlightRgb: [108, 140, 52]
   },
   quicksand: {
     type: 'quicksand',
     label: 'Arenas movedizas',
-    description: 'Ocre hundido en el centro con orilla arenosa suave',
-    swatchHex: '#ca8a04',
-    shoreRgb: [224, 198, 148], // orilla arena seca clara
-    midRgb: [176, 134, 78],
-    deepRgb: [112, 78, 42], // centro más oscuro y húmedo
-    highlightRgb: [242, 224, 186]
+    description: 'Orilla arenosa suave que se funde hacia un centro húmedo y oscuro',
+    swatchHex: '#a16207',
+    shoreRgb: [176, 152, 114], // arena natural suave
+    midRgb: [134, 106, 68],
+    deepRgb: [78, 58, 36], // centro húmedo más oscuro
+    highlightRgb: [188, 166, 128]
   }
 };
 
@@ -432,14 +432,14 @@ export function renderLiquidToRgba(
       }
     }
     if (!hasAny) continue;
-    const depth = computeLiquidDepthField(mask, maskWidth, maskHeight, 12, 24);
+    const depth = computeLiquidDepthField(mask, maskWidth, maskHeight, 18, 20);
     activeTypes.push({ type, preset: LIQUID_PRESETS[type], mask, depth });
   }
 
   if (activeTypes.length === 0) return rgba;
 
-  const p1 = phaseRad;
-  const p2 = phaseRad * 1.37;
+  const p1 = phaseRad * 0.65;
+  const p2 = phaseRad * 0.85;
 
   for (let y = 0; y < maskHeight; y++) {
     const rowOff = y * maskWidth;
@@ -460,61 +460,72 @@ export function renderLiquidToRgba(
 
       const alphaNorm = bestWeight / 255;
       const depth = bestItem.depth[idx]; // 0 en orilla .. 1 en centro profundo
+      // Curva suave de profundidad para una orilla ancha y natural que se funde con el terreno
+      const smoothDepth = depth * depth * (3 - 2 * depth);
       const { shoreRgb, midRgb, deepRgb, highlightRgb } = bestItem.preset;
 
-      // Gradiente orilla -> zona intermedia -> zona profunda
+      // Gradiente orilla ancha -> zona intermedia -> centro profundo y oscuro
       let r: number;
       let g: number;
       let b: number;
-      if (depth < 0.42) {
-        const t = depth / 0.42;
+      if (smoothDepth < 0.5) {
+        const t = smoothDepth / 0.5;
         r = lerp(shoreRgb[0], midRgb[0], t);
         g = lerp(shoreRgb[1], midRgb[1], t);
         b = lerp(shoreRgb[2], midRgb[2], t);
       } else {
-        const t = (depth - 0.42) / 0.58;
+        const t = (smoothDepth - 0.5) / 0.5;
         r = lerp(midRgb[0], deepRgb[0], t);
         g = lerp(midRgb[1], deepRgb[1], t);
         b = lerp(midRgb[2], deepRgb[2], t);
       }
 
-      // Ondas y brillo procedurales según tipo de líquido
-      const waveA = Math.sin(x * 0.28 + y * 0.16 + p1);
-      const waveB = Math.cos(x * 0.19 - y * 0.31 + p2);
-      const ripple = (waveA + waveB) * 0.5; // [-1, 1]
+      // Ondulación sutil y orgánica de baja frecuencia (sin puntos blancos ni brillo neón)
+      const waveA = Math.sin(x * 0.14 + y * 0.09 + p1);
+      const waveB = Math.cos(x * 0.08 - y * 0.16 + p2);
+      const waveC = Math.sin((x - y) * 0.06 + p1 * 0.5);
+      const gentleRipple = (waveA * 0.45 + waveB * 0.35 + waveC * 0.2) * 0.5 + 0.5; // [0..1]
 
-      let highlightAmt = 0;
+      let tintShift = 0;
+      let shoreMinAlpha = 0.18;
+      let deepMaxAlpha = 0.84;
+
       if (bestItem.type === 'water') {
-        // Espuma suave justo en la orilla + reflejos sutiles de agua en movimiento
-        const foam = depth > 0.04 && depth < 0.2 ? (1 - Math.abs(depth - 0.12) / 0.08) * 0.32 : 0;
-        const caustic = ripple > 0.52 ? (ripple - 0.52) * 0.55 * (0.4 + depth * 0.6) : 0;
-        highlightAmt = Math.min(0.65, foam + caustic);
+        // Agua natural: modulación muy suave en la superficie, sin espuma blanca ni puntos
+        tintShift = gentleRipple * 0.08 * (0.25 + smoothDepth * 0.75);
+        shoreMinAlpha = 0.16;
+        deepMaxAlpha = 0.83;
       } else if (bestItem.type === 'lava') {
-        // Vetas incandescentes brillantes en la zona profunda y pulso cálido
-        const glow = depth * 0.35 + (ripple > 0.25 ? (ripple - 0.25) * 0.5 : 0);
-        highlightAmt = Math.min(0.75, glow * (0.35 + depth * 0.65));
+        // Lava natural: venas cálidas lentas en el centro sin destellos blancos
+        tintShift = gentleRipple * 0.18 * smoothDepth;
+        shoreMinAlpha = 0.24;
+        deepMaxAlpha = 0.92;
       } else if (bestItem.type === 'acid') {
-        // Burbujas y brillo tóxico en superficie
-        const bubble = Math.sin(x * 0.55 + p1 * 1.4) * Math.cos(y * 0.55 - p2);
-        highlightAmt = bubble > 0.62 ? (bubble - 0.62) * 1.4 : ripple > 0.55 ? 0.2 : 0;
+        // Ácido natural: corriente turbia suave sin puntos neón
+        tintShift = gentleRipple * 0.11 * (0.3 + smoothDepth * 0.7);
+        shoreMinAlpha = 0.2;
+        deepMaxAlpha = 0.86;
       } else {
-        // Arenas movedizas: anillos suaves concéntricos por profundidad
-        const ring = Math.sin(depth * 18 - p1 * 0.7) * 0.5 + 0.5;
-        highlightAmt = ring * 0.18;
+        // Arenas movedizas: ondas de terreno suaves sin rayas brillantes
+        const dune = Math.sin(smoothDepth * 10 - p1 * 0.45 + waveA * 0.8) * 0.5 + 0.5;
+        tintShift = dune * 0.09;
+        shoreMinAlpha = 0.22;
+        deepMaxAlpha = 0.88;
       }
 
-      if (highlightAmt > 0) {
-        r = lerp(r, highlightRgb[0], highlightAmt);
-        g = lerp(g, highlightRgb[1], highlightAmt);
-        b = lerp(b, highlightRgb[2], highlightAmt);
+      if (tintShift > 0) {
+        r = lerp(r, highlightRgb[0], tintShift);
+        g = lerp(g, highlightRgb[1], tintShift);
+        b = lerp(b, highlightRgb[2], tintShift);
       }
 
       const outOff = idx * 4;
-      // Alpha suave en la orilla, más opaco en el centro profundo
-      const finalAlpha = Math.min(
-        255,
-        Math.round(alphaNorm * (0.72 + 0.28 * depth) * 255)
-      );
+      // Semitransparente en la orilla para dejar ver y teñir la hierba/tierra de debajo;
+      // progresivamente más opaco y profundo hacia el centro.
+      const edgeFeather = Math.pow(alphaNorm, 1.3);
+      const depthAlpha = lerp(shoreMinAlpha, deepMaxAlpha, Math.pow(smoothDepth, 0.78));
+      const finalAlpha = Math.min(255, Math.round(edgeFeather * depthAlpha * 255));
+
       rgba[outOff] = Math.max(0, Math.min(255, Math.round(r)));
       rgba[outOff + 1] = Math.max(0, Math.min(255, Math.round(g)));
       rgba[outOff + 2] = Math.max(0, Math.min(255, Math.round(b)));
