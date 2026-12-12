@@ -172,9 +172,9 @@ export const ObjectBrushPanelSection: React.FC<ObjectBrushPanelSectionProps> = (
         </div>
         <p className="text-[10px] text-slate-400 leading-snug">
           {activeTool === 'object_place'
-            ? 'Clic coloca 1 pieza · Mantén pulsado y arrastra al colocar para girarla siguiendo el ratón.'
+            ? 'Clic coloca 1 pieza a tamaño nativo · Mantén pulsado y arrastra al colocar para girarla.'
             : activeTool === 'object_brush'
-            ? 'Clic coloca 1 objeto · Arrastra para sembrar en tiempo real a lo largo del trazo.'
+            ? 'Clic coloca 1 objeto · Arrastra para sembrar grupos dentro del círculo ([ / ] ajusta el radio).'
             : 'Clic o arrastra una caja para seleccionar · Q/E giran · Ctrl+D duplica · Supr borra.'}
         </p>
       </div>
@@ -314,6 +314,26 @@ export const ObjectBrushPanelSection: React.FC<ObjectBrushPanelSectionProps> = (
         <div className="space-y-2.5 rounded-lg bg-slate-950/75 border border-slate-800 p-2.5">
           <div className="text-[10px] font-bold text-emerald-300 uppercase">
             Ajustes del pincel de siembra
+          </div>
+
+          {/* Radio del círculo de siembra ([ / ]) */}
+          <div className="space-y-1">
+            <div className="flex justify-between text-[11px]">
+              <span className="text-slate-300">Radio del pincel ([ / ])</span>
+              <span className="font-mono text-emerald-300">
+                {(settings.brushRadiusCells ?? 2.5).toFixed(1)} cas.
+              </span>
+            </div>
+            <input
+              type="range"
+              aria-label="Radio del pincel de siembra"
+              min={0.5}
+              max={8}
+              step={0.5}
+              value={settings.brushRadiusCells ?? 2.5}
+              onChange={(e) => onChangeSettings({ brushRadiusCells: Number(e.target.value) })}
+              className="w-full accent-emerald-500"
+            />
           </div>
 
           {/* Densidad */}

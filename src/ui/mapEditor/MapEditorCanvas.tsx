@@ -172,10 +172,12 @@ import {
   LiveObjectScatterState,
   ObjectBrushSettings,
   paintFloorTileAtCell,
+  resolveNativeObjectDisplaySize,
   rotateObjectsBy,
   setObjectRotation,
   setObjectScale,
   startLiveObjectScatterStroke,
+  stepObjectBrushRadiusCells,
   translateObjects
 } from '../../modules/mapEditor/objectBrushEngine';
 
@@ -353,6 +355,8 @@ export interface MapEditorCanvasProps {
   onChangeBrushSize?: (nextSizeCells: number) => void;
   onChangeFloorBrushSize?: (nextSizeCells: number) => void;
   onChangeLiquidBrushSize?: (nextSizeCells: number) => void;
+  onChangeObjectBrushRadius?: (nextRadiusCells: number) => void;
+  indexedAssetDimensions?: Readonly<Record<string, { width: number; height: number }>>;
   onSelectTool?: (tool: MapEditorToolId) => void;
   onSelectLevel?: (level: EditorLevelId) => void;
   onChangePortalSettings?: (patch: Partial<PortalDraftSettings>) => void;
@@ -511,6 +515,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   onChangeBrushSize,
   onChangeFloorBrushSize,
   onChangeLiquidBrushSize,
+  onChangeObjectBrushRadius,
+  indexedAssetDimensions,
   onSelectTool,
   onSelectLevel,
   onChangePortalSettings,
@@ -678,11 +684,20 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     return getObjectLayerForLevel(activeLevelRef.current) || 'exterior';
   }, []);
 
+  const indexedAssetDimsRef = useRef(indexedAssetDimensions);
+  indexedAssetDimsRef.current = indexedAssetDimensions;
+
   const lookupObjectDimensions = useCallback(
     (ref: EditorAssetRef): { width: number; height: number } | null => {
       const tex = localEditorTextureLoader.getCachedTextureSync(ref, 'sprite');
-      if (tex && tex.width > 0 && tex.height > 0) {
-        return { width: tex.width, height: tex.height };
+      const texW = tex ? tex.source?.pixelWidth || tex.width : 0;
+      const texH = tex ? tex.source?.pixelHeight || tex.height : 0;
+      if (texW > 0 && texH > 0) {
+        return { width: texW, height: texH };
+      }
+      const indexed = indexedAssetDimsRef.current?.[`${ref.folderId}::${ref.relativePath}`];
+      if (indexed && indexed.width > 0 && indexed.height > 0) {
+        return { width: indexed.width, height: indexed.height };
       }
       return null;
     },
@@ -2003,27 +2018,33 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       if (hoverWorldRef.current && previewRef && objGhostLayer) {
         const cachedObjTex = localEditorTextureLoader.getCachedTextureSync(previewRef, 'sprite');
         if (cachedObjTex) {
+          const nativeW = cachedObjTex.source?.pixelWidth || cachedObjTex.width;
+          const nativeH = cachedObjTex.source?.pixelHeight || cachedObjTex.height;
           const spr = new Sprite(cachedObjTex);
           spr.anchor.set(0.5);
           spr.position.set(hoverWorldRef.current.x, hoverWorldRef.current.y);
-          spr.width = Math.max(12, cachedObjTex.width * previewScale);
-          spr.height = Math.max(12, cachedObjTex.height * previewScale);
+          spr.width = Math.max(12, nativeW * previewScale);
+          spr.height = Math.max(12, nativeH * previewScale);
           spr.alpha = 0.58;
           objGhostLayer.addChild(spr);
-          if (tool === 'object_brush') {
-            g.circle(
-              hoverWorldRef.current.x,
-              hoverWorldRef.current.y,
-              Math.max(14, obs.minSpacingPx * 0.5)
-            );
-            g.stroke({ color: 0x34d399, width: invStroke * 0.85, alpha: 0.45 });
-          }
         } else {
           localEditorTextureLoader
             .loadPortalTexture(previewRef, folderHandlesRef.current)
             .then(() => redrawOverlay())
             .catch(() => {});
         }
+      }
+      if (tool === 'object_brush' && hoverWorldRef.current) {
+        const radiusWorld = Math.max(
+          obs.minSpacingPx * 0.45,
+          (obs.brushRadiusCells ?? 2.5) * doc.pixelsPerGrid
+        );
+        g.circle(hoverWorldRef.current.x, hoverWorldRef.current.y, radiusWorld);
+        g.fill({ color: 0x10b981, alpha: 0.06 });
+        g.stroke({ color: 0x34d399, width: invStroke * 1.15, alpha: 0.82 });
+        // Anillo interior sutil que indica la zona de mayor densidad central
+        g.circle(hoverWorldRef.current.x, hoverWorldRef.current.y, radiusWorld * 0.45);
+        g.stroke({ color: 0x34d399, width: invStroke * 0.65, alpha: 0.35 });
       }
     }
 
@@ -3317,8 +3338,19 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           return;
         }
 
-        const displayW = Math.max(8, (obj.baseWidthPx || tex.width || 256) * obj.scale);
-        const displayH = Math.max(8, (obj.baseHeightPx || tex.height || 256) * obj.scale);
+        const nativeW = tex.source?.pixelWidth || tex.width;
+        const nativeH = tex.source?.pixelHeight || tex.height;
+        const resolvedDims = resolveNativeObjectDisplaySize(obj, {
+          width: nativeW,
+          height: nativeH
+        });
+        // Sincronizar dimensiones nativas reales en el objeto para que hit-test y gizmo sean 1:1
+        if (nativeW > 0 && nativeH > 0) {
+          obj.baseWidthPx = resolvedDims.baseWidthPx;
+          obj.baseHeightPx = resolvedDims.baseHeightPx;
+        }
+        const displayW = resolvedDims.displayWidthPx;
+        const displayH = resolvedDims.displayHeightPx;
 
         const holder = new Container();
         holder.position.set(obj.x, obj.y);
@@ -3455,8 +3487,18 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
         if (roof.kind === 'object' && roof.x !== undefined && roof.y !== undefined) {
           if (!tex) return;
-          const displayW = Math.max(16, (roof.baseWidthPx || tex.width || 256) * roof.scale);
-          const displayH = Math.max(16, (roof.baseHeightPx || tex.height || 256) * roof.scale);
+          const nativeW = tex.source?.pixelWidth || tex.width;
+          const nativeH = tex.source?.pixelHeight || tex.height;
+          const resolvedRoofDims = resolveNativeObjectDisplaySize(
+            {
+              baseWidthPx: roof.baseWidthPx || 0,
+              baseHeightPx: roof.baseHeightPx || 0,
+              scale: roof.scale
+            },
+            { width: nativeW, height: nativeH }
+          );
+          const displayW = Math.max(16, resolvedRoofDims.displayWidthPx);
+          const displayH = Math.max(16, resolvedRoofDims.displayHeightPx);
           const holder = new Container();
           holder.position.set(roof.x, roof.y);
 
@@ -3653,6 +3695,21 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             e.preventDefault();
             liquidBrushRef.current = { ...liquidBrushRef.current, sizeCells: nextSize };
             onChangeLiquidBrushSize?.(nextSize);
+            redrawOverlay();
+            return;
+          }
+        } else if (activeToolRef.current === 'object_brush') {
+          const nextRadius = stepObjectBrushRadiusCells(
+            objectBrushSettingsRef.current.brushRadiusCells,
+            e.key
+          );
+          if (nextRadius !== null) {
+            e.preventDefault();
+            objectBrushSettingsRef.current = {
+              ...objectBrushSettingsRef.current,
+              brushRadiusCells: nextRadius
+            };
+            onChangeObjectBrushRadius?.(nextRadius);
             redrawOverlay();
             return;
           }
@@ -3982,6 +4039,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     onChangeBrushSize,
     onChangeFloorBrushSize,
     onChangeLiquidBrushSize,
+    onChangeObjectBrushRadius,
     onChangePortalSettings,
     triggerFitMapToView,
     redrawLivePathPreview,
@@ -5318,7 +5376,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         layer,
         obs,
         stroke.liveObjects,
-        { dimensionsLookup: lookupObjectDimensions }
+        { dimensionsLookup: lookupObjectDimensions, pixelsPerGrid: doc.pixelsPerGrid }
       );
       if (created.length > 0) {
         stroke.liveObjects = [...stroke.liveObjects, ...created];

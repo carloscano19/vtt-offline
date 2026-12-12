@@ -229,6 +229,18 @@ export const MapEditorApp: React.FC = () => {
   >({});
   const [folderStatuses, setFolderStatuses] = useState<Record<string, EditorFolderStatusInfo>>({});
   const [indexedAssets, setIndexedAssets] = useState<EditorAssetRecord[]>([]);
+  const indexedAssetDimensions = useMemo(() => {
+    const dims: Record<string, { width: number; height: number }> = {};
+    for (const asset of indexedAssets) {
+      if (asset.width && asset.height && asset.width > 0 && asset.height > 0) {
+        dims[`${asset.folderId}::${asset.relativePath}`] = {
+          width: asset.width,
+          height: asset.height
+        };
+      }
+    }
+    return dims;
+  }, [indexedAssets]);
   const [textureReloadVersion, setTextureReloadVersion] = useState(0);
   const [missingTextureFiles, setMissingTextureFiles] = useState<EditorMissingTextureFile[]>([]);
   const [pageZoomedWarning, setPageZoomedWarning] = useState<boolean>(() =>
@@ -2000,6 +2012,10 @@ export const MapEditorApp: React.FC = () => {
             onChangeLiquidBrushSize={(sizeCells) =>
               setLiquidBrushSettings((prev) => ({ ...prev, sizeCells }))
             }
+            onChangeObjectBrushRadius={(brushRadiusCells) =>
+              setObjectBrushSettings((prev) => ({ ...prev, brushRadiusCells }))
+            }
+            indexedAssetDimensions={indexedAssetDimensions}
             onSelectTool={handleSelectTool}
             onSelectLevel={handleSelectLevel}
             onChangePortalSettings={(patch) =>

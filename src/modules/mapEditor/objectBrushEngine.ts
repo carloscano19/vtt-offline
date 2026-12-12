@@ -19,11 +19,13 @@ import type {
 
 export interface ObjectBrushSettings {
   selectedAssetRefs: EditorAssetRef[];
+  /** Radio del pincel de siembra en casillas (ajustable con [ y ]). */
+  brushRadiusCells: number;
   /** Objetos por trazo / densidad relativa (0.2 = muy espaciado .. 3.0 = muy denso). */
   density: number;
   /** Separación mínima en píxeles de mundo entre centros de objetos sembrados. */
   minSpacingPx: number;
-  /** Escala base (1.0 = tamaño natural/referencia). */
+  /** Escala base (1.0 = tamaño nativo 1:1 -> 1 px de imagen = 1 px de mapa). */
   baseScale: number;
   /** Variación aleatoria de tamaño en ±% (0..60). */
   sizeVariationPct: number;
@@ -34,12 +36,13 @@ export interface ObjectBrushSettings {
   /** Sombra suave proyectada bajo el objeto. */
   castShadow: boolean;
   opacity: number;
-  /** Tamaño base por defecto en px si no se conocen las dimensiones naturales de la imagen. */
+  /** Tamaño base por defecto en px si no se conocen todavía las dimensiones naturales de la imagen. */
   defaultSizePx: number;
 }
 
 export const DEFAULT_OBJECT_BRUSH_SETTINGS: ObjectBrushSettings = {
   selectedAssetRefs: [],
+  brushRadiusCells: 2.5,
   density: 1,
   minSpacingPx: 140,
   baseScale: 1,
@@ -50,6 +53,76 @@ export const DEFAULT_OBJECT_BRUSH_SETTINGS: ObjectBrushSettings = {
   opacity: 1,
   defaultSizePx: 256
 };
+
+export const OBJECT_BRUSH_RADIUS_MIN_CELLS = 0.5;
+export const OBJECT_BRUSH_RADIUS_MAX_CELLS = 8;
+
+/**
+ * Ajusta el radio del pincel de siembra de objetos con las teclas `[` y `]`.
+ */
+export function stepObjectBrushRadiusCells(currentCells: number, key: string): number | null {
+  if (key !== '[' && key !== ']') return null;
+  const safe = Number.isFinite(currentCells) ? currentCells : DEFAULT_OBJECT_BRUSH_SETTINGS.brushRadiusCells;
+  const delta = key === ']' ? 0.5 : -0.5;
+  const next = Math.round(clamp(safe + delta, OBJECT_BRUSH_RADIUS_MIN_CELLS, OBJECT_BRUSH_RADIUS_MAX_CELLS) * 10) / 10;
+  return next;
+}
+
+/**
+ * Muestrea un punto aleatorio dentro del círculo de radio `radiusPx` centrado en `center`,
+ * con mayor densidad de probabilidad en el centro y menor hacia el borde exterior
+ * (ideal para crear bosquecillos y pedregales naturales en lugar de filas).
+ */
+export function sampleCenterWeightedPointInCircle(
+  center: EditorPoint2D,
+  radiusPx: number,
+  rng: () => number
+): EditorPoint2D {
+  const safeR = Math.max(0, Number.isFinite(radiusPx) ? radiusPx : 0);
+  if (safeR <= 0) return { x: center.x, y: center.y };
+  const angle = rng() * Math.PI * 2;
+  // Con u ~ U(0,1), r = R * u^1.25 concentra mayor densidad por unidad de área cerca del centro
+  // mientras sigue repartiendo puntos de forma natural hasta el borde exterior del círculo.
+  const r = safeR * Math.pow(clamp(rng(), 0, 1), 1.25);
+  return {
+    x: center.x + Math.cos(angle) * r,
+    y: center.y + Math.sin(angle) * r
+  };
+}
+
+/**
+ * Resuelve las dimensiones de renderizado en píxeles de mapa para un objeto a escala nativa 1:1
+ * (1 px de la textura original = 1 px de mapa; 256 px = 1 casilla estándar de Dungeondraft/FA).
+ * Si la textura real está cargada, sus dimensiones nativas tienen prioridad sobre cualquier fallback previo.
+ */
+export function resolveNativeObjectDisplaySize(
+  obj: Pick<EditorObjectInstance, 'baseWidthPx' | 'baseHeightPx' | 'scale'>,
+  nativeTextureDims?: { width: number; height: number } | null
+): { baseWidthPx: number; baseHeightPx: number; displayWidthPx: number; displayHeightPx: number } {
+  const hasNative =
+    Boolean(nativeTextureDims) &&
+    Number.isFinite(nativeTextureDims!.width) &&
+    Number.isFinite(nativeTextureDims!.height) &&
+    nativeTextureDims!.width > 0 &&
+    nativeTextureDims!.height > 0;
+  const baseWidthPx = hasNative
+    ? nativeTextureDims!.width
+    : obj.baseWidthPx > 0
+    ? obj.baseWidthPx
+    : 256;
+  const baseHeightPx = hasNative
+    ? nativeTextureDims!.height
+    : obj.baseHeightPx > 0
+    ? obj.baseHeightPx
+    : 256;
+  const scale = Math.max(0.1, Number.isFinite(obj.scale) ? obj.scale : 1);
+  return {
+    baseWidthPx,
+    baseHeightPx,
+    displayWidthPx: Math.max(8, baseWidthPx * scale),
+    displayHeightPx: Math.max(8, baseHeightPx * scale)
+  };
+}
 
 export interface AssetDimensionsLookup {
   (ref: EditorAssetRef): { width: number; height: number } | null;
@@ -150,8 +223,9 @@ function isFarEnoughFromAll(
 }
 
 /**
- * Siembra múltiples objetos a lo largo de un trazo arrastrado respetando:
- * - `settings.density` (controla el paso y dispersión lateral)
+ * Siembra múltiples objetos dentro del círculo del pincel a lo largo de un trazo arrastrado respetando:
+ * - `settings.brushRadiusCells` (radio del círculo de siembra; más densidad en el centro, menos en el borde)
+ * - `settings.density` (cantidad de intentos por paso)
  * - `settings.minSpacingPx` (ningún par en la misma capa queda más cerca que esta separación mínima)
  * - `settings.sizeVariationPct`, `settings.randomRotation`, `settings.randomFlip`
  */
@@ -164,36 +238,49 @@ export function scatterObjectsAlongStroke(
     rng?: () => number;
     dimensionsLookup?: AssetDimensionsLookup;
     maxNewObjects?: number;
+    pixelsPerGrid?: number;
   }
 ): EditorObjectInstance[] {
   if (strokePoints.length === 0 || settings.selectedAssetRefs.length === 0) return [];
   const rng = options?.rng ?? Math.random;
   const density = clamp(Number.isFinite(settings.density) ? settings.density : 1, 0.2, 4);
   const minSpacing = Math.max(16, Number.isFinite(settings.minSpacingPx) ? settings.minSpacingPx : 120);
+  const pixelsPerGrid = Math.max(32, options?.pixelsPerGrid ?? 256);
+  const radiusCells = clamp(
+    Number.isFinite(settings.brushRadiusCells)
+      ? settings.brushRadiusCells
+      : DEFAULT_OBJECT_BRUSH_SETTINGS.brushRadiusCells,
+    OBJECT_BRUSH_RADIUS_MIN_CELLS,
+    OBJECT_BRUSH_RADIUS_MAX_CELLS
+  );
+  const brushRadiusPx = Math.max(minSpacing * 0.45, radiusCells * pixelsPerGrid);
   const maxNew = options?.maxNewObjects ?? 200;
 
-  // El paso de muestreo a lo largo del trazo disminuye al subir la densidad, sin bajar de minSpacing * 0.5
-  const stepDist = Math.max(minSpacing * 0.55, minSpacing / Math.sqrt(density));
-  const jitterRadius = minSpacing * (0.28 + Math.min(0.65, (density - 0.5) * 0.22));
+  // Paso proporcional al radio y a la densidad para ir poblando todo el círculo al mover el ratón
+  const stepDist = Math.max(
+    minSpacing * 0.45,
+    Math.min(brushRadiusPx * 0.55, minSpacing / Math.sqrt(density))
+  );
+  const areaFactor = clamp(brushRadiusPx / Math.max(96, minSpacing), 1, 4.5);
+  const attemptsPerStep = Math.max(1, Math.round(density * areaFactor * 1.45));
 
   const created: EditorObjectInstance[] = [];
   const checkPool: Array<Pick<EditorObjectInstance, 'x' | 'y' | 'layer'>> = existingObjects.map(
     (o) => ({ x: o.x, y: o.y, layer: o.layer })
   );
 
-  const trySpawnNear = (cx: number, cy: number, allowJitter: boolean) => {
+  const trySpawnInsideBrush = (cx: number, cy: number, allowScatter: boolean) => {
     if (created.length >= maxNew) return;
-    const attempts = allowJitter ? Math.max(1, Math.round(density * 1.4)) : 1;
+    const attempts = allowScatter ? attemptsPerStep : 1;
     for (let a = 0; a < attempts; a++) {
       if (created.length >= maxNew) return;
-      const angle = rng() * Math.PI * 2;
-      const r = allowJitter ? Math.sqrt(rng()) * jitterRadius : 0;
-      const px = cx + Math.cos(angle) * r;
-      const py = cy + Math.sin(angle) * r;
-      if (!isFarEnoughFromAll(px, py, minSpacing, checkPool, layer)) continue;
+      const pt = allowScatter
+        ? sampleCenterWeightedPointInCircle({ x: cx, y: cy }, brushRadiusPx, rng)
+        : { x: cx, y: cy };
+      if (!isFarEnoughFromAll(pt.x, pt.y, minSpacing, checkPool, layer)) continue;
 
       const obj = createSingleObjectInstance(
-        { x: px, y: py },
+        pt,
         layer,
         settings,
         existingObjects.length + created.length,
@@ -207,7 +294,7 @@ export function scatterObjectsAlongStroke(
   };
 
   // Sembrar al principio del trazo
-  trySpawnNear(strokePoints[0].x, strokePoints[0].y, false);
+  trySpawnInsideBrush(strokePoints[0].x, strokePoints[0].y, false);
 
   let carry = 0;
   for (let i = 1; i < strokePoints.length; i++) {
@@ -223,7 +310,7 @@ export function scatterObjectsAlongStroke(
       const t = d / segLen;
       const sx = p0.x + dx * t;
       const sy = p0.y + dy * t;
-      trySpawnNear(sx, sy, true);
+      trySpawnInsideBrush(sx, sy, true);
       d += stepDist;
     }
     carry = segLen - (d - stepDist);
@@ -284,8 +371,8 @@ export function startLiveObjectScatterStroke(
 
 /**
  * Avanza un trazo de siembra en tiempo real durante `pointerMove`:
- * siembra objetos nuevos a medida que el cursor avanza, respetando densidad y separación mínima,
- * de modo que aparecen inmediatamente en el lienzo mientras arrastras.
+ * reparte objetos al azar DENTRO de todo el círculo del pincel (más densidad en el centro,
+ * menos en el borde), formando bosquecillos y grupos naturales y respetando la separación mínima.
  */
 export function advanceLiveObjectScatterStroke(
   state: LiveObjectScatterState,
@@ -296,6 +383,7 @@ export function advanceLiveObjectScatterStroke(
   options?: {
     rng?: () => number;
     dimensionsLookup?: AssetDimensionsLookup;
+    pixelsPerGrid?: number;
   }
 ): EditorObjectInstance[] {
   if (settings.selectedAssetRefs.length === 0 || state.spawnedCount >= state.maxNewObjects) {
@@ -306,8 +394,21 @@ export function advanceLiveObjectScatterStroke(
   const rng = options?.rng ?? Math.random;
   const density = clamp(Number.isFinite(settings.density) ? settings.density : 1, 0.2, 4);
   const minSpacing = Math.max(16, Number.isFinite(settings.minSpacingPx) ? settings.minSpacingPx : 120);
-  const stepDist = Math.max(minSpacing * 0.55, minSpacing / Math.sqrt(density));
-  const jitterRadius = minSpacing * (0.28 + Math.min(0.65, (density - 0.5) * 0.22));
+  const pixelsPerGrid = Math.max(32, options?.pixelsPerGrid ?? 256);
+  const radiusCells = clamp(
+    Number.isFinite(settings.brushRadiusCells)
+      ? settings.brushRadiusCells
+      : DEFAULT_OBJECT_BRUSH_SETTINGS.brushRadiusCells,
+    OBJECT_BRUSH_RADIUS_MIN_CELLS,
+    OBJECT_BRUSH_RADIUS_MAX_CELLS
+  );
+  const brushRadiusPx = Math.max(minSpacing * 0.45, radiusCells * pixelsPerGrid);
+  const stepDist = Math.max(
+    minSpacing * 0.45,
+    Math.min(brushRadiusPx * 0.55, minSpacing / Math.sqrt(density))
+  );
+  const areaFactor = clamp(brushRadiusPx / Math.max(96, minSpacing), 1, 4.5);
+  const attemptsPerStep = Math.max(1, Math.round(density * areaFactor * 1.45));
 
   const p0 = state.lastPoint;
   const dx = nextPoint.x - p0.x;
@@ -325,18 +426,14 @@ export function advanceLiveObjectScatterStroke(
     const t = d / segLen;
     const sx = p0.x + dx * t;
     const sy = p0.y + dy * t;
-    const attempts = Math.max(1, Math.round(density * 1.4));
 
-    for (let a = 0; a < attempts; a++) {
+    for (let a = 0; a < attemptsPerStep; a++) {
       if (state.spawnedCount >= state.maxNewObjects) break;
-      const angle = rng() * Math.PI * 2;
-      const r = Math.sqrt(rng()) * jitterRadius;
-      const px = sx + Math.cos(angle) * r;
-      const py = sy + Math.sin(angle) * r;
-      if (!isFarEnoughFromAll(px, py, minSpacing, checkPool, layer)) continue;
+      const pt = sampleCenterWeightedPointInCircle({ x: sx, y: sy }, brushRadiusPx, rng);
+      if (!isFarEnoughFromAll(pt.x, pt.y, minSpacing, checkPool, layer)) continue;
 
       const obj = createSingleObjectInstance(
-        { x: px, y: py },
+        pt,
         layer,
         settings,
         existingObjects.length + created.length,
