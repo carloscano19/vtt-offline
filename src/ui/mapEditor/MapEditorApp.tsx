@@ -532,6 +532,10 @@ export const MapEditorApp: React.FC = () => {
       cols: curr.cols,
       rows: curr.rows,
       voidBackground: Boolean(curr.voidBackground),
+      cropToContentOnExport:
+        curr.cropToContentOnExport !== undefined
+          ? Boolean(curr.cropToContentOnExport)
+          : Boolean(curr.voidBackground),
       terrain: curr.terrain,
       floorBrush: curr.floorBrush,
       liquid: curr.liquid,
@@ -555,6 +559,10 @@ export const MapEditorApp: React.FC = () => {
       cols: curr.cols,
       rows: curr.rows,
       voidBackground: Boolean(curr.voidBackground),
+      cropToContentOnExport:
+        curr.cropToContentOnExport !== undefined
+          ? Boolean(curr.cropToContentOnExport)
+          : Boolean(curr.voidBackground),
       terrain: curr.terrain,
       floorBrush: curr.floorBrush,
       liquid: curr.liquid,
@@ -574,6 +582,7 @@ export const MapEditorApp: React.FC = () => {
       cols: restored.cols ?? curr.cols,
       rows: restored.rows ?? curr.rows,
       voidBackground: restored.voidBackground ?? curr.voidBackground,
+      cropToContentOnExport: restored.cropToContentOnExport ?? curr.cropToContentOnExport,
       terrain: restored.terrain,
       floorBrush: restored.floorBrush ?? createEmptyFloorBrushData(restored.cols ?? curr.cols, restored.rows ?? curr.rows),
       liquid: restored.liquid ?? createEmptyLiquidData(restored.cols ?? curr.cols, restored.rows ?? curr.rows),
@@ -603,6 +612,10 @@ export const MapEditorApp: React.FC = () => {
       cols: curr.cols,
       rows: curr.rows,
       voidBackground: Boolean(curr.voidBackground),
+      cropToContentOnExport:
+        curr.cropToContentOnExport !== undefined
+          ? Boolean(curr.cropToContentOnExport)
+          : Boolean(curr.voidBackground),
       terrain: curr.terrain,
       floorBrush: curr.floorBrush,
       liquid: curr.liquid,
@@ -622,6 +635,7 @@ export const MapEditorApp: React.FC = () => {
       cols: restored.cols ?? curr.cols,
       rows: restored.rows ?? curr.rows,
       voidBackground: restored.voidBackground ?? curr.voidBackground,
+      cropToContentOnExport: restored.cropToContentOnExport ?? curr.cropToContentOnExport,
       terrain: restored.terrain,
       floorBrush: restored.floorBrush ?? createEmptyFloorBrushData(restored.cols ?? curr.cols, restored.rows ?? curr.rows),
       liquid: restored.liquid ?? createEmptyLiquidData(restored.cols ?? curr.cols, restored.rows ?? curr.rows),
@@ -707,17 +721,32 @@ export const MapEditorApp: React.FC = () => {
       const curr = mapDocRef.current;
       if (!curr) return;
       pushUndoSnapshot();
-      const nextDoc: EditorMapRecord = { ...curr, voidBackground: enabled };
+      const nextDoc: EditorMapRecord = {
+        ...curr,
+        voidBackground: enabled,
+        ...(enabled ? { cropToContentOnExport: true } : {})
+      };
       setMapDoc(nextDoc);
       setTerrainRevision((r) => r + 1);
       scheduleAutosave(nextDoc);
       showNotice(
         enabled
-          ? 'Fondo Vacío (negro) activado para mazmorras.'
+          ? 'Modo mazmorra (Vacío negro) activado: la cuadrícula solo se verá sobre suelo pintado.'
           : 'Fondo de terreno restaurado.'
       );
     },
     [pushUndoSnapshot, scheduleAutosave, showNotice]
+  );
+
+  const handleToggleCropToContentOnExport = useCallback(
+    (enabled: boolean) => {
+      const curr = mapDocRef.current;
+      if (!curr) return;
+      const nextDoc: EditorMapRecord = { ...curr, cropToContentOnExport: enabled };
+      setMapDoc(nextDoc);
+      scheduleAutosave(nextDoc);
+    },
+    [scheduleAutosave]
   );
 
   const handleResizeMapBySides = useCallback(
@@ -2067,6 +2096,7 @@ export const MapEditorApp: React.FC = () => {
             onClearTerrainSlot={handleClearTerrainSlot}
             onFillWholeMapWithActiveSlot={handleFillWholeMapWithActiveSlot}
             onToggleVoidBackground={handleToggleVoidBackground}
+            onToggleCropToContentOnExport={handleToggleCropToContentOnExport}
             objectBrushSettings={objectBrushSettings}
             onChangeObjectBrushSettings={(patch) =>
               setObjectBrushSettings((prev) => ({ ...prev, ...patch }))

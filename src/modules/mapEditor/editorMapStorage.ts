@@ -337,6 +337,10 @@ export function cloneEditorMapDocument(doc: EditorMapRecord): EditorMapRecord {
     snapToGrid: Boolean(doc.snapToGrid),
     showLineOfSight: Boolean(doc.showLineOfSight),
     voidBackground: Boolean(doc.voidBackground),
+    cropToContentOnExport:
+      doc.cropToContentOnExport !== undefined
+        ? Boolean(doc.cropToContentOnExport)
+        : Boolean(doc.voidBackground),
     terrain: cloneTerrainData(doc.terrain),
     floorBrush: cloneFloorBrushData(doc.floorBrush, doc.cols, doc.rows),
     liquid: cloneLiquidData(doc.liquid, doc.cols, doc.rows),
@@ -360,6 +364,7 @@ export interface CreateEditorMapOptions {
   rows?: number;
   pixelsPerGrid?: number;
   voidBackground?: boolean;
+  cropToContentOnExport?: boolean;
 }
 
 export function createEditorMapDocument(options: CreateEditorMapOptions = {}): EditorMapRecord {
@@ -383,6 +388,10 @@ export function createEditorMapDocument(options: CreateEditorMapOptions = {}): E
     snapToGrid: false,
     showLineOfSight: false,
     voidBackground: Boolean(options.voidBackground),
+    cropToContentOnExport:
+      options.cropToContentOnExport !== undefined
+        ? Boolean(options.cropToContentOnExport)
+        : Boolean(options.voidBackground),
     terrain: {
       slots: createEmptyTerrainSlots(),
       maskWidth,

@@ -9,7 +9,8 @@
 import type {
   EditorAssetRef,
   EditorFloorBrushData,
-  EditorFloorBrushLayer
+  EditorFloorBrushLayer,
+  EditorMapRecord
 } from '../../types/mapEditor';
 import { computeTerrainMaskDimensions, sanitizeAssetRef } from './editorMapStorage';
 import type { DirtyMaskRect } from './terrainBrushEngine';
@@ -256,5 +257,20 @@ export function hasPaintedFloorBrushPixels(data: EditorFloorBrushData | undefine
       if (buf[i] > 8) return true;
     }
   }
+  return false;
+}
+
+/**
+ * Devuelve true si el mapa tiene al menos una zona de suelo pintado
+ * (pincel de suelos, patrones/salas, casillas de suelo o cuevas).
+ * En modo mazmorra (fondo vacío), la cuadrícula solo se muestra sobre estas zonas.
+ */
+export function hasAnyPaintedFloorArea(
+  doc: Pick<EditorMapRecord, 'floorBrush' | 'floorPatterns' | 'floorTiles' | 'caves'>
+): boolean {
+  if (hasPaintedFloorBrushPixels(doc.floorBrush)) return true;
+  if ((doc.floorPatterns || []).some((p) => p.points && p.points.length >= 3)) return true;
+  if ((doc.floorTiles || []).length > 0) return true;
+  if ((doc.caves?.contours || []).some((loop) => loop.length >= 3)) return true;
   return false;
 }

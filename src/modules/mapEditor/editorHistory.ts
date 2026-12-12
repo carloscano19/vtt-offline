@@ -36,6 +36,7 @@ export interface EditorDocumentSnapshot {
   cols?: number;
   rows?: number;
   voidBackground?: boolean;
+  cropToContentOnExport?: boolean;
   terrain: EditorMapTerrainData;
   floorBrush?: EditorFloorBrushData;
   liquid?: EditorLiquidData;
@@ -57,6 +58,9 @@ export function cloneEditorSnapshot(snap: EditorDocumentSnapshot): EditorDocumen
     ...(snap.cols !== undefined ? { cols: snap.cols } : {}),
     ...(snap.rows !== undefined ? { rows: snap.rows } : {}),
     ...(snap.voidBackground !== undefined ? { voidBackground: snap.voidBackground } : {}),
+    ...(snap.cropToContentOnExport !== undefined
+      ? { cropToContentOnExport: snap.cropToContentOnExport }
+      : {}),
     terrain: cloneTerrainData(snap.terrain),
     ...(snap.floorBrush ? { floorBrush: cloneFloorBrushData(snap.floorBrush, cols, rows) } : {}),
     ...(snap.liquid ? { liquid: cloneLiquidData(snap.liquid, cols, rows) } : {}),

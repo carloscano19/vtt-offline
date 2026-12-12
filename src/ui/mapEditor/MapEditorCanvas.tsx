@@ -157,6 +157,7 @@ import {
   applyFloorBrushStroke,
   createEmptyFloorBrushData,
   ensureFloorBrushLayer,
+  hasAnyPaintedFloorArea,
   worldToFloorMaskCoords
 } from '../../modules/mapEditor/floorBrushEngine';
 import {
@@ -585,6 +586,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   } | null>(null);
   const patternTempTexturesRef = useRef<Texture[]>([]);
   const gridGfxRef = useRef<Graphics | null>(null);
+  const voidGridMaskRuntimeRef = useRef<{
+    canvas: HTMLCanvasElement;
+    ctx: CanvasRenderingContext2D;
+    texture: Texture;
+    sprite: Sprite;
+    width: number;
+    height: number;
+  } | null>(null);
   const losOverlayGfxRef = useRef<Graphics | null>(null);
   const brushPreviewContainerRef = useRef<Container | null>(null);
   const brushPreviewTilingRef = useRef<TilingSprite | null>(null);
@@ -927,6 +936,153 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       liquidRuntimeRef.current = null;
     }
   }, []);
+
+  const disposeVoidGridMaskRuntime = useCallback(() => {
+    const rt = voidGridMaskRuntimeRef.current;
+    if (rt) {
+      if (gridGfxRef.current && gridGfxRef.current.mask === rt.sprite) {
+        gridGfxRef.current.mask = null;
+      }
+      try {
+        rt.sprite.destroy();
+        rt.texture.destroy(true);
+      } catch {
+        // ignore
+      }
+      voidGridMaskRuntimeRef.current = null;
+    }
+  }, []);
+
+  const syncVoidGridMask = useCallback(() => {
+    const grid = gridGfxRef.current;
+    const world = worldRef.current;
+    if (!grid || !world) return;
+    const doc = mapDocRef.current;
+    const isVoid = Boolean(doc.voidBackground);
+
+    if (!isVoid) {
+      if (grid.mask) grid.mask = null;
+      if (voidGridMaskRuntimeRef.current) {
+        voidGridMaskRuntimeRef.current.sprite.visible = false;
+      }
+      grid.visible = doc.showGrid;
+      return;
+    }
+
+    if (!doc.showGrid || !hasAnyPaintedFloorArea(doc)) {
+      if (grid.mask) grid.mask = null;
+      if (voidGridMaskRuntimeRef.current) {
+        voidGridMaskRuntimeRef.current.sprite.visible = false;
+      }
+      grid.visible = false;
+      return;
+    }
+
+    const mapW = Math.max(1, doc.cols * doc.pixelsPerGrid);
+    const mapH = Math.max(1, doc.rows * doc.pixelsPerGrid);
+    const maxDim = 768;
+    const scale = Math.min(1, maxDim / Math.max(mapW, mapH));
+    const cw = Math.max(32, Math.round(mapW * scale));
+    const ch = Math.max(32, Math.round(mapH * scale));
+
+    let rt = voidGridMaskRuntimeRef.current;
+    if (!rt || rt.width !== cw || rt.height !== ch) {
+      disposeVoidGridMaskRuntime();
+      const canvas = document.createElement('canvas');
+      canvas.width = cw;
+      canvas.height = ch;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      const texture = Texture.from(canvas);
+      try {
+        texture.source.style.scaleMode = 'linear';
+      } catch {
+        // ignore
+      }
+      const sprite = new Sprite(texture);
+      world.addChild(sprite);
+      rt = { canvas, ctx, texture, sprite, width: cw, height: ch };
+      voidGridMaskRuntimeRef.current = rt;
+    }
+
+    const { ctx } = rt;
+    ctx.clearRect(0, 0, cw, ch);
+    ctx.fillStyle = '#ffffff';
+
+    // 1. Pincel libre de suelos (Nivel 3)
+    const fb = doc.floorBrush;
+    if (fb && fb.layers && fb.layers.length > 0 && fb.maskWidth > 0 && fb.maskHeight > 0) {
+      const mw = fb.maskWidth;
+      const mh = fb.maskHeight;
+      const imgData = ctx.createImageData(cw, ch);
+      const out = imgData.data;
+      for (let y = 0; y < ch; y++) {
+        const my = Math.min(mh - 1, Math.floor((y / ch) * mh));
+        const mRow = my * mw;
+        const oRow = y * cw;
+        for (let x = 0; x < cw; x++) {
+          const mx = Math.min(mw - 1, Math.floor((x / cw) * mw));
+          let maxA = 0;
+          for (let li = 0; li < fb.layers.length; li++) {
+            const val = fb.layers[li].mask[mRow + mx];
+            if (val > maxA) maxA = val;
+          }
+          if (maxA > 16) {
+            const off = (oRow + x) * 4;
+            out[off] = 255;
+            out[off + 1] = 255;
+            out[off + 2] = 255;
+            out[off + 3] = maxA;
+          }
+        }
+      }
+      ctx.putImageData(imgData, 0, 0);
+    }
+
+    // 2. Patrones / habitaciones de suelo (polígonos y rectángulos)
+    for (const pat of doc.floorPatterns || []) {
+      if (!pat.points || pat.points.length < 3) continue;
+      const pts = expandShapeToPolyline(pat.points, true, pat.segmentCurves, 10);
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x * scale, pts[0].y * scale);
+      for (let i = 1; i < pts.length; i++) {
+        ctx.lineTo(pts[i].x * scale, pts[i].y * scale);
+      }
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // 3. Casillas pintadas con pincel por casillas
+    const ppg = doc.pixelsPerGrid;
+    for (const tile of doc.floorTiles || []) {
+      ctx.fillRect(
+        tile.col * ppg * scale,
+        tile.row * ppg * scale,
+        ppg * scale + 0.5,
+        ppg * scale + 0.5
+      );
+    }
+
+    // 4. Cuevas (suelo interior transitable)
+    for (const loop of doc.caves?.contours || []) {
+      if (loop.length < 3) continue;
+      ctx.beginPath();
+      ctx.moveTo(loop[0].x * scale, loop[0].y * scale);
+      for (let i = 1; i < loop.length; i++) {
+        ctx.lineTo(loop[i].x * scale, loop[i].y * scale);
+      }
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    rt.texture.source.update();
+    rt.sprite.position.set(0, 0);
+    rt.sprite.width = mapW;
+    rt.sprite.height = mapH;
+    rt.sprite.visible = true;
+    grid.mask = rt.sprite;
+    grid.visible = true;
+  }, [disposeVoidGridMaskRuntime]);
 
   const disposeLightingRuntime = useCallback(() => {
     const rt = lightingRuntimeRef.current;
@@ -2435,6 +2591,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       }
       disposeSlotGrids();
       disposeLiquidRuntime();
+      disposeVoidGridMaskRuntime();
       disposeLightingRuntime();
       for (const t of patternTempTexturesRef.current) {
         try {
@@ -2457,6 +2614,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   }, [
     disposeSlotGrids,
     disposeLiquidRuntime,
+    disposeVoidGridMaskRuntime,
     disposeLightingRuntime,
     fitMapToView,
     applyCameraTransform,
@@ -2563,33 +2721,42 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       terrainLayerRef.current.visible = !isVoid && layerVisibility.terrain;
     }
 
+    if (appRef.current?.renderer?.background) {
+      try {
+        appRef.current.renderer.background.color = isVoid ? 0x05070d : 0x0b1120;
+      } catch {
+        // ignore
+      }
+    }
+
     const bg = mapBgRef.current;
     bg.clear();
-    // Sombra proyectada fuera del lienzo del mapa
-    bg.rect(28, 28, mapW, mapH);
-    bg.fill({ color: 0x020617, alpha: 0.72 });
-    // Superficie del mapa: negro profundo en modo Vacío (mazmorras), o gris neutro claro si no hay textura base
-    bg.rect(0, 0, mapW, mapH);
-    bg.fill({ color: isVoid ? 0x05070d : hasBaseTexture ? 0x1e293b : 0xd1d5db, alpha: 1 });
-    // Borde marcado alrededor del mapa para distinguir claramente dónde empieza y acaba
-    const borderW = Math.max(12, Math.round(mapDoc.pixelsPerGrid * 0.08));
-    bg.rect(-borderW / 2, -borderW / 2, mapW + borderW, mapH + borderW);
-    bg.stroke({ color: 0x0f172a, width: borderW * 1.6, alpha: 0.95 });
-    bg.rect(0, 0, mapW, mapH);
-    bg.stroke({
-      color: isVoid ? 0x64748b : hasBaseTexture ? 0x94a3b8 : 0x334155,
-      width: borderW,
-      alpha: 0.95
-    });
+    if (!isVoid) {
+      // Sombra proyectada fuera del lienzo del mapa
+      bg.rect(28, 28, mapW, mapH);
+      bg.fill({ color: 0x020617, alpha: 0.72 });
+      // Superficie del mapa: gris neutro claro si no hay textura base, oscuro si hay textura base
+      bg.rect(0, 0, mapW, mapH);
+      bg.fill({ color: hasBaseTexture ? 0x1e293b : 0xd1d5db, alpha: 1 });
+      // Borde marcado alrededor del mapa para distinguir claramente dónde empieza y acaba
+      const borderW = Math.max(12, Math.round(mapDoc.pixelsPerGrid * 0.08));
+      bg.rect(-borderW / 2, -borderW / 2, mapW + borderW, mapH + borderW);
+      bg.stroke({ color: 0x0f172a, width: borderW * 1.6, alpha: 0.95 });
+      bg.rect(0, 0, mapW, mapH);
+      bg.stroke({
+        color: hasBaseTexture ? 0x94a3b8 : 0x334155,
+        width: borderW,
+        alpha: 0.95
+      });
+    }
 
     const grid = gridGfxRef.current;
     grid.clear();
-    grid.visible = mapDoc.showGrid;
     const darkSurface = isVoid || hasBaseTexture;
     const majorColor = darkSurface ? 0xe2e8f0 : 0x334155;
     const minorColor = darkSurface ? 0x94a3b8 : 0x64748b;
-    const majorAlpha = isVoid ? 0.28 : hasBaseTexture ? 0.36 : 0.42;
-    const minorAlpha = isVoid ? 0.14 : hasBaseTexture ? 0.22 : 0.26;
+    const majorAlpha = isVoid ? 0.32 : hasBaseTexture ? 0.36 : 0.42;
+    const minorAlpha = isVoid ? 0.18 : hasBaseTexture ? 0.22 : 0.26;
     if (mapDoc.showGrid) {
       const step = mapDoc.pixelsPerGrid;
       for (let c = 1; c < mapDoc.cols; c++) {
@@ -2613,13 +2780,16 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         });
       }
     }
-    // Borde exterior sobre la capa de cuadrícula para que nunca quede tapado por el terreno
-    grid.rect(0, 0, mapW, mapH);
-    grid.stroke({
-      color: darkSurface ? 0xcbd5e1 : 0x1e293b,
-      width: Math.max(10, Math.round(mapDoc.pixelsPerGrid * 0.06)),
-      alpha: 0.92
-    });
+    // En modo normal (no mazmorra), dibujar borde exterior; en modo mazmorra real, sin borde claro
+    if (!isVoid) {
+      grid.rect(0, 0, mapW, mapH);
+      grid.stroke({
+        color: darkSurface ? 0xcbd5e1 : 0x1e293b,
+        width: Math.max(10, Math.round(mapDoc.pixelsPerGrid * 0.06)),
+        alpha: 0.92
+      });
+    }
+    syncVoidGridMask();
   }, [
     pixiReady,
     mapDoc.voidBackground,
@@ -2627,10 +2797,17 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     mapDoc.rows,
     mapDoc.pixelsPerGrid,
     mapDoc.showGrid,
+    mapDoc.floorBrush,
+    mapDoc.floorPatterns,
+    mapDoc.floorTiles,
+    mapDoc.caves,
+    floorBrushRevision,
+    caveRevision,
     baseSlotPath,
     baseSlotGranted,
     terrainRevision,
-    textureReloadVersion
+    textureReloadVersion,
+    syncVoidGridMask
   ]);
 
   // Sincronizar Terreno (sin dibujar suelo oscuro en silencio si falla la carga)
@@ -4192,11 +4369,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             uploadFloorBrushDirtyRect(key, layerItem.mask, fb.maskWidth, dirty);
           }
         }
+        if (doc.voidBackground) {
+          syncVoidGridMask();
+        }
       }
 
       return { mx, my, dirty: Boolean(dirty), layerIndex };
     },
-    [ensureFloorBrushChunkGrid, onNotice, uploadFloorBrushDirtyRect]
+    [ensureFloorBrushChunkGrid, onNotice, uploadFloorBrushDirtyRect, syncVoidGridMask]
   );
 
   // Intenta iniciar arrastre sobre vértice, punto medio (curvar) o tirador Bézier de una forma seleccionada
@@ -6161,7 +6341,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         }
       }}
       style={{ overflowX: 'clip', overscrollBehavior: 'none', touchAction: 'none' }}
-      className={`flex-1 min-w-0 h-full relative overflow-hidden bg-slate-950 select-none ${cursorClass}`}
+      className={`flex-1 min-w-0 h-full relative overflow-hidden ${
+        mapDoc.voidBackground ? 'bg-[#05070d]' : 'bg-slate-950'
+      } select-none ${cursorClass}`}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}

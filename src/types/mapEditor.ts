@@ -279,6 +279,8 @@ export interface EditorMapRecord {
   showLineOfSight?: boolean;
   /** Si es true, el fondo del mapa es vacío negro (ideal para mazmorras cuyas salas se pintan en Nivel 3/4). */
   voidBackground?: boolean;
+  /** Recortar al contenido al exportar (activa por defecto en mazmorras con fondo vacío). */
+  cropToContentOnExport?: boolean;
   terrain: EditorMapTerrainData;
   /** Capas pintadas a mano alzada con el Pincel de Suelos del Nivel 3 (bordes suaves encima del terreno). */
   floorBrush?: EditorFloorBrushData;

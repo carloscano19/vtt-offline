@@ -39,6 +39,7 @@ export interface TerrainPanelSectionProps {
   onClearTerrainSlot: (slotIndex: number) => void;
   onFillWholeMapWithActiveSlot: () => void;
   onToggleVoidBackground?: (enabled: boolean) => void;
+  onToggleCropToContentOnExport?: (enabled: boolean) => void;
   terrainAssets: readonly EditorAssetRecord[];
   folderHandles: Readonly<Record<string, EditorDirectoryHandleLike | undefined>>;
 }
@@ -113,6 +114,7 @@ export const TerrainPanelSection: React.FC<TerrainPanelSectionProps> = ({
   onClearTerrainSlot,
   onFillWholeMapWithActiveSlot,
   onToggleVoidBackground,
+  onToggleCropToContentOnExport,
   terrainAssets,
   folderHandles
 }) => {
@@ -215,15 +217,27 @@ export const TerrainPanelSection: React.FC<TerrainPanelSectionProps> = ({
                   ? 'bg-slate-800 border-amber-400 text-amber-200 shadow'
                   : 'bg-slate-950 hover:bg-slate-900 border-slate-700 text-slate-300 hover:text-white'
               }`}
-              title="Alternativa al terreno base para mazmorras: fondo negro vacío y suelos pintados en el nivel 3 o con Habitación"
+              title="Modo mazmorra: todo lo no pintado es negro sin borde y la cuadrícula solo aparece sobre suelo pintado"
             >
               <Moon className="w-3.5 h-3.5 shrink-0" />
               <span>
                 {mapDoc.voidBackground
-                  ? 'Fondo: Vacío (negro) activo'
-                  : 'Usar fondo Vacío (negro · mazmorras)'}
+                  ? 'Modo mazmorra (Vacío negro) activo'
+                  : 'Modo mazmorra: Vacío (negro)'}
               </span>
             </button>
+          )}
+
+          {onToggleCropToContentOnExport && (
+            <label className="flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer pt-0.5">
+              <input
+                type="checkbox"
+                checked={Boolean(mapDoc.cropToContentOnExport ?? mapDoc.voidBackground)}
+                onChange={(e) => onToggleCropToContentOnExport(e.target.checked)}
+                className="accent-amber-500 w-3.5 h-3.5"
+              />
+              <span>Recortar al contenido al exportar</span>
+            </label>
           )}
 
           <p className="text-[10px] text-slate-400 leading-snug">
