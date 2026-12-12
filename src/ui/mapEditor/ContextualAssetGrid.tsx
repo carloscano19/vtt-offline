@@ -8,8 +8,10 @@ import {
   ResolvedThumbnail
 } from '../../modules/mapEditor/localThumbnailService';
 import {
+  buildPackFilterOptions,
   buildToolSubfilters,
-  filterEditorAssets
+  filterEditorAssets,
+  getEffectiveAssetPackName
 } from '../../modules/mapEditor/editorAssetSearch';
 
 const AssetGridThumb: React.FC<{
@@ -94,6 +96,7 @@ export const ContextualAssetGrid: React.FC<ContextualAssetGridProps> = ({
 }) => {
   const [query, setQuery] = useState('');
   const [subfilterKey, setSubfilterKey] = useState<string | null>(null);
+  const [selectedPack, setSelectedPack] = useState<string | null>(null);
 
   // Al cambiar de tipo/título, limpiar subfiltro si ya no aplica
   useEffect(() => {
@@ -101,9 +104,26 @@ export const ContextualAssetGrid: React.FC<ContextualAssetGridProps> = ({
     setQuery('');
   }, [title, toolType]);
 
+  const packOptions = useMemo(() => buildPackFilterOptions(assets), [assets]);
+
+  // Si el pack elegido ya no tiene assets en esta lista, volver a "Todos"
+  useEffect(() => {
+    if (selectedPack && !packOptions.some((p) => p.name === selectedPack)) {
+      setSelectedPack(null);
+    }
+  }, [selectedPack, packOptions]);
+
+  const packScopedAssets = useMemo(
+    () =>
+      selectedPack
+        ? assets.filter((a) => getEffectiveAssetPackName(a) === selectedPack)
+        : assets,
+    [assets, selectedPack]
+  );
+
   const subfilters = useMemo(
-    () => buildToolSubfilters(assets, toolType),
-    [assets, toolType]
+    () => buildToolSubfilters(packScopedAssets, toolType),
+    [packScopedAssets, toolType]
   );
 
   const filtered = useMemo(
@@ -111,9 +131,10 @@ export const ContextualAssetGrid: React.FC<ContextualAssetGridProps> = ({
       filterEditorAssets(assets, {
         query,
         toolType,
-        subfilterKey
+        subfilterKey,
+        packName: selectedPack
       }),
-    [assets, query, toolType, subfilterKey]
+    [assets, query, toolType, subfilterKey, selectedPack]
   );
 
   const selectedKeySet = useMemo(
@@ -169,6 +190,29 @@ export const ContextualAssetGrid: React.FC<ContextualAssetGridProps> = ({
           >
             {subsetToggle.allLabel}
           </button>
+        </div>
+      )}
+
+      {/* Filtro por pack (FA Starter, DnDungeon...) para no mezclar estilos */}
+      {packOptions.length > 0 && (
+        <div className="flex items-center gap-1.5 text-[10px]">
+          <span className="text-slate-400 font-semibold shrink-0">Pack:</span>
+          <select
+            aria-label={`Filtrar por pack en ${title}`}
+            value={selectedPack || ''}
+            onChange={(e) => {
+              setSelectedPack(e.target.value || null);
+              setSubfilterKey(null);
+            }}
+            className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-md px-1.5 py-1 text-[10px] text-slate-200 focus:outline-none focus:border-sky-500 cursor-pointer"
+          >
+            <option value="">Todos ({assets.length})</option>
+            {packOptions.map((pack) => (
+              <option key={pack.name} value={pack.name}>
+                {pack.name} ({pack.count})
+              </option>
+            ))}
+          </select>
         </div>
       )}
 

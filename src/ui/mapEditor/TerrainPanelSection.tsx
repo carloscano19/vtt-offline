@@ -18,8 +18,10 @@ import {
   ResolvedThumbnail
 } from '../../modules/mapEditor/localThumbnailService';
 import {
+  buildPackFilterOptions,
   buildToolSubfilters,
-  filterEditorAssets
+  filterEditorAssets,
+  getEffectiveAssetPackName
 } from '../../modules/mapEditor/editorAssetSearch';
 import {
   getTerrainWorkflowGuide,
@@ -121,15 +123,26 @@ export const TerrainPanelSection: React.FC<TerrainPanelSectionProps> = ({
   const [openPickerSlot, setOpenPickerSlot] = useState<number | null>(null);
   const [pickerQuery, setPickerQuery] = useState('');
   const [pickerSubfilter, setPickerSubfilter] = useState<string | null>(null);
+  const [pickerPack, setPickerPack] = useState<string | null>(null);
 
   const guide = useMemo(
     () => getTerrainWorkflowGuide(mapDoc.terrain.slots, brushSettings.activeSlotIndex),
     [mapDoc.terrain.slots, brushSettings.activeSlotIndex]
   );
 
+  const packOptions = useMemo(() => buildPackFilterOptions(terrainAssets), [terrainAssets]);
+
+  const packScopedTerrainAssets = useMemo(
+    () =>
+      pickerPack
+        ? terrainAssets.filter((a) => getEffectiveAssetPackName(a) === pickerPack)
+        : terrainAssets,
+    [terrainAssets, pickerPack]
+  );
+
   const subfilters = useMemo(
-    () => buildToolSubfilters(terrainAssets, 'terrain'),
-    [terrainAssets]
+    () => buildToolSubfilters(packScopedTerrainAssets, 'terrain'),
+    [packScopedTerrainAssets]
   );
 
   const filteredPickerAssets = useMemo(
@@ -137,9 +150,10 @@ export const TerrainPanelSection: React.FC<TerrainPanelSectionProps> = ({
       filterEditorAssets(terrainAssets, {
         query: pickerQuery,
         toolType: 'terrain',
-        subfilterKey: pickerSubfilter
+        subfilterKey: pickerSubfilter,
+        packName: pickerPack
       }),
-    [terrainAssets, pickerQuery, pickerSubfilter]
+    [terrainAssets, pickerQuery, pickerSubfilter, pickerPack]
   );
 
   const isBaseSelected = brushSettings.activeSlotIndex === 0;
@@ -510,6 +524,29 @@ export const TerrainPanelSection: React.FC<TerrainPanelSectionProps> = ({
                         <X className="w-3.5 h-3.5" />
                       </button>
                     </div>
+
+                    {/* Filtro por pack */}
+                    {packOptions.length > 0 && (
+                      <div className="flex items-center gap-1.5 text-[10px]">
+                        <span className="text-slate-400 font-semibold shrink-0">Pack:</span>
+                        <select
+                          aria-label="Filtrar terreno por pack"
+                          value={pickerPack || ''}
+                          onChange={(e) => {
+                            setPickerPack(e.target.value || null);
+                            setPickerSubfilter(null);
+                          }}
+                          className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-md px-1.5 py-1 text-[10px] text-slate-200 focus:outline-none focus:border-sky-500 cursor-pointer"
+                        >
+                          <option value="">Todos ({terrainAssets.length})</option>
+                          {packOptions.map((pack) => (
+                            <option key={pack.name} value={pack.name}>
+                              {pack.name} ({pack.count})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
 
                     {/* Buscador */}
                     <div className="relative">

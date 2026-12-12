@@ -40,11 +40,18 @@ export interface ToolSubfilterNode {
   count: number;
 }
 
+export interface PackFilterOption {
+  name: string;
+  count: number;
+}
+
 export interface EditorAssetFilterOptions {
   query?: string;
   category?: EditorAssetCategory | 'All';
   toolType?: EditorAssetToolType | 'All';
   subfilterKey?: string | null;
+  packName?: string | null;
+  folderNamesById?: Readonly<Record<string, string | undefined>>;
   folderPath?: string | null;
   folderId?: string | null;
   mode?: 'all' | 'favorites' | 'recent';
@@ -247,6 +254,55 @@ export function getEffectiveAssetToolType(asset: EditorAssetRecord): EditorAsset
 }
 
 /**
+ * Devuelve el nombre de pack visible de un asset (desde `pack.json`, nombre de `.dungeondraft_pack`,
+ * subcarpeta o carpeta conectada).
+ */
+export function getEffectiveAssetPackName(
+  asset: Pick<EditorAssetRecord, 'packName' | 'relativePath' | 'folderId'>,
+  folderNamesById?: Readonly<Record<string, string | undefined>>
+): string {
+  if (asset.packName && asset.packName.trim()) {
+    return asset.packName.trim();
+  }
+  const rel = (asset.relativePath || '').replace(/\\/g, '/');
+  const bangIdx = rel.indexOf('!');
+  if (bangIdx > 0) {
+    const pckPart = rel.slice(0, bangIdx).split('/').pop() || '';
+    const cleaned = pckPart
+      .replace(/\.dungeondraft_pack$/i, '')
+      .replace(/[_-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleaned) return cleaned;
+  }
+  const folderName = folderNamesById?.[asset.folderId]?.trim();
+  if (folderName) return folderName;
+
+  const firstSeg = rel.split('/').filter(Boolean)[0] || '';
+  if (firstSeg && firstSeg.toLowerCase() !== 'textures' && firstSeg.toLowerCase() !== 'data') {
+    return firstSeg;
+  }
+  return 'Pack local';
+}
+
+/**
+ * Construye la lista ordenada de packs disponibles y su número de assets para el desplegable "Pack: Todos / ...".
+ */
+export function buildPackFilterOptions(
+  assets: readonly EditorAssetRecord[],
+  folderNamesById?: Readonly<Record<string, string | undefined>>
+): PackFilterOption[] {
+  const counts = new Map<string, number>();
+  for (const asset of assets) {
+    const name = getEffectiveAssetPackName(asset, folderNamesById);
+    counts.set(name, (counts.get(name) || 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }));
+}
+
+/**
  * Construye conteos por tipo de herramienta (Terreno, Patrón de suelo, Paredes, Puertas, Caminos, Losetas, Objetos).
  */
 export function buildToolTypeCounts(assets: readonly EditorAssetRecord[]): ToolTypeCountNode[] {
@@ -357,6 +413,8 @@ export function filterEditorAssets(
     category = 'All',
     toolType = 'All',
     subfilterKey = null,
+    packName = null,
+    folderNamesById,
     folderPath = null,
     folderId = null,
     mode = 'all',
@@ -366,11 +424,13 @@ export function filterEditorAssets(
   const trimmedQuery = normalizeSearchString(query.trim());
   const queryTokens = trimmedQuery ? trimmedQuery.split(/\s+/).filter(Boolean) : [];
   const normSubfilter = subfilterKey ? normalizeSearchString(subfilterKey) : null;
+  const targetPack = packName ? packName.trim() : null;
 
   const filtered: EditorAssetRecord[] = [];
 
   for (const asset of assets) {
     if (folderId && asset.folderId !== folderId) continue;
+    if (targetPack && getEffectiveAssetPackName(asset, folderNamesById) !== targetPack) continue;
     if (mode === 'favorites' && !asset.isFavorite) continue;
     if (mode === 'recent' && !asset.lastUsedAt) continue;
     if (category && category !== 'All' && asset.category !== category) continue;
@@ -385,7 +445,7 @@ export function filterEditorAssets(
     if (queryTokens.length > 0) {
       const ddTagsStr = Array.isArray(asset.ddTags) ? asset.ddTags.join(' ') : '';
       const haystack = normalizeSearchString(
-        `${asset.cleanName} ${asset.relativePath} ${asset.category} ${asset.subcategory} ${ddTagsStr} ${asset.tags.join(' ')}`
+        `${asset.cleanName} ${asset.relativePath} ${asset.category} ${asset.subcategory} ${asset.packName || ''} ${ddTagsStr} ${asset.tags.join(' ')}`
       );
       let allMatch = true;
       for (const tok of queryTokens) {

@@ -40,9 +40,11 @@ import {
   toggleEditorAssetFavorite
 } from '../../modules/mapEditor/localAssetIndexer';
 import {
+  buildPackFilterOptions,
   buildToolSubfilters,
   buildToolTypeCounts,
   filterEditorAssets,
+  getEffectiveAssetPackName,
   getEffectiveAssetToolType
 } from '../../modules/mapEditor/editorAssetSearch';
 import {
@@ -128,6 +130,7 @@ export const LocalAssetExplorer: React.FC<LocalAssetExplorerProps> = ({
   const [query, setQuery] = useState('');
   const [mode, setMode] = useState<'all' | 'favorites' | 'recent'>('all');
   const [selectedFolderId, setSelectedFolderId] = useState<string | null>(null);
+  const [selectedPackName, setSelectedPackName] = useState<string | null>(null);
   const [selectedToolType, setSelectedToolType] = useState<EditorAssetToolType | 'All'>(() =>
     getExplorerToolFilterForActiveTool(activeTool)
   );
@@ -454,19 +457,40 @@ export const LocalAssetExplorer: React.FC<LocalAssetExplorerProps> = ({
       .catch(() => {});
   }, []);
 
+  const folderNamesById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const f of folders) map[f.id] = f.name;
+    return map;
+  }, [folders]);
+
   const folderScopedAssets = useMemo(
     () => (selectedFolderId ? assets.filter((a) => a.folderId === selectedFolderId) : assets),
     [assets, selectedFolderId]
   );
 
+  const packOptions = useMemo(
+    () => buildPackFilterOptions(folderScopedAssets, folderNamesById),
+    [folderScopedAssets, folderNamesById]
+  );
+
+  const packScopedAssets = useMemo(
+    () =>
+      selectedPackName
+        ? folderScopedAssets.filter(
+            (a) => getEffectiveAssetPackName(a, folderNamesById) === selectedPackName
+          )
+        : folderScopedAssets,
+    [folderScopedAssets, selectedPackName, folderNamesById]
+  );
+
   const toolTypeCounts = useMemo(
-    () => buildToolTypeCounts(folderScopedAssets),
-    [folderScopedAssets]
+    () => buildToolTypeCounts(packScopedAssets),
+    [packScopedAssets]
   );
 
   const toolSubfilters = useMemo(
-    () => buildToolSubfilters(folderScopedAssets, selectedToolType),
-    [folderScopedAssets, selectedToolType]
+    () => buildToolSubfilters(packScopedAssets, selectedToolType),
+    [packScopedAssets, selectedToolType]
   );
 
   const activeSubfilterLabel = useMemo(
@@ -491,10 +515,12 @@ export const LocalAssetExplorer: React.FC<LocalAssetExplorerProps> = ({
         query,
         toolType: selectedToolType,
         subfilterKey: selectedSubfilterKey,
+        packName: selectedPackName,
+        folderNamesById,
         folderId: selectedFolderId,
         mode
       }),
-    [assets, query, selectedToolType, selectedSubfilterKey, selectedFolderId, mode]
+    [assets, query, selectedToolType, selectedSubfilterKey, selectedPackName, folderNamesById, selectedFolderId, mode]
   );
 
   const favoriteCount = useMemo(() => assets.filter((a) => a.isFavorite).length, [assets]);
@@ -913,6 +939,29 @@ export const LocalAssetExplorer: React.FC<LocalAssetExplorerProps> = ({
                 {TOOL_TYPE_LABELS_ES[node.toolType]} ({node.count})
               </button>
             ))}
+        </div>
+      )}
+
+      {/* Filtro por pack (FA Starter, DnDungeon...) para no mezclar estilos */}
+      {packOptions.length > 0 && (
+        <div className="px-2.5 py-1.5 border-b border-slate-800 bg-slate-950/60 flex items-center gap-1.5 text-[10px] shrink-0">
+          <span className="text-slate-400 font-semibold shrink-0">Pack:</span>
+          <select
+            aria-label="Filtrar Biblioteca avanzada por pack"
+            value={selectedPackName || ''}
+            onChange={(e) => {
+              setSelectedPackName(e.target.value || null);
+              setSelectedSubfilterKey(null);
+            }}
+            className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-md px-1.5 py-1 text-[10px] text-slate-200 focus:outline-none focus:border-sky-500 cursor-pointer"
+          >
+            <option value="">Todos ({folderScopedAssets.length})</option>
+            {packOptions.map((pack) => (
+              <option key={pack.name} value={pack.name}>
+                {pack.name} ({pack.count})
+              </option>
+            ))}
+          </select>
         </div>
       )}
 
