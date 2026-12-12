@@ -603,6 +603,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const [pixiReady, setPixiReady] = useState(false);
   const [zoomPercent, setZoomPercent] = useState(15);
   const [spacePressed, setSpacePressed] = useState(false);
+  const [isPanning, setIsPanning] = useState(false);
   const [noWallHint, setNoWallHint] = useState<{ x: number; y: number; pinned: boolean } | null>(null);
 
   const cameraRef = useRef({ x: 0, y: 0, zoom: 0.15 });
@@ -729,7 +730,12 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     dirty: boolean;
     mode: 'paint' | 'erase';
   } | null>(null);
-  const cavePaintingRef = useRef<{ lastMx: number; lastMy: number; dirty: boolean } | null>(null);
+  const cavePaintingRef = useRef<{
+    lastMx: number;
+    lastMy: number;
+    dirty: boolean;
+    mode: 'paint' | 'erase';
+  } | null>(null);
   const rectDraftRef = useRef<{ x0: number; y0: number; x1: number; y1: number; target: 'pattern' | 'wall' | 'room' | 'roof' } | null>(null);
   const polyDraftRef = useRef<EditorPoint2D[]>([]);
   const wallDraftRef = useRef<EditorPoint2D[]>([]);
@@ -2330,7 +2336,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         }
       } else if (tool === 'cave_brush' || tool === 'cave_erase') {
         const radiusWorld = (caveSettingsRef.current.sizeCells * doc.pixelsPerGrid) / 2;
-        const color = tool === 'cave_erase' ? 0xfb7185 : 0xa78bfa;
+        const isErasingCave =
+          tool === 'cave_erase' || altRef.current || cavePaintingRef.current?.mode === 'erase';
+        const color = isErasingCave ? 0xfb7185 : 0xa78bfa;
         g.circle(hoverWorldRef.current.x, hoverWorldRef.current.y, radiusWorld);
         g.fill({ color, alpha: 0.12 });
         g.stroke({ color, width: invStroke * 1.2, alpha: 0.92 });
@@ -3980,30 +3988,91 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       }
 
       if (e.key === 'Escape') {
+        let cancelledSomething = false;
         if (polyDraftRef.current.length > 0) {
           polyDraftRef.current = [];
-          redrawOverlay();
-          return;
+          cancelledSomething = true;
         }
         if (wallDraftRef.current.length > 0) {
           wallDraftRef.current = [];
-          redrawOverlay();
-          return;
+          cancelledSomething = true;
         }
         if (roomPolyDraftRef.current.length > 0) {
           roomPolyDraftRef.current = [];
-          redrawOverlay();
-          return;
+          cancelledSomething = true;
         }
         if (roofPolyDraftRef.current.length > 0) {
           roofPolyDraftRef.current = [];
-          redrawOverlay();
-          return;
+          cancelledSomething = true;
         }
         if (pathPointsDraftRef.current.length > 0 || pathFreehandRef.current) {
           pathPointsDraftRef.current = [];
           pathFreehandRef.current = null;
           redrawLivePathPreview();
+          cancelledSomething = true;
+        }
+        if (rectDraftRef.current) {
+          rectDraftRef.current = null;
+          cancelledSomething = true;
+        }
+        if (objectBoxSelectRef.current) {
+          objectBoxSelectRef.current = null;
+          cancelledSomething = true;
+        }
+        if (
+          panDragRef.current ||
+          paintingRef.current ||
+          floorBrushPaintingRef.current ||
+          liquidPaintingRef.current ||
+          cavePaintingRef.current ||
+          floorTilePaintingRef.current ||
+          objectStrokeRef.current ||
+          objectPlaceDragRef.current ||
+          objectDragRef.current ||
+          shapeDragRef.current ||
+          portalDragRef.current ||
+          lightDragRef.current ||
+          roofDragRef.current
+        ) {
+          panDragRef.current = null;
+          setIsPanning(false);
+          paintingRef.current = null;
+          floorBrushPaintingRef.current = null;
+          liquidPaintingRef.current = null;
+          cavePaintingRef.current = null;
+          floorTilePaintingRef.current = null;
+          objectStrokeRef.current = null;
+          objectPlaceDragRef.current = null;
+          objectDragRef.current = null;
+          shapeDragRef.current = null;
+          portalDragRef.current = null;
+          lightDragRef.current = null;
+          roofDragRef.current = null;
+          cancelledSomething = true;
+        }
+        if (cancelledSomething) {
+          e.preventDefault();
+          redrawOverlay();
+          return;
+        }
+        // Si no había acción en curso, limpiar cualquier selección activa
+        if (
+          selectedObjectIdsRef.current.length > 0 ||
+          selectedWallIdRef.current ||
+          selectedPathIdRef.current ||
+          selectedPatternIdRef.current ||
+          selectedPortalIdRef.current ||
+          selectedLightIdRef.current ||
+          selectedRoofIdRef.current
+        ) {
+          e.preventDefault();
+          onSelectObjects([]);
+          onSelectWall(null, null);
+          onSelectPath(null);
+          onSelectPattern(null);
+          onSelectPortal(null);
+          onSelectLight(null);
+          onSelectRoof?.(null);
           redrawOverlay();
           return;
         }
@@ -4119,6 +4188,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       if (e.key === 'Delete' || e.key === 'Backspace') {
         const doc = mapDocRef.current;
         if (selectedRoofIdRef.current && activeToolRef.current === 'roof_select') {
+          e.preventDefault();
           const next = deleteRoofZoneById(doc.roofs || [], selectedRoofIdRef.current);
           onSelectRoof?.(null);
           onRoofsChange?.(next, true);
@@ -4128,24 +4198,28 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           selectedLightIdRef.current &&
           (activeToolRef.current === 'light_select' || activeToolRef.current === 'light_place')
         ) {
+          e.preventDefault();
           const next = deleteLightById(doc.lights || [], selectedLightIdRef.current);
           onSelectLight(null);
           onLightsChange(next, true);
           return;
         }
         if (selectedObjectIdsRef.current.length > 0 && activeToolRef.current === 'object_select') {
+          e.preventDefault();
           const next = deleteObjectsByIds(doc.objects || [], selectedObjectIdsRef.current);
           onSelectObjects([]);
           onObjectsChange(next, true);
           return;
         }
         if (selectedPortalIdRef.current && activeToolRef.current === 'portal_select') {
+          e.preventDefault();
           const next = (doc.portals || []).filter((p) => p.id !== selectedPortalIdRef.current);
           onSelectPortal(null);
           onPortalsChange(next, true);
           return;
         }
         if (selectedWallIdRef.current && activeToolRef.current === 'wall_select') {
+          e.preventDefault();
           const selWall = (doc.walls || []).find((w) => w.id === selectedWallIdRef.current);
           if (selWall && selectedWallVertexRef.current !== null && selWall.points.length > (selWall.closed ? 3 : 2)) {
             const updatedWall = removePointFromShape(selWall, selectedWallVertexRef.current);
@@ -4162,12 +4236,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           return;
         }
         if (selectedPatternIdRef.current && activeToolRef.current === 'pattern_select') {
+          e.preventDefault();
           const next = doc.floorPatterns.filter((p) => p.id !== selectedPatternIdRef.current);
           onSelectPattern(null);
           onFloorPatternsChange(next, true);
           return;
         }
         if (selectedPathIdRef.current && activeToolRef.current === 'path_select') {
+          e.preventDefault();
           const next = (doc.paths || []).filter((p) => p.id !== selectedPathIdRef.current);
           onSelectPath(null);
           onPathsChange(next, true);
@@ -4522,6 +4598,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         origX: cameraRef.current.x,
         origY: cameraRef.current.y
       };
+      setIsPanning(true);
       e.currentTarget.setPointerCapture(e.pointerId);
       return;
     }
@@ -4687,6 +4764,52 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           );
       onFloorTilesChange(nextTiles, false);
       redrawOverlay();
+      return;
+    }
+
+    // ── CUEVAS (clic izquierdo excava; clic derecho o Alt+arrastrar borra/recorta) ──
+    if (tool === 'cave_brush' || tool === 'cave_erase') {
+      if (e.button !== 0 && e.button !== 2) return;
+      if (e.button === 2) e.preventDefault();
+      if (!doc.caves) return;
+      const isEraseCave = tool === 'cave_erase' || e.button === 2 || (e.button === 0 && e.altKey);
+      const caveMode: 'paint' | 'erase' = isEraseCave ? 'erase' : 'paint';
+      onBeforeMutate();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      const { mx, my } = worldToCaveMaskCoords(
+        rawWorld.x,
+        rawWorld.y,
+        doc.cols,
+        doc.rows,
+        doc.pixelsPerGrid,
+        doc.caves
+      );
+      const maskPerCell = doc.caves.maskWidth / Math.max(1, doc.cols);
+      const radiusMaskPx = Math.max(1.5, (caveSettingsRef.current.sizeCells * maskPerCell) / 2);
+      const changed = applyCaveBrushStamp(doc.caves, {
+        cx: mx,
+        cy: my,
+        radiusMaskPx,
+        mode: caveMode
+      });
+      cavePaintingRef.current = { lastMx: mx, lastMy: my, dirty: changed, mode: caveMode };
+      if (changed) {
+        rebuildCaveContoursAndSolids(doc.caves, doc.cols, doc.rows, doc.pixelsPerGrid);
+        onCaveMutated();
+      }
+      redrawOverlay();
+      return;
+    }
+
+    // ── CLIC DERECHO EN PINCEL DE OBJETOS: borra el objeto bajo el cursor en el nivel activo ──
+    if (tool === 'object_brush' && e.button === 2) {
+      e.preventDefault();
+      const layer = getActiveObjectLayer();
+      const hit = findTopmostObjectAt(doc.objects || [], rawWorld.x, rawWorld.y, layer);
+      if (hit) {
+        onObjectsChange(deleteObjectsByIds(doc.objects || [], [hit.id]), true);
+        redrawOverlay();
+      }
       return;
     }
 
@@ -5003,35 +5126,6 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         doc.terrain.maskHeight
       );
       onPickTerrainSlot(pickTerrainSlotAt(doc.terrain, mx, my));
-      return;
-    }
-
-    // ── CUEVAS ────────────────────────────────────────────────────────────────
-    if (tool === 'cave_brush' || tool === 'cave_erase') {
-      if (!doc.caves) return;
-      onBeforeMutate();
-      e.currentTarget.setPointerCapture(e.pointerId);
-      const { mx, my } = worldToCaveMaskCoords(
-        rawWorld.x,
-        rawWorld.y,
-        doc.cols,
-        doc.rows,
-        doc.pixelsPerGrid,
-        doc.caves
-      );
-      const maskPerCell = doc.caves.maskWidth / Math.max(1, doc.cols);
-      const radiusMaskPx = Math.max(1.5, (caveSettingsRef.current.sizeCells * maskPerCell) / 2);
-      const changed = applyCaveBrushStamp(doc.caves, {
-        cx: mx,
-        cy: my,
-        radiusMaskPx,
-        mode: tool === 'cave_erase' ? 'erase' : 'paint'
-      });
-      cavePaintingRef.current = { lastMx: mx, lastMy: my, dirty: changed };
-      if (changed) {
-        rebuildCaveContoursAndSolids(doc.caves, doc.cols, doc.rows, doc.pixelsPerGrid);
-        onCaveMutated();
-      }
       return;
     }
 
@@ -5652,7 +5746,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         x1: mx,
         y1: my,
         radiusMaskPx,
-        mode: tool === 'cave_erase' ? 'erase' : 'paint'
+        mode: cavePaintingRef.current.mode
       });
       cavePaintingRef.current.lastMx = mx;
       cavePaintingRef.current.lastMy = my;
@@ -5888,6 +5982,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const handlePointerUp = () => {
     if (panDragRef.current) {
       panDragRef.current = null;
+      setIsPanning(false);
       return;
     }
 
@@ -6303,13 +6398,16 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     redrawOverlay();
   };
 
-  const cursorClass = spacePressed
+  const cursorClass = isPanning
+    ? 'cursor-grabbing'
+    : spacePressed
     ? 'cursor-grab active:cursor-grabbing'
+    : activeTool === 'floor_tile_brush'
+    ? 'cursor-cell'
     : activeTool === 'terrain_brush' ||
       activeTool === 'terrain_erase' ||
       activeTool === 'liquid_brush' ||
       activeTool === 'floor_brush' ||
-      activeTool === 'floor_tile_brush' ||
       activeTool === 'cave_brush' ||
       activeTool === 'cave_erase' ||
       activeTool === 'pattern_rect' ||
@@ -6330,6 +6428,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     ? 'cursor-crosshair'
     : activeTool === 'terrain_eyedropper' || activeTool === 'terrain_fill'
     ? 'cursor-copy'
+    : activeTool.endsWith('_select')
+    ? 'cursor-pointer'
     : 'cursor-default';
 
   return (
@@ -6604,52 +6704,41 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         </div>
       )}
 
-      {/* Guía de primeros pasos (mapa vacío, progresiva por niveles y cerrable para siempre) */}
+      {/* Guía de primeros pasos compacta y discreta en esquina inferior izquierda (no tapa el lienzo) */}
       {firstStepsGuide?.visible && blockedFolders.length === 0 && (
         <div
           role="region"
           aria-label="Guía de primeros pasos"
           onPointerDown={(e) => e.stopPropagation()}
-          className="absolute bottom-16 left-3 z-20 max-w-xs rounded-xl bg-slate-950/92 border border-sky-500/65 px-3 py-2.5 shadow-2xl text-slate-100 space-y-2"
+          className="absolute bottom-3 left-3 z-20 max-w-[360px] rounded-full bg-slate-950/88 border border-sky-500/45 px-2.5 py-1 shadow-lg text-slate-100 flex items-center gap-1.5 text-[10px]"
         >
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-[11px] font-bold text-sky-300">
-              <Sparkles className="w-3.5 h-3.5 shrink-0" />
-              <span>Primeros pasos ({firstStepsGuide.stepNumber}/5)</span>
-            </div>
-            {onDismissFirstStepsGuide && (
-              <button
-                type="button"
-                onClick={onDismissFirstStepsGuide}
-                aria-label="Cerrar guía de primeros pasos"
-                title="No volver a mostrar"
-                className="p-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-          <p className="text-[11px] leading-snug text-slate-200">{firstStepsGuide.message}</p>
-          <div className="flex items-center justify-between gap-2">
-            {onSelectLevel && (
-              <button
-                type="button"
-                onClick={() => onSelectLevel(firstStepsGuide.suggestedLevel)}
-                className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold cursor-pointer transition-colors"
-              >
-                {firstStepsGuide.ctaLabel}
-              </button>
-            )}
-            {onDismissFirstStepsGuide && (
-              <button
-                type="button"
-                onClick={onDismissFirstStepsGuide}
-                className="text-[10px] text-slate-400 hover:text-slate-200 underline cursor-pointer"
-              >
-                No mostrar más
-              </button>
-            )}
-          </div>
+          <Sparkles className="w-3 h-3 text-sky-400 shrink-0" />
+          <span className="font-mono text-sky-300 font-bold shrink-0">
+            {firstStepsGuide.stepNumber}/5
+          </span>
+          <span className="truncate text-slate-200" title={firstStepsGuide.message}>
+            {firstStepsGuide.message}
+          </span>
+          {onSelectLevel && (
+            <button
+              type="button"
+              onClick={() => onSelectLevel(firstStepsGuide.suggestedLevel)}
+              className="px-1.5 py-0.5 rounded-full bg-sky-600/85 hover:bg-sky-500 text-white text-[10px] font-semibold cursor-pointer shrink-0 transition-colors"
+            >
+              {firstStepsGuide.ctaLabel}
+            </button>
+          )}
+          {onDismissFirstStepsGuide && (
+            <button
+              type="button"
+              onClick={onDismissFirstStepsGuide}
+              aria-label="Cerrar guía de primeros pasos"
+              title="No mostrar más"
+              className="p-0.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer shrink-0"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
         </div>
       )}
 
