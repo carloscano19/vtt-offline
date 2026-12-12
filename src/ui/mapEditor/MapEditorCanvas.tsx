@@ -95,6 +95,10 @@ import {
   EditorWheelMode
 } from '../../modules/mapEditor/canvasWheelNavigation';
 import {
+  clientToCanvasLocal,
+  clientToWorldPoint
+} from '../../modules/mapEditor/canvasPointerProjection';
+import {
   classifyTextureLoadFailure,
   EditorFolderStatusInfo,
   EditorMissingTextureFile,
@@ -789,12 +793,32 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     setZoomPercent(Math.round(cameraRef.current.zoom * 100));
   }, []);
 
+  const getLiveCanvasProjectionMetrics = useCallback(() => {
+    const app = appRef.current;
+    const targetEl = (app?.canvas as HTMLElement | undefined) ?? hostRef.current ?? wrapperRef.current;
+    if (!targetEl) return null;
+    const rect = targetEl.getBoundingClientRect();
+    const rendererSize =
+      app && app.screen && app.screen.width > 0 && app.screen.height > 0
+        ? { width: app.screen.width, height: app.screen.height }
+        : null;
+    return { rect, rendererSize };
+  }, []);
+
   const fitMapToView = useCallback(() => {
     const host = hostRef.current;
     if (!host) return;
+    const app = appRef.current;
+    if (app && host.clientWidth > 0 && host.clientHeight > 0) {
+      try {
+        app.resize();
+      } catch {
+        // ignore
+      }
+    }
     const rect = host.getBoundingClientRect();
-    const vw = Math.max(200, rect.width);
-    const vh = Math.max(200, rect.height);
+    const vw = Math.max(200, app?.screen?.width || rect.width);
+    const vh = Math.max(200, app?.screen?.height || rect.height);
     const doc = mapDocRef.current;
     const mapW = doc.cols * doc.pixelsPerGrid;
     const mapH = doc.rows * doc.pixelsPerGrid;
@@ -807,18 +831,20 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     applyCameraTransform();
   }, [applyCameraTransform]);
 
-  const screenToWorld = useCallback((clientX: number, clientY: number): EditorPoint2D => {
-    const host = hostRef.current;
-    if (!host) return { x: 0, y: 0 };
-    const rect = host.getBoundingClientRect();
-    const sx = clientX - rect.left;
-    const sy = clientY - rect.top;
-    const cam = cameraRef.current;
-    return {
-      x: (sx - cam.x) / cam.zoom,
-      y: (sy - cam.y) / cam.zoom
-    };
-  }, []);
+  const screenToWorld = useCallback(
+    (clientX: number, clientY: number): EditorPoint2D => {
+      const metrics = getLiveCanvasProjectionMetrics();
+      if (!metrics) return { x: 0, y: 0 };
+      return clientToWorldPoint(
+        clientX,
+        clientY,
+        metrics.rect,
+        cameraRef.current,
+        metrics.rendererSize
+      );
+    },
+    [getLiveCanvasProjectionMetrics]
+  );
 
   const resolveInteractivePoint = useCallback(
     (
@@ -2195,6 +2221,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     const host = hostRef.current;
     if (!host) return;
     let destroyed = false;
+    let resizeObserver: ResizeObserver | null = null;
 
     const app = new Application();
     app
@@ -2350,6 +2377,26 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
         setPixiReady(true);
         fitMapToView();
+
+        // Sincronizar renderer PixiJS cuando el contenedor cambia de tamaño (abrir/cerrar Biblioteca avanzada,
+        // plegar paneles laterales o redimensionar la ventana): Pixi `resizeTo` solo escucha `window.resize`.
+        if (typeof ResizeObserver !== 'undefined') {
+          resizeObserver = new ResizeObserver(() => {
+            if (destroyed || !appRef.current || !hostRef.current) return;
+            const w = Math.floor(hostRef.current.clientWidth);
+            const h = Math.floor(hostRef.current.clientHeight);
+            if (w <= 0 || h <= 0) return;
+            try {
+              appRef.current.resize();
+            } catch {
+              // ignore
+            }
+            applyCameraTransform();
+            redrawLineOfSightOverlay();
+            redrawOverlay();
+          });
+          resizeObserver.observe(host);
+        }
       })
       .catch((err) => {
         console.error('[MapEditorCanvas] Error iniciando PixiJS:', err);
@@ -2357,6 +2404,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
     return () => {
       destroyed = true;
+      if (resizeObserver) {
+        try {
+          resizeObserver.disconnect();
+        } catch {
+          // ignore
+        }
+        resizeObserver = null;
+      }
       disposeSlotGrids();
       disposeLiquidRuntime();
       disposeLightingRuntime();
@@ -2378,7 +2433,15 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       }
       setPixiReady(false);
     };
-  }, [disposeSlotGrids, disposeLiquidRuntime, disposeLightingRuntime, fitMapToView]);
+  }, [
+    disposeSlotGrids,
+    disposeLiquidRuntime,
+    disposeLightingRuntime,
+    fitMapToView,
+    applyCameraTransform,
+    redrawLineOfSightOverlay,
+    redrawOverlay
+  ]);
 
   const triggerFitMapToView = useCallback(() => {
     fitMapToView();
@@ -2388,13 +2451,11 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
   const handleCanvasWheelEvent = useCallback(
     (e: WheelEvent) => {
-      const el = wrapperRef.current;
-      if (!el) return;
+      const metrics = getLiveCanvasProjectionMetrics();
+      if (!metrics) return;
       e.preventDefault();
       e.stopPropagation();
-      const rect = el.getBoundingClientRect();
-      const sx = e.clientX - rect.left;
-      const sy = e.clientY - rect.top;
+      const local = clientToCanvasLocal(e.clientX, e.clientY, metrics.rect, metrics.rendererSize);
 
       const res = applyWheelGestureToCamera(
         cameraRef.current,
@@ -2405,8 +2466,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           ctrlKey: e.ctrlKey,
           metaKey: e.metaKey
         },
-        sx,
-        sy,
+        local.x,
+        local.y,
         wheelModeRef.current
       );
 
@@ -2417,7 +2478,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         redrawOverlay();
       }
     },
-    [applyCameraTransform, redrawLineOfSightOverlay, redrawOverlay]
+    [getLiveCanvasProjectionMetrics, applyCameraTransform, redrawLineOfSightOverlay, redrawOverlay]
   );
 
   // Exponer el handler de pellizco al guard global de ventana (capture: true)
@@ -5986,11 +6047,12 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   };
 
   const adjustZoomBy = (factor: number) => {
-    const host = hostRef.current;
-    if (!host) return;
-    const rect = host.getBoundingClientRect();
-    const cx = rect.width / 2;
-    const cy = rect.height / 2;
+    const metrics = getLiveCanvasProjectionMetrics();
+    if (!metrics) return;
+    const vw = metrics.rendererSize?.width || metrics.rect.width;
+    const vh = metrics.rendererSize?.height || metrics.rect.height;
+    const cx = vw / 2;
+    const cy = vh / 2;
     const oldZoom = cameraRef.current.zoom;
     const newZoom = Math.max(0.05, Math.min(2.5, oldZoom * factor));
     const wx = (cx - cameraRef.current.x) / oldZoom;
