@@ -8,6 +8,12 @@
 
 import { db, EditorAssetRecord } from '../../db/dexie';
 import type { EditorDirectoryHandleLike, EditorFileHandleLike } from './localAssetIndexer';
+import {
+  clearPckIndexCache,
+  getOrParseCachedPckIndex,
+  parsePckVirtualPath,
+  readPckEntryAsBlob
+} from './pckPackReader';
 
 export const THUMBNAIL_MAX_SIZE = 128;
 const MAX_OBJECT_URL_CACHE = 450;
@@ -93,6 +99,7 @@ class LocalThumbnailService {
         this.dirHandleCache.delete(key);
       }
     }
+    clearPckIndexCache(folderId);
   }
 
   public clearMemoryCache(): void {
@@ -105,6 +112,7 @@ class LocalThumbnailService {
     }
     this.objectUrlCache.clear();
     this.dirHandleCache.clear();
+    clearPckIndexCache();
   }
 
   /**
@@ -152,6 +160,41 @@ class LocalThumbnailService {
   }
 
   /**
+   * Resuelve el `Blob` de un asset local bajo demanda:
+   * - Si es un archivo normal en disco, lee su `FileHandle`.
+   * - Si es una ruta virtual dentro de un `.dungeondraft_pack` (`pack.dungeondraft_pack!textures/...`),
+   *   lee únicamente el rango exacto del archivo incrustado mediante `File.slice(offset, offset + size)`.
+   */
+  public async resolveFileBlob(
+    folderId: string,
+    rootHandle: EditorDirectoryHandleLike,
+    relativePath: string
+  ): Promise<Blob | null> {
+    if (!rootHandle || !relativePath) return null;
+
+    const pckRef = parsePckVirtualPath(relativePath);
+    if (pckRef) {
+      const pckHandle = await this.resolveFileHandle(folderId, rootHandle, pckRef.pckRelativePath);
+      if (!pckHandle) return null;
+      const pckFile = await pckHandle.getFile();
+      if (!(pckFile instanceof Blob) && typeof pckFile?.slice !== 'function') return null;
+
+      const cacheKey = `${folderId}::${pckRef.pckRelativePath}::${pckFile.size}::${pckFile.lastModified || 0}`;
+      const pckIndex = await getOrParseCachedPckIndex(cacheKey, pckFile as Blob);
+      if (!pckIndex) return null;
+
+      const entry = pckIndex.byNormalizedPath.get(pckRef.internalPath);
+      if (!entry) return null;
+      return readPckEntryAsBlob(pckFile as Blob, entry);
+    }
+
+    const fileHandle = await this.resolveFileHandle(folderId, rootHandle, relativePath);
+    if (!fileHandle) return null;
+    const file = await fileHandle.getFile();
+    return file instanceof Blob ? file : null;
+  }
+
+  /**
    * Devuelve la miniatura desde memoria, IndexedDB o generándola bajo demanda (128 px) con `createImageBitmap`.
    */
   public async getOrCreateThumbnail(
@@ -186,15 +229,12 @@ class LocalThumbnailService {
 
         await this.acquireDecodeSlot();
         try {
-          const fileHandle = await this.resolveFileHandle(
+          const file = await this.resolveFileBlob(
             asset.folderId,
             folderHandle,
             asset.relativePath
           );
-          if (!fileHandle) return null;
-
-          const file = await fileHandle.getFile();
-          if (!(file instanceof Blob)) return null;
+          if (!file) return null;
 
           const generated = await this.generateThumbnailBlob(file);
           if (!generated) return null;
@@ -312,14 +352,12 @@ class LocalThumbnailService {
   ): Promise<FullAssetPreview | null> {
     if (!folderHandle) return null;
     try {
-      const fileHandle = await this.resolveFileHandle(
+      const file = await this.resolveFileBlob(
         asset.folderId,
         folderHandle,
         asset.relativePath
       );
-      if (!fileHandle) return null;
-      const file = await fileHandle.getFile();
-      if (!(file instanceof Blob)) return null;
+      if (!file) return null;
 
       let width = asset.width || 0;
       let height = asset.height || 0;

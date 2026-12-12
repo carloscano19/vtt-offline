@@ -60,6 +60,8 @@ export interface EditorAssetRecord {
   folderPath: string;
   tags: string[];
   ddTags?: string[];
+  /** Nombre del pack al que pertenece el asset (leído de `pack.json`, `.dungeondraft_pack` o nombre de carpeta). */
+  packName?: string;
   width?: number;
   height?: number;
   isFavorite: boolean;

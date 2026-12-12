@@ -23,9 +23,17 @@ import {
   isSupportedEditorImageFile,
   parseDungeondraftTagsJson
 } from './editorAssetCategories';
+import {
+  cleanPackNameFromFileName,
+  isDungeondraftPackFileName,
+  makePckVirtualPath,
+  parseGodotPckFromBlob,
+  parsePackJsonName,
+  readPckEntryAsText
+} from './pckPackReader';
 
-/** Versión actual del esquema de clasificación (2 = packs Dungeondraft + .dungeondraft_tags). */
-export const EDITOR_INDEX_SCHEMA_VERSION = 2;
+/** Versión actual del esquema de clasificación (3 = packs .dungeondraft_pack PCK + packName desde pack.json). */
+export const EDITOR_INDEX_SCHEMA_VERSION = 3;
 
 export type FolderPermissionState = 'granted' | 'prompt' | 'denied';
 
@@ -336,6 +344,80 @@ async function scanDungeondraftTagsInFolder(
   return lookup;
 }
 
+/**
+ * Pre-escanea `pack.json` en la raíz y subcarpetas de primer nivel para etiquetar cada asset
+ * con el nombre real de su pack (p. ej. "Forgotten Adventures Starter", "DnDungeon", etc.).
+ */
+async function scanPackNamesInFolder(
+  rootDir: EditorDirectoryHandleLike,
+  rootFolderName: string,
+  signal?: AbortSignal
+): Promise<{ rootPackName: string; subPackNames: Map<string, string> }> {
+  let rootPackName = rootFolderName.trim() || 'Carpeta local';
+  const subPackNames = new Map<string, string>();
+
+  const readPackJsonFromDir = async (dir: EditorDirectoryHandleLike): Promise<string | null> => {
+    try {
+      if (typeof dir.getFileHandle === 'function') {
+        const fh = await dir.getFileHandle('pack.json');
+        const f = await fh.getFile();
+        if (f && typeof (f as File).text === 'function') {
+          return parsePackJsonName(await (f as File).text());
+        }
+      }
+    } catch {
+      // No hay pack.json directo: fallback a iterar hijos por compatibilidad con mocks
+      try {
+        for await (const entry of iterateDirectoryChildren(dir)) {
+          if (entry.kind === 'file' && entry.name.toLowerCase() === 'pack.json') {
+            const f = await entry.getFile();
+            if (f && typeof (f as File).text === 'function') {
+              return parsePackJsonName(await (f as File).text());
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    return null;
+  };
+
+  const rootFromJson = await readPackJsonFromDir(rootDir);
+  if (rootFromJson) {
+    rootPackName = rootFromJson;
+  }
+
+  try {
+    for await (const entry of iterateDirectoryChildren(rootDir)) {
+      if (signal?.aborted) break;
+      if (entry.kind !== 'directory') continue;
+      const lower = entry.name.toLowerCase();
+      if (lower === 'textures' || lower === 'data' || lower.startsWith('.')) continue;
+      const subName = await readPackJsonFromDir(entry);
+      if (subName) {
+        subPackNames.set(entry.name, subName);
+      } else {
+        // Si la subcarpeta contiene `textures/`, tratarla como un pack desempaquetado con su nombre de carpeta
+        try {
+          for await (const sub of iterateDirectoryChildren(entry)) {
+            if (sub.kind === 'directory' && sub.name.toLowerCase() === 'textures') {
+              subPackNames.set(entry.name, entry.name);
+              break;
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  return { rootPackName, subPackNames };
+}
+
 export async function indexLocalFolder(
   folder: Pick<EditorFolderRecord, 'id' | 'name'> & { handle: EditorDirectoryHandleLike },
   options?: {
@@ -362,9 +444,18 @@ export async function indexLocalFolder(
     Boolean(options?.forceReclassify) ||
     (storedFolder != null && (storedFolder.indexSchemaVersion ?? 1) < EDITOR_INDEX_SCHEMA_VERSION);
 
-  // 0b. Leer data/*.dungeondraft_tags antes de recorrer textures/
+  // 0b. Leer data/*.dungeondraft_tags y pack.json antes de recorrer textures/
   const ddTagLookup = await scanDungeondraftTagsInFolder(folder.handle, signal);
+  const packInfo = await scanPackNamesInFolder(folder.handle, folder.name, signal);
   let detectedDungeondraftPack = ddTagLookup.filesLoaded > 0;
+
+  const resolveUnpackedPackName = (relPath: string): string => {
+    const firstSeg = relPath.split('/')[0] || '';
+    if (firstSeg && packInfo.subPackNames.has(firstSeg)) {
+      return packInfo.subPackNames.get(firstSeg)!;
+    }
+    return packInfo.rootPackName;
+  };
 
   // 1. Cargar índice actual de la carpeta para hacer reindexado incremental
   const existingRecords = await db.editorAssets.where('folderId').equals(folder.id).toArray();
@@ -492,6 +583,126 @@ export async function indexLocalFolder(
         continue;
       }
 
+      // ── Paquete `.dungeondraft_pack` (Godot PCK): leer índice sin desempaquetar ──
+      if (isDungeondraftPackFileName(entry.name)) {
+        let pckFile: File | EditorFileLike;
+        try {
+          pckFile = await entry.getFile();
+        } catch {
+          continue;
+        }
+        if (!pckFile || typeof pckFile.slice !== 'function') {
+          continue;
+        }
+        const pckIndex = await parseGodotPckFromBlob(pckFile as Blob);
+        if (!pckIndex || pckIndex.entries.length === 0) {
+          continue;
+        }
+        detectedDungeondraftPack = true;
+        const pckLastModified = Number(pckFile.lastModified) || 0;
+
+        // Leer pack.json y data/*.dungeondraft_tags internos bajo demanda con File.slice
+        let pckPackName = cleanPackNameFromFileName(entry.name) || packInfo.rootPackName;
+        const pckTagLookup = createEmptyDungeondraftTagLookup();
+
+        for (const inner of pckIndex.entries) {
+          if (signal?.aborted) break;
+          const lowerInner = inner.normalizedPath.toLowerCase();
+          if (lowerInner === 'pack.json' || lowerInner.endsWith('/pack.json')) {
+            try {
+              const txt = await readPckEntryAsText(pckFile as Blob, inner);
+              const parsedName = parsePackJsonName(txt);
+              if (parsedName) pckPackName = parsedName;
+            } catch {
+              // ignore
+            }
+          } else if (lowerInner.endsWith('.dungeondraft_tags')) {
+            try {
+              const txt = await readPckEntryAsText(pckFile as Blob, inner);
+              parseDungeondraftTagsJson(txt, '', pckTagLookup);
+            } catch {
+              // ignore
+            }
+          }
+        }
+
+        for (const inner of pckIndex.entries) {
+          if (signal?.aborted) break;
+          const innerFileName = inner.normalizedPath.split('/').pop() || inner.normalizedPath;
+          if (!isSupportedEditorImageFile(innerFileName)) continue;
+          const innerExt = getNormalizedImageExtension(innerFileName);
+          if (!innerExt) continue;
+
+          const virtualRelPath = makePckVirtualPath(relPath, inner.normalizedPath);
+          scannedFiles += 1;
+          currentPath = virtualRelPath;
+          seenPaths.add(virtualRelPath);
+
+          const sizeBytes = Math.max(0, Number(inner.size) || 0);
+          scannedTotalBytes += sizeBytes;
+
+          const prev = existingByPath.get(virtualRelPath);
+          const fileUnchanged =
+            Boolean(prev) &&
+            prev!.sizeBytes === sizeBytes &&
+            prev!.lastModified === pckLastModified &&
+            prev!.packName === pckPackName;
+          const missingToolType = Boolean(prev) && !prev!.toolType;
+
+          if (fileUnchanged && !needsSchemaReclassify && !missingToolType) {
+            skippedUnchanged += 1;
+          } else {
+            const deduced = deduceCategoryAndTags(inner.normalizedPath, pckTagLookup);
+            const id = makeEditorAssetId(folder.id, virtualRelPath);
+            const record: EditorAssetRecord = {
+              id,
+              folderId: folder.id,
+              relativePath: virtualRelPath,
+              fileName: innerFileName,
+              cleanName: deduced.cleanName,
+              extension: innerExt,
+              sizeBytes,
+              lastModified: pckLastModified,
+              category: deduced.category,
+              toolType: deduced.toolType,
+              subcategory: deduced.subcategory,
+              folderPath: deduced.folderPath,
+              tags: deduced.tags,
+              ddTags: deduced.ddTags.length > 0 ? deduced.ddTags : undefined,
+              packName: pckPackName,
+              width: prev && prev.sizeBytes === sizeBytes ? prev.width : undefined,
+              height: prev && prev.sizeBytes === sizeBytes ? prev.height : undefined,
+              isFavorite: prev ? prev.isFavorite : false,
+              lastUsedAt: prev ? prev.lastUsedAt : null,
+              indexedAt: Date.now()
+            };
+
+            pendingUpserts.push(record);
+            if (prev) {
+              updated += 1;
+              savedTotalBytes += sizeBytes - (prev.sizeBytes || 0);
+              if (!fileUnchanged) staleThumbnailIds.push(id);
+            } else {
+              indexedNew += 1;
+              savedAssetCount += 1;
+              savedTotalBytes += sizeBytes;
+            }
+
+            const currentThreshold = flushedBatches === 0 ? firstBatchSize : batchSize;
+            if (pendingUpserts.length >= currentThreshold) {
+              await flushBatch(true);
+              if (shouldYield) await yieldToMainThread();
+            }
+          }
+
+          if (scannedFiles % YIELD_EVERY_FILES === 0) {
+            emitProgress(false, false, false, 0);
+            if (shouldYield) await yieldToMainThread();
+          }
+        }
+        continue;
+      }
+
       if (!isSupportedEditorImageFile(entry.name)) {
         continue;
       }
@@ -514,9 +725,13 @@ export async function indexLocalFolder(
       const lastModified = Number(fileMeta.lastModified) || 0;
       scannedTotalBytes += sizeBytes;
 
+      const resolvedPackName = resolveUnpackedPackName(relPath);
       const prev = existingByPath.get(relPath);
       const fileUnchanged =
-        Boolean(prev) && prev!.sizeBytes === sizeBytes && prev!.lastModified === lastModified;
+        Boolean(prev) &&
+        prev!.sizeBytes === sizeBytes &&
+        prev!.lastModified === lastModified &&
+        prev!.packName === resolvedPackName;
       const missingToolType = Boolean(prev) && !prev!.toolType;
 
       if (fileUnchanged && !needsSchemaReclassify && !missingToolType) {
@@ -542,6 +757,7 @@ export async function indexLocalFolder(
           folderPath: deduced.folderPath,
           tags: deduced.tags,
           ddTags: deduced.ddTags.length > 0 ? deduced.ddTags : undefined,
+          packName: resolvedPackName,
           width: prev && prev.sizeBytes === sizeBytes ? prev.width : undefined,
           height: prev && prev.sizeBytes === sizeBytes ? prev.height : undefined,
           isFavorite: prev ? prev.isFavorite : false,

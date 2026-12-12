@@ -198,15 +198,12 @@ export async function readLocalObjectImageRgba(
   const dirHandle = folderHandles[assetRef.folderId];
   if (!dirHandle) return null;
 
-  const fileHandle = await localThumbnailService.resolveFileHandle(
+  const file = await localThumbnailService.resolveFileBlob(
     assetRef.folderId,
     dirHandle,
     assetRef.relativePath
   );
-  if (!fileHandle) return null;
-
-  const file = await fileHandle.getFile();
-  if (!(file instanceof Blob)) return null;
+  if (!file) return null;
 
   let source: CanvasImageSource | null = null;
   let naturalW = 0;

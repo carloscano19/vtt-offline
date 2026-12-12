@@ -73,15 +73,12 @@ class LocalEditorTextureLoader {
 
     const task = (async (): Promise<Texture | null> => {
       try {
-        const fileHandle = await localThumbnailService.resolveFileHandle(
+        const file = await localThumbnailService.resolveFileBlob(
           ref.folderId,
           handle,
           ref.relativePath
         );
-        if (!fileHandle) return null;
-
-        const file = await fileHandle.getFile();
-        if (!(file instanceof Blob)) return null;
+        if (!file) return null;
 
         let tex: Texture | null = null;
         let bitmap: ImageBitmap | undefined;
