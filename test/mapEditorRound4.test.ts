@@ -278,8 +278,7 @@ describe('Editor de Mapas — Ronda 4 (Cursor alineado, Siembra radial, Escala 1
     expect(resolvedScaled.displayHeightPx).toBe(384);
   });
 
-  it('4. Agua natural y Modo mazmorra real: agua semitransparente sin neón ni puntos blancos; mazmorra activa recortar al exportar y detecta suelo pintado', async () => {
-    // 4a. Agua natural: orilla semitransparente (< 65 % opacidad), centro más oscuro y opaco, sin píxeles blancos neón
+  it('4. Agua estilo Dungeondraft (~85 % opacidad, borde nítido, sin puntos blancos) y Modo mazmorra real', async () => {
     const liq = createEmptyLiquidData(10, 10);
     applyLiquidBrushStamp(liq, {
       cx: 80,
@@ -294,18 +293,19 @@ describe('Editor de Mapas — Ronda 4 (Cursor alineado, Siembra radial, Escala 1
     const centerOff = (80 * liq.maskWidth + 80) * 4;
     const shoreOff = (80 * liq.maskWidth + 104) * 4;
 
-    expect(rgba[shoreOff + 3]).toBeGreaterThan(0);
-    expect(rgba[shoreOff + 3]).toBeLessThan(165); // orilla realmente semitransparente
-    expect(rgba[centerOff + 3]).toBeGreaterThan(rgba[shoreOff + 3]);
+    // Opacidad uniforme ~85 % (~217/255) en aguas poco profundas y profundas, sin puntos blancos puros
+    expect(rgba[shoreOff + 3]).toBeGreaterThanOrEqual(200);
+    expect(rgba[shoreOff + 3]).toBeLessThanOrEqual(235);
+    expect(rgba[centerOff + 3]).toBeGreaterThanOrEqual(200);
+    expect(rgba[centerOff + 3]).toBeLessThanOrEqual(235);
 
-    // Ningún píxel del agua debe ser un punto blanco/neón brillante (R > 190 y G > 210 y B > 220)
-    let neonWhiteDots = 0;
+    let pureWhiteDots = 0;
     for (let i = 0; i < rgba.length; i += 4) {
-      if (rgba[i + 3] > 0 && rgba[i] > 190 && rgba[i + 1] > 210 && rgba[i + 2] > 220) {
-        neonWhiteDots += 1;
+      if (rgba[i + 3] > 0 && rgba[i] > 235 && rgba[i + 1] > 245 && rgba[i + 2] > 248) {
+        pureWhiteDots += 1;
       }
     }
-    expect(neonWhiteDots).toBe(0);
+    expect(pureWhiteDots).toBe(0);
 
     // 4b. Modo mazmorra real: activa `cropToContentOnExport` por defecto y persiste en Dexie
     const dungeon = await createAndSaveEditorMap({

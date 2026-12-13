@@ -1479,7 +1479,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       liquidRuntimeRef.current = rt;
     }
 
-    renderLiquidToRgba(liq, rt.imageData.data, phaseRad);
+    renderLiquidToRgba(liq, rt.imageData.data, phaseRad, {
+      maskPxPerCell: liq.maskWidth / Math.max(1, doc.cols)
+    });
     rt.ctx.putImageData(rt.imageData, 0, 0);
     rt.texture.source.update();
     rt.sprite.position.set(0, 0);

@@ -1,13 +1,13 @@
 /**
- * liquidEngine.ts — Motor puro de Líquidos generados por código (Nivel 6, sin assets):
- * - Tipos: agua (profundidad oscura en el centro y orilla clara suave), lava (naranja con brillo),
- *   ácido (verde tóxico) y arenas movedizas (ocre con ondas).
- * - Pincel libre (tamaño, suavidad, clic derecho / Alt borra, teclas [ y ]).
- * - Transformada de distancia real (2 pasadas) para distinguir orilla vs zona profunda.
- * - Renderizado a buffer RGBA determinista (estático con `phaseRad = 0` listo para exportar,
- *   o con animación suave en el editor avanzando `phaseRad`).
+ * liquidEngine.ts — Motor puro de Líquidos estilo Dungeondraft / Forgotten Adventures (Nivel 6):
+ * - Forma con BORDE NÍTIDO (antialiasing de ~1 px en el contorno, sin difuminado ancho).
+ * - Línea de orilla oscura de ~2-4 px siguiendo todo el contorno.
+ * - Relleno de color plano (agua `#3a8fc4`) con franja interior más clara de ~0,3 casillas
+ *   pegada a la orilla (aguas poco profundas).
+ * - Encima: patrón sutil de ondas y textura ligera de superficie, con opacidad uniforme ~85 %.
+ * - El pincel suma o resta sobre una máscara binaria que solo se suaviza en el contorno.
  *
- * 100 % puro y local (sin DOM, PixiJS ni Supabase).
+ * 100 % puro y local (sin DOM, PixiJS ni red).
  */
 
 import type {
@@ -28,52 +28,62 @@ export interface LiquidTypePreset {
   label: string;
   description: string;
   swatchHex: string;
-  shoreRgb: [number, number, number];
-  midRgb: [number, number, number];
-  deepRgb: [number, number, number];
-  highlightRgb: [number, number, number];
+  /** Línea de orilla oscura de 2-4 px siguiendo el contorno nítido. */
+  outlineRgb: [number, number, number];
+  /** Franja interior más clara de ~0,3 casillas pegada a la orilla (aguas poco profundas). */
+  shallowRgb: [number, number, number];
+  /** Relleno principal de color plano (agua #3a8fc4). */
+  fillRgb: [number, number, number];
+  /** Tono para el patrón sutil de ondas sobre la superficie. */
+  waveRgb: [number, number, number];
+  /** Opacidad uniforme del cuerpo del líquido (~0.85 en agua). */
+  bodyOpacity: number;
 }
 
 export const LIQUID_PRESETS: Readonly<Record<EditorLiquidType, LiquidTypePreset>> = {
   water: {
     type: 'water',
     label: 'Agua',
-    description: 'Semitransparente con orilla ancha y suave, más profunda y oscura en el centro',
-    swatchHex: '#1e6b82',
-    shoreRgb: [94, 132, 136], // orilla natural semitransparente que tiñe la hierba/tierra
-    midRgb: [36, 78, 96],
-    deepRgb: [11, 32, 46], // centro profundo azul-verde oscuro
-    highlightRgb: [118, 152, 156]
+    description: 'Borde nítido con orilla oscura, franja clara de aguas poco profundas y relleno #3a8fc4 (~85 %)',
+    swatchHex: '#3a8fc4',
+    outlineRgb: [22, 58, 82], // #163a52 línea oscura de orilla
+    shallowRgb: [118, 199, 235], // #76c7eb franja clara interior (~0,3 casillas)
+    fillRgb: [58, 143, 196], // #3a8fc4 relleno plano Dungeondraft
+    waveRgb: [158, 220, 245],
+    bodyOpacity: 0.85
   },
   lava: {
     type: 'lava',
     label: 'Lava',
-    description: 'Corteza volcánica suave en la orilla y magma cálido en el centro',
-    swatchHex: '#c2410c',
-    shoreRgb: [76, 32, 22], // borde basáltico enfriado fundido con la roca
-    midRgb: [204, 72, 20],
-    deepRgb: [232, 124, 28], // núcleo fundido cálido sin neón
-    highlightRgb: [244, 166, 62]
+    description: 'Borde basáltico nítido, franja incandescente clara y relleno magmático',
+    swatchHex: '#d85418',
+    outlineRgb: [42, 16, 12],
+    shallowRgb: [246, 158, 44],
+    fillRgb: [216, 84, 24],
+    waveRgb: [252, 202, 86],
+    bodyOpacity: 0.9
   },
   acid: {
     type: 'acid',
     label: 'Ácido',
-    description: 'Borde verdoso translúcido que se oscurece hacia un centro denso',
-    swatchHex: '#4d7c0f',
-    shoreRgb: [86, 114, 44], // borde oliva semitransparente
-    midRgb: [58, 98, 28],
-    deepRgb: [24, 52, 16], // centro oscuro denso
-    highlightRgb: [108, 140, 52]
+    description: 'Contorno oscuro nítido, franja interior clara y relleno ácido plano (~85 %)',
+    swatchHex: '#6aa826',
+    outlineRgb: [24, 48, 14],
+    shallowRgb: [164, 214, 72],
+    fillRgb: [106, 168, 38],
+    waveRgb: [194, 234, 112],
+    bodyOpacity: 0.85
   },
   quicksand: {
     type: 'quicksand',
     label: 'Arenas movedizas',
-    description: 'Orilla arenosa suave que se funde hacia un centro húmedo y oscuro',
-    swatchHex: '#a16207',
-    shoreRgb: [176, 152, 114], // arena natural suave
-    midRgb: [134, 106, 68],
-    deepRgb: [78, 58, 36], // centro húmedo más oscuro
-    highlightRgb: [188, 166, 128]
+    description: 'Contorno húmedo nítido, franja arenosa clara y relleno ocre con ondas sutiles',
+    swatchHex: '#ac8856',
+    outlineRgb: [74, 52, 28],
+    shallowRgb: [214, 184, 134],
+    fillRgb: [172, 136, 86],
+    waveRgb: [198, 166, 116],
+    bodyOpacity: 0.88
   }
 };
 
@@ -82,8 +92,8 @@ export interface LiquidBrushStampParams {
   cy: number;
   radiusMaskPx: number;
   liquidType: EditorLiquidType;
-  hardness: number; // 0..1
-  opacity: number; // 0.1..1
+  hardness: number; // mantenido por compatibilidad de interfaz; la máscara es binaria con contorno suavizado
+  opacity: number;
   mode: 'paint' | 'erase';
 }
 
@@ -99,15 +109,16 @@ export interface LiquidBrushStrokeParams {
   mode: 'paint' | 'erase';
 }
 
-const LIQUID_MASK_PX_PER_CELL = 16;
-const MAX_LIQUID_MASK_DIM = 768;
+/** 32 px de máscara por casilla para que la línea de orilla de 2-4 px y el antialiasing sean nítidos. */
+export const LIQUID_MASK_PX_PER_CELL = 32;
+const MAX_LIQUID_MASK_DIM = 1536;
 
 export function computeLiquidMaskDimensions(
   cols: number,
   rows: number
 ): { maskWidth: number; maskHeight: number } {
-  const safeCols = Math.max(4, Math.min(200, Math.round(cols || 30)));
-  const safeRows = Math.max(4, Math.min(200, Math.round(rows || 20)));
+  const safeCols = Math.max(1, Math.min(300, Math.round(cols || 30)));
+  const safeRows = Math.max(1, Math.min(300, Math.round(rows || 20)));
   let maskWidth = safeCols * LIQUID_MASK_PX_PER_CELL;
   let maskHeight = safeRows * LIQUID_MASK_PX_PER_CELL;
 
@@ -190,16 +201,16 @@ export function hasPaintedLiquidPixels(data: EditorLiquidData | undefined): bool
     const buf = data.masks[t];
     if (!buf) continue;
     for (let i = 0; i < buf.length; i++) {
-      if (buf[i] > 8) return true;
+      if (buf[i] >= 64) return true;
     }
   }
   return false;
 }
 
 /**
- * Aplica una huella circular con borde suave en `liquid.masks`.
- * - Pintar sube el líquido activo y reemplaza suavemente cualquier otro líquido en esa zona.
- * - Borrar reduce todos los tipos de líquido revelando el terreno o suelo inferior.
+ * Suma (`mode: 'paint'`) o resta (`mode: 'erase'`) un disco binario limpio en `liquid.masks`,
+ * con solo ~1 px de rampa en el perímetro para que el suavizado de contorno posterior
+ * produzca curvas orgánicas y nítidas sin franjas difuminadas.
  */
 export function applyLiquidBrushStamp(
   data: EditorLiquidData,
@@ -209,20 +220,18 @@ export function applyLiquidBrushStamp(
   if (maskWidth <= 0 || maskHeight <= 0) return null;
 
   const radius = Math.max(0.75, params.radiusMaskPx);
-  const hardness = Math.max(0, Math.min(1, params.hardness));
-  const opacity = Math.max(0.08, Math.min(1, params.opacity));
+  const aaHalf = 0.65;
+  const outerR = radius + aaHalf;
+  const innerR = Math.max(0, radius - aaHalf);
 
-  const minX = Math.max(0, Math.floor(params.cx - radius));
-  const maxX = Math.min(maskWidth - 1, Math.ceil(params.cx + radius));
-  const minY = Math.max(0, Math.floor(params.cy - radius));
-  const maxY = Math.min(maskHeight - 1, Math.ceil(params.cy + radius));
+  const minX = Math.max(0, Math.floor(params.cx - outerR));
+  const maxX = Math.min(maskWidth - 1, Math.ceil(params.cx + outerR));
+  const minY = Math.max(0, Math.floor(params.cy - outerR));
+  const maxY = Math.min(maskHeight - 1, Math.ceil(params.cy + outerR));
   if (minX > maxX || minY > maxY) return null;
 
   const isErasing = params.mode === 'erase';
   const targetBuf = isErasing ? null : ensureLiquidMask(data, params.liquidType);
-
-  const innerR = radius * (0.08 + hardness * 0.84);
-  const falloffSpan = Math.max(1e-4, radius - innerR);
   let modified = false;
 
   for (let y = minY; y <= maxY; y++) {
@@ -231,47 +240,37 @@ export function applyLiquidBrushStamp(
     for (let x = minX; x <= maxX; x++) {
       const dx = x + 0.5 - params.cx;
       const dist = Math.hypot(dx, dy);
-      if (dist > radius) continue;
+      if (dist > outerR) continue;
 
-      let falloff = 1;
-      if (dist > innerR) {
-        const t = Math.max(0, Math.min(1, (radius - dist) / falloffSpan));
-        falloff = t * t * (3 - 2 * t);
-      }
+      const cov =
+        dist <= innerR ? 1 : Math.max(0, Math.min(1, (outerR - dist) / (outerR - innerR)));
+      if (cov <= 0) continue;
 
-      const strength = falloff * opacity;
-      if (strength <= 0.001) continue;
       const idx = rowOff + x;
-
       if (isErasing) {
+        const eraseTarget = Math.round(255 * (1 - cov));
         for (const t of LIQUID_TYPES) {
           const buf = data.masks[t];
           if (!buf) continue;
           const prev = buf[idx];
-          if (prev > 0) {
-            const next = Math.max(0, Math.round(prev * (1 - strength)));
-            if (next !== prev) {
-              buf[idx] = next;
-              modified = true;
-            }
+          if (prev > eraseTarget) {
+            buf[idx] = cov >= 0.5 ? 0 : eraseTarget;
+            modified = true;
           }
         }
       } else if (targetBuf) {
-        const prev = targetBuf[idx];
-        const next = Math.min(255, Math.round(prev + (255 - prev) * strength));
-        if (next !== prev) {
-          targetBuf[idx] = next;
+        const paintVal = cov >= 0.5 ? 255 : Math.round(cov * 255);
+        if (paintVal > targetBuf[idx]) {
+          targetBuf[idx] = paintVal;
           modified = true;
         }
-        for (const t of LIQUID_TYPES) {
-          if (t === params.liquidType) continue;
-          const other = data.masks[t];
-          if (!other) continue;
-          const oPrev = other[idx];
-          if (oPrev > 0) {
-            const oNext = Math.max(0, Math.round(oPrev * (1 - strength)));
-            if (oNext !== oPrev) {
-              other[idx] = oNext;
+        // Reemplazar limpiamente otros líquidos en el interior del trazo
+        if (cov >= 0.5) {
+          for (const t of LIQUID_TYPES) {
+            if (t === params.liquidType) continue;
+            const other = data.masks[t];
+            if (other && other[idx] > 0) {
+              other[idx] = 0;
               modified = true;
             }
           }
@@ -290,7 +289,7 @@ export function applyLiquidBrushStroke(
   const dx = params.x1 - params.x0;
   const dy = params.y1 - params.y0;
   const dist = Math.hypot(dx, dy);
-  const spacing = Math.max(0.75, params.radiusMaskPx * 0.25);
+  const spacing = Math.max(0.65, params.radiusMaskPx * 0.22);
   const steps = Math.max(1, Math.ceil(dist / spacing));
 
   let dirty: DirtyMaskRect | null = null;
@@ -320,11 +319,120 @@ export function applyLiquidBrushStroke(
 }
 
 /**
- * Calcula un campo normalizado de profundidad [0..1] para una máscara de líquido mediante
- * transformada de distancia Chamfer en 2 pasadas O(W×H):
- * - 0 en el exterior / borde exacto de la orilla
- * - valores bajos (0.05..0.35) en la orilla
- * - valores altos (0.65..1.0) en el centro profundo
+ * Suaviza únicamente el contorno de una máscara binaria mediante un filtro Gaussiano separable 5-tap
+ * `[1, 4, 6, 4, 1] / 16`, eliminando dientes de sierra sin difuminar el relleno.
+ */
+export function smoothBinaryMaskContour(
+  mask: Uint8Array,
+  width: number,
+  height: number
+): Float32Array {
+  const total = width * height;
+  const tmp = new Float32Array(total);
+  const out = new Float32Array(total);
+
+  // Pasada horizontal
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      const xm2 = row + Math.max(0, x - 2);
+      const xm1 = row + Math.max(0, x - 1);
+      const x0 = row + x;
+      const xp1 = row + Math.min(width - 1, x + 1);
+      const xp2 = row + Math.min(width - 1, x + 2);
+      tmp[x0] =
+        (mask[xm2] + mask[xm1] * 4 + mask[x0] * 6 + mask[xp1] * 4 + mask[xp2]) * 0.0625;
+    }
+  }
+
+  // Pasada vertical
+  for (let y = 0; y < height; y++) {
+    const ym2 = Math.max(0, y - 2) * width;
+    const ym1 = Math.max(0, y - 1) * width;
+    const y0 = y * width;
+    const yp1 = Math.min(height - 1, y + 1) * width;
+    const yp2 = Math.min(height - 1, y + 2) * width;
+    for (let x = 0; x < width; x++) {
+      out[y0 + x] =
+        (tmp[ym2 + x] + tmp[ym1 + x] * 4 + tmp[y0 + x] * 6 + tmp[yp1 + x] * 4 + tmp[yp2 + x]) *
+        0.0625;
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Distancia en píxeles de máscara desde el contorno exterior hacia el interior (Chamfer 2 pasadas).
+ * Devuelve 0 fuera del contorno y distancia exacta en px hacia dentro.
+ */
+export function computeContourInwardDistancePx(
+  smoothedField: Float32Array,
+  maskWidth: number,
+  maskHeight: number,
+  isoThreshold = 127.5
+): Float32Array {
+  const total = maskWidth * maskHeight;
+  const dist = new Float32Array(total);
+  const INF = 1e5;
+
+  for (let i = 0; i < total; i++) {
+    const v = smoothedField[i];
+    if (v < isoThreshold - 24) {
+      dist[i] = 0;
+    } else if (v < isoThreshold + 24) {
+      // Semilla sub-píxel en el borde exacto del contorno (0..1 px)
+      dist[i] = Math.max(0.05, (v - (isoThreshold - 24)) / 48);
+    } else {
+      dist[i] = INF;
+    }
+  }
+
+  for (let y = 0; y < maskHeight; y++) {
+    const row = y * maskWidth;
+    for (let x = 0; x < maskWidth; x++) {
+      const idx = row + x;
+      let d = dist[idx];
+      if (d <= 0) continue;
+      if (x === 0 || y === 0) {
+        d = Math.min(d, 1);
+      } else {
+        d = Math.min(d, dist[idx - 1] + 1);
+        d = Math.min(d, dist[idx - maskWidth] + 1);
+        d = Math.min(d, dist[idx - maskWidth - 1] + 1.4142);
+        if (x < maskWidth - 1) {
+          d = Math.min(d, dist[idx - maskWidth + 1] + 1.4142);
+        }
+      }
+      dist[idx] = d;
+    }
+  }
+
+  for (let y = maskHeight - 1; y >= 0; y--) {
+    const row = y * maskWidth;
+    for (let x = maskWidth - 1; x >= 0; x--) {
+      const idx = row + x;
+      let d = dist[idx];
+      if (d <= 0) continue;
+      if (x === maskWidth - 1 || y === maskHeight - 1) {
+        d = Math.min(d, 1);
+      } else {
+        d = Math.min(d, dist[idx + 1] + 1);
+        d = Math.min(d, dist[idx + maskWidth] + 1);
+        d = Math.min(d, dist[idx + maskWidth + 1] + 1.4142);
+        if (x > 0) {
+          d = Math.min(d, dist[idx + maskWidth - 1] + 1.4142);
+        }
+      }
+      dist[idx] = d;
+    }
+  }
+
+  return dist;
+}
+
+/**
+ * Campo normalizado de profundidad [0..1] (conservado también para compatibilidad con tests).
  */
 export function computeLiquidDepthField(
   mask: Uint8Array,
@@ -334,91 +442,77 @@ export function computeLiquidDepthField(
   presenceThreshold = 24
 ): Float32Array {
   const total = maskWidth * maskHeight;
-  const dist = new Float32Array(total);
-  const inf = maxDepthPx + 4;
-
+  const bin = new Uint8Array(total);
   for (let i = 0; i < total; i++) {
-    dist[i] = mask[i] >= presenceThreshold ? inf : 0;
+    bin[i] = mask[i] >= presenceThreshold ? 255 : 0;
   }
-
-  // Pasada 1: arriba-izquierda -> abajo-derecha
-  for (let y = 0; y < maskHeight; y++) {
-    const row = y * maskWidth;
-    for (let x = 0; x < maskWidth; x++) {
-      const idx = row + x;
-      let d = dist[idx];
-      if (d === 0) continue;
-      if (x === 0 || y === 0) {
-        d = Math.min(d, 1);
-      } else {
-        d = Math.min(d, dist[idx - 1] + 1);
-        d = Math.min(d, dist[idx - maskWidth] + 1);
-        d = Math.min(d, dist[idx - maskWidth - 1] + 1.414);
-        if (x < maskWidth - 1) {
-          d = Math.min(d, dist[idx - maskWidth + 1] + 1.414);
-        }
-      }
-      dist[idx] = d;
-    }
-  }
-
-  // Pasada 2: abajo-derecha -> arriba-izquierda (en píxeles antes de normalizar!)
-  for (let y = maskHeight - 1; y >= 0; y--) {
-    const row = y * maskWidth;
-    for (let x = maskWidth - 1; x >= 0; x--) {
-      const idx = row + x;
-      let d = dist[idx];
-      if (d === 0) continue;
-      if (x === maskWidth - 1 || y === maskHeight - 1) {
-        d = Math.min(d, 1);
-      } else {
-        d = Math.min(d, dist[idx + 1] + 1);
-        d = Math.min(d, dist[idx + maskWidth] + 1);
-        d = Math.min(d, dist[idx + maskWidth + 1] + 1.414);
-        if (x > 0) {
-          d = Math.min(d, dist[idx + maskWidth - 1] + 1.414);
-        }
-      }
-      dist[idx] = d;
-    }
-  }
-
-  // Normalizar a [0..1] después de terminar las dos pasadas de distancia
+  const smoothed = smoothBinaryMaskContour(bin, maskWidth, maskHeight);
+  const distPx = computeContourInwardDistancePx(smoothed, maskWidth, maskHeight, 127.5);
   const safeMax = Math.max(1, maxDepthPx);
   for (let i = 0; i < total; i++) {
-    if (dist[i] > 0) {
-      dist[i] = Math.min(1, dist[i] / safeMax);
-    }
+    distPx[i] = Math.min(1, distPx[i] / safeMax);
   }
-
-  return dist;
+  return distPx;
 }
 
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / Math.max(1e-5, edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/** Ruido determinista suave 2D [-1..1] para dar textura ligera de superficie al relleno plano. */
+function subtleSurfaceTextureNoise(x: number, y: number): number {
+  const gx = Math.floor(x * 0.5);
+  const gy = Math.floor(y * 0.5);
+  const fx = x * 0.5 - gx;
+  const fy = y * 0.5 - gy;
+  const hash = (ix: number, iy: number): number => {
+    let h = (ix * 374761393 + iy * 668265263) | 0;
+    h = ((h ^ (h >>> 13)) * 1274126177) | 0;
+    return ((h ^ (h >>> 16)) & 0xffff) / 32767.5 - 1;
+  };
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const n00 = hash(gx, gy);
+  const n10 = hash(gx + 1, gy);
+  const n01 = hash(gx, gy + 1);
+  const n11 = hash(gx + 1, gy + 1);
+  return lerp(lerp(n00, n10, sx), lerp(n01, n11, sx), sy);
+}
+
 /**
- * Rasteriza todas las máscaras de líquido a un buffer RGBA (`maskWidth * maskHeight * 4`):
- * - `phaseRad = 0` genera una imagen estática 100 % determinista lista para exportar.
- * - Avanzar `phaseRad` produce ondas y brillo suaves en el editor cuando `animateInEditor` está activo.
+ * Rasteriza los líquidos al estilo Dungeondraft / Forgotten Adventures:
+ * 1. Borde exterior nítido con antialiasing de ~1 px (sin difuminado).
+ * 2. Línea oscura de orilla (`~1.6` px de máscara ≈ 2-4 px en pantalla).
+ * 3. Franja interior más clara de `~0.3` casillas (`~9.6` px de máscara) pegada a la orilla.
+ * 4. Relleno interior de color plano (`#3a8fc4` en agua) + ondas sutiles + textura ligera (~85 % opacidad).
  */
 export function renderLiquidToRgba(
   data: EditorLiquidData,
   outRgba?: Uint8ClampedArray,
-  phaseRad = 0
+  phaseRad = 0,
+  options?: { maskPxPerCell?: number }
 ): Uint8ClampedArray {
   const { maskWidth, maskHeight } = data;
   const total = maskWidth * maskHeight;
   const rgba = outRgba && outRgba.length === total * 4 ? outRgba : new Uint8ClampedArray(total * 4);
   rgba.fill(0);
 
-  // Detectar qué líquidos tienen píxeles pintados y precalcular su campo de profundidad
+  const pxPerCell = Math.max(8, options?.maskPxPerCell ?? LIQUID_MASK_PX_PER_CELL);
+  // Grosor de la línea oscura de orilla (~1.55 px de máscara => 2-4 px visuales)
+  const outlineWidthPx = Math.max(1.15, Math.min(2.1, pxPerCell * 0.05));
+  // Franja clara de aguas poco profundas: ~0,3 casillas pegada justo dentro de la línea oscura
+  const shallowInnerEndPx = outlineWidthPx + pxPerCell * 0.3;
+
   const activeTypes: Array<{
     type: EditorLiquidType;
     preset: LiquidTypePreset;
-    mask: Uint8Array;
-    depth: Float32Array;
+    smoothed: Float32Array;
+    distPx: Float32Array;
   }> = [];
 
   for (const type of LIQUID_TYPES) {
@@ -426,105 +520,96 @@ export function renderLiquidToRgba(
     if (!mask || mask.length !== total) continue;
     let hasAny = false;
     for (let i = 0; i < total; i++) {
-      if (mask[i] > 8) {
+      if (mask[i] >= 64) {
         hasAny = true;
         break;
       }
     }
     if (!hasAny) continue;
-    const depth = computeLiquidDepthField(mask, maskWidth, maskHeight, 18, 20);
-    activeTypes.push({ type, preset: LIQUID_PRESETS[type], mask, depth });
+    const smoothed = smoothBinaryMaskContour(mask, maskWidth, maskHeight);
+    const distPx = computeContourInwardDistancePx(smoothed, maskWidth, maskHeight, 127.5);
+    activeTypes.push({ type, preset: LIQUID_PRESETS[type], smoothed, distPx });
   }
 
   if (activeTypes.length === 0) return rgba;
 
-  const p1 = phaseRad * 0.65;
-  const p2 = phaseRad * 0.85;
+  const p1 = phaseRad * 0.7;
+  const p2 = phaseRad * 0.5;
 
   for (let y = 0; y < maskHeight; y++) {
     const rowOff = y * maskWidth;
     for (let x = 0; x < maskWidth; x++) {
       const idx = rowOff + x;
 
-      // Elegir el líquido dominante en este píxel
       let bestItem = activeTypes[0];
-      let bestWeight = bestItem.mask[idx];
+      let bestField = bestItem.smoothed[idx];
       for (let k = 1; k < activeTypes.length; k++) {
-        const w = activeTypes[k].mask[idx];
-        if (w > bestWeight) {
-          bestWeight = w;
+        const val = activeTypes[k].smoothed[idx];
+        if (val > bestField) {
+          bestField = val;
           bestItem = activeTypes[k];
         }
       }
-      if (bestWeight <= 4) continue;
 
-      const alphaNorm = bestWeight / 255;
-      const depth = bestItem.depth[idx]; // 0 en orilla .. 1 en centro profundo
-      // Curva suave de profundidad para una orilla ancha y natural que se funde con el terreno
-      const smoothDepth = depth * depth * (3 - 2 * depth);
-      const { shoreRgb, midRgb, deepRgb, highlightRgb } = bestItem.preset;
+      // Contorno NÍTIDO con antialiasing de ~1 px alrededor de ISO = 127.5 (103.5 .. 151.5)
+      if (bestField <= 103.5) continue;
+      const edgeAa = Math.min(1, (bestField - 103.5) / 48);
 
-      // Gradiente orilla ancha -> zona intermedia -> centro profundo y oscuro
+      const dPx = bestItem.distPx[idx];
+      const { outlineRgb, shallowRgb, fillRgb, waveRgb, bodyOpacity } = bestItem.preset;
+
+      // 1. Selección nítida de banda: línea oscura de orilla -> franja clara (~0.3 casillas) -> relleno plano
       let r: number;
       let g: number;
       let b: number;
-      if (smoothDepth < 0.5) {
-        const t = smoothDepth / 0.5;
-        r = lerp(shoreRgb[0], midRgb[0], t);
-        g = lerp(shoreRgb[1], midRgb[1], t);
-        b = lerp(shoreRgb[2], midRgb[2], t);
+
+      if (dPx <= outlineWidthPx + 0.45) {
+        const tToShallow = smoothstep(outlineWidthPx - 0.35, outlineWidthPx + 0.45, dPx);
+        r = lerp(outlineRgb[0], shallowRgb[0], tToShallow);
+        g = lerp(outlineRgb[1], shallowRgb[1], tToShallow);
+        b = lerp(outlineRgb[2], shallowRgb[2], tToShallow);
+      } else if (dPx <= shallowInnerEndPx + 0.8) {
+        const tToFill = smoothstep(shallowInnerEndPx - 0.8, shallowInnerEndPx + 0.8, dPx);
+        r = lerp(shallowRgb[0], fillRgb[0], tToFill);
+        g = lerp(shallowRgb[1], fillRgb[1], tToFill);
+        b = lerp(shallowRgb[2], fillRgb[2], tToFill);
       } else {
-        const t = (smoothDepth - 0.5) / 0.5;
-        r = lerp(midRgb[0], deepRgb[0], t);
-        g = lerp(midRgb[1], deepRgb[1], t);
-        b = lerp(midRgb[2], deepRgb[2], t);
+        r = fillRgb[0];
+        g = fillRgb[1];
+        b = fillRgb[2];
       }
 
-      // Ondulación sutil y orgánica de baja frecuencia (sin puntos blancos ni brillo neón)
-      const waveA = Math.sin(x * 0.14 + y * 0.09 + p1);
-      const waveB = Math.cos(x * 0.08 - y * 0.16 + p2);
-      const waveC = Math.sin((x - y) * 0.06 + p1 * 0.5);
-      const gentleRipple = (waveA * 0.45 + waveB * 0.35 + waveC * 0.2) * 0.5 + 0.5; // [0..1]
+      // 2. Solo dentro del agua (fuera de la línea oscura de orilla): patrón sutil de ondas + textura ligera
+      if (dPx > outlineWidthPx + 0.4) {
+        // Línea fina de ondulación paralela a la orilla + crestas curvas estilo Dungeondraft
+        const shoreRipple = Math.sin(dPx * 1.15 - p1 + Math.sin(x * 0.14 + y * 0.11) * 1.1);
+        const shoreLine =
+          dPx < shallowInnerEndPx * 1.35 && shoreRipple > 0.78
+            ? ((shoreRipple - 0.78) / 0.22) * 0.22
+            : 0;
 
-      let tintShift = 0;
-      let shoreMinAlpha = 0.18;
-      let deepMaxAlpha = 0.84;
+        const wavePhase =
+          Math.sin(x * 0.21 + Math.sin(y * 0.12 + p2) * 1.6 + p1) *
+          Math.cos(y * 0.17 - Math.cos(x * 0.1) * 1.2 - p2);
+        const crestLine = wavePhase > 0.72 ? ((wavePhase - 0.72) / 0.28) * 0.2 : 0;
 
-      if (bestItem.type === 'water') {
-        // Agua natural: modulación muy suave en la superficie, sin espuma blanca ni puntos
-        tintShift = gentleRipple * 0.08 * (0.25 + smoothDepth * 0.75);
-        shoreMinAlpha = 0.16;
-        deepMaxAlpha = 0.83;
-      } else if (bestItem.type === 'lava') {
-        // Lava natural: venas cálidas lentas en el centro sin destellos blancos
-        tintShift = gentleRipple * 0.18 * smoothDepth;
-        shoreMinAlpha = 0.24;
-        deepMaxAlpha = 0.92;
-      } else if (bestItem.type === 'acid') {
-        // Ácido natural: corriente turbia suave sin puntos neón
-        tintShift = gentleRipple * 0.11 * (0.3 + smoothDepth * 0.7);
-        shoreMinAlpha = 0.2;
-        deepMaxAlpha = 0.86;
-      } else {
-        // Arenas movedizas: ondas de terreno suaves sin rayas brillantes
-        const dune = Math.sin(smoothDepth * 10 - p1 * 0.45 + waveA * 0.8) * 0.5 + 0.5;
-        tintShift = dune * 0.09;
-        shoreMinAlpha = 0.22;
-        deepMaxAlpha = 0.88;
-      }
+        const waveAmt = Math.min(0.28, shoreLine + crestLine);
+        if (waveAmt > 0) {
+          r = lerp(r, waveRgb[0], waveAmt);
+          g = lerp(g, waveRgb[1], waveAmt);
+          b = lerp(b, waveRgb[2], waveAmt);
+        }
 
-      if (tintShift > 0) {
-        r = lerp(r, highlightRgb[0], tintShift);
-        g = lerp(g, highlightRgb[1], tintShift);
-        b = lerp(b, highlightRgb[2], tintShift);
+        // Textura ligera orgánica (±4 niveles RGB) para evitar apariencia plástica
+        const grain = subtleSurfaceTextureNoise(x, y) * 4.2;
+        r += grain;
+        g += grain;
+        b += grain;
       }
 
       const outOff = idx * 4;
-      // Semitransparente en la orilla para dejar ver y teñir la hierba/tierra de debajo;
-      // progresivamente más opaco y profundo hacia el centro.
-      const edgeFeather = Math.pow(alphaNorm, 1.3);
-      const depthAlpha = lerp(shoreMinAlpha, deepMaxAlpha, Math.pow(smoothDepth, 0.78));
-      const finalAlpha = Math.min(255, Math.round(edgeFeather * depthAlpha * 255));
+      // Opacidad uniforme ~85 % en todo el cuerpo (con antialiasing limpio solo en el píxel exterior)
+      const finalAlpha = Math.max(0, Math.min(255, Math.round(edgeAa * bodyOpacity * 255)));
 
       rgba[outOff] = Math.max(0, Math.min(255, Math.round(r)));
       rgba[outOff + 1] = Math.max(0, Math.min(255, Math.round(g)));
