@@ -103,14 +103,14 @@ describe('Editor de Mapas — Ronda 5 (Mapa desde imagen, Calibración, Varita, 
     });
 
     expect(calib.pixelsPerGrid).toBe(100);
-    // Con offsetX = 70 y offsetY = 75, cada línea dibujada (30 + 100*k, 25 + 100*m) cae exactamente
-    // en (100*(k+1), 100*(m+1)), coincidiendo al píxel con la cuadrícula del editor:
-    expect(calib.offsetX).toBe(70);
-    expect(calib.offsetY).toBe(75);
+    // Con offset normalizado en (-px/2, px/2]: offsetX = -30 y offsetY = -25 (sin franja vacía a la izquierda/arriba)
+    // Cada línea dibujada (30 + 100*k, 25 + 100*m) cae exactamente en (100*k, 100*m):
+    expect(calib.offsetX).toBe(-30);
+    expect(calib.offsetY).toBe(-25);
     expect((30 + calib.offsetX) % calib.pixelsPerGrid).toBe(0);
     expect((25 + calib.offsetY) % calib.pixelsPerGrid).toBe(0);
-    expect(calib.cols).toBe(11); // ceil((1030 + 70) / 100) = 11
-    expect(calib.rows).toBe(9); // ceil((825 + 75) / 100) = 9
+    expect(calib.cols).toBe(10); // round(1030 / 100) = 10
+    expect(calib.rows).toBe(8); // round(825 / 100) = 8
 
     // Si había una pared trazada sobre la imagen antes de calibrar, se desplaza junto con la imagen
     const preWall = createEditorWallShape({
@@ -130,11 +130,11 @@ describe('Editor de Mapas — Ronda 5 (Mapa desde imagen, Calibración, Varita, 
       calib
     );
     expect(calibratedDoc.pixelsPerGrid).toBe(100);
-    expect(calibratedDoc.cols).toBe(11);
-    expect(calibratedDoc.rows).toBe(9);
-    expect(calibratedDoc.baseImage?.offsetX).toBe(70);
-    expect(calibratedDoc.baseImage?.offsetY).toBe(75);
-    expect(calibratedDoc.walls[0].points[0]).toEqual({ x: 200, y: 200 });
+    expect(calibratedDoc.cols).toBe(10);
+    expect(calibratedDoc.rows).toBe(8);
+    expect(calibratedDoc.baseImage?.offsetX).toBe(-30);
+    expect(calibratedDoc.baseImage?.offsetY).toBe(-25);
+    expect(calibratedDoc.walls[0].points[0]).toEqual({ x: 100, y: 100 });
 
     // Ajuste fino con flechas (+3 px en X, -2 px en Y)
     const nudged = nudgeBaseImageGridOffset({
@@ -146,8 +146,31 @@ describe('Editor de Mapas — Ronda 5 (Mapa desde imagen, Calibración, Varita, 
       imageHeight: 825,
       pixelsPerGrid: 100
     });
-    expect(nudged.offsetX).toBe(73);
-    expect(nudged.offsetY).toBe(73);
+    expect(nudged.offsetX).toBe(-27);
+    expect(nudged.offsetY).toBe(-27);
+
+    // Caso real mapa de Gemini: 2576×1449 con rejilla real 32×18 (80,5 px/casilla).
+    // Rectángulo arrastrado sobre 24×12 casillas con ligera imprecisión humana (~80,79 px/casilla y borde cerca de 1 casilla)
+    const geminiCalib = computeGridCalibrationFromRect({
+      rect: {
+        x0: 80.78,
+        y0: 84.07,
+        x1: 80.78 + 24 * 80.79,
+        y1: 84.07 + 12 * 80.79
+      },
+      cellCols: 24,
+      cellRows: 12,
+      imageWidth: 2576,
+      imageHeight: 1449,
+      currentOffsetX: 0,
+      currentOffsetY: 0
+    });
+    // 2576 / 80.79 = 31.885 (< 2 % de 32) -> ajusta exactamente a 2576 / 32 = 80.5 px, 32×18 casillas y offset ~0
+    expect(geminiCalib.pixelsPerGrid).toBe(80.5);
+    expect(geminiCalib.cols).toBe(32);
+    expect(geminiCalib.rows).toBe(18);
+    expect(Math.abs(geminiCalib.offsetX)).toBeLessThan(2);
+    expect(Math.abs(geminiCalib.offsetY)).toBeLessThan(5);
   });
 
   it('2. Varita de paredes y tejados: genera paredes de visión cerradas alrededor de un rectángulo de color, suma zonas con Shift+clic y admite puertas y tejados', () => {

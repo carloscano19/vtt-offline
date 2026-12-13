@@ -61,9 +61,23 @@ function round2(v: number): number {
 }
 
 /**
+ * Normaliza el desplazamiento de la imagen al intervalo `(-pixelsPerGrid / 2, pixelsPerGrid / 2]`
+ * de forma que `(coordPx + offset) ≡ 0 (mod pixelsPerGrid)` con el menor desplazamiento posible,
+ * evitando franjas vacías a la izquierda o arriba.
+ */
+function normalizeSignedGridOffset(coordPx: number, pixelsPerGrid: number): number {
+  const rem = ((coordPx % pixelsPerGrid) + pixelsPerGrid) % pixelsPerGrid;
+  const signed = rem <= pixelsPerGrid * 0.5 ? -rem : pixelsPerGrid - rem;
+  return Math.abs(signed) < 0.01 ? 0 : round2(signed);
+}
+
+/**
  * Calcula `pixelsPerGrid`, el desplazamiento de la imagen `(offsetX, offsetY)` y las dimensiones
  * `cols × rows` del mapa para que las líneas de la cuadrícula del editor (`k * pixelsPerGrid`)
- * coincidan exactamente con la cuadrícula dibujada en la imagen.
+ * coincidan exactamente con la cuadrícula dibujada en la imagen sin añadir filas ni columnas vacías.
+ *
+ * Si `ancho_imagen / px` está a menos del 2 % de un entero, ajusta `pixelsPerGrid` a
+ * `ancho_imagen / cols` exacto (y análogamente con el alto si el ancho no cuadró).
  */
 export function computeGridCalibrationFromRect(
   input: GridCalibrationInput
@@ -84,23 +98,29 @@ export function computeGridCalibrationFromRect(
 
   const pxPerCellX = rectW / safeCols;
   const pxPerCellY = rectH / safeRows;
-  const rawPpg = (pxPerCellX + pxPerCellY) * 0.5;
-  const pixelsPerGrid = Math.max(16, Math.min(1024, round2(rawPpg)));
-
-  // Queremos que (imgRectLeft + offsetX) sea múltiplo entero >= 0 de `pixelsPerGrid`
-  // y que `offsetX` quede en [0, pixelsPerGrid) para que toda la imagen entre en el mapa.
-  const modX = ((imgRectLeft % pixelsPerGrid) + pixelsPerGrid) % pixelsPerGrid;
-  const modY = ((imgRectTop % pixelsPerGrid) + pixelsPerGrid) % pixelsPerGrid;
-
-  const offsetX =
-    modX < 0.01 || pixelsPerGrid - modX < 0.01 ? 0 : round2(pixelsPerGrid - modX);
-  const offsetY =
-    modY < 0.01 || pixelsPerGrid - modY < 0.01 ? 0 : round2(pixelsPerGrid - modY);
+  const rawPpg = Math.max(16, Math.min(1024, (pxPerCellX + pxPerCellY) * 0.5));
 
   const imgW = Math.max(16, Number(input.imageWidth) || 256);
   const imgH = Math.max(16, Number(input.imageHeight) || 256);
-  const cols = Math.max(1, Math.ceil((imgW + offsetX - 0.01) / pixelsPerGrid));
-  const rows = Math.max(1, Math.ceil((imgH + offsetY - 0.01) / pixelsPerGrid));
+
+  // Si ancho_imagen / rawPpg está a menos del 2 % de un entero, ajustar px/casilla a ancho_imagen / cols exacto
+  const exactCols = imgW / rawPpg;
+  const roundedCols = Math.max(1, Math.round(exactCols));
+  const exactRows = imgH / rawPpg;
+  const roundedRows = Math.max(1, Math.round(exactRows));
+
+  let pixelsPerGrid = round2(rawPpg);
+  if (Math.abs(exactCols - roundedCols) / roundedCols <= 0.02) {
+    pixelsPerGrid = Math.max(16, Math.min(1024, round2(imgW / roundedCols)));
+  } else if (Math.abs(exactRows - roundedRows) / roundedRows <= 0.02) {
+    pixelsPerGrid = Math.max(16, Math.min(1024, round2(imgH / roundedRows)));
+  }
+
+  const cols = Math.max(1, Math.round(imgW / pixelsPerGrid));
+  const rows = Math.max(1, Math.round(imgH / pixelsPerGrid));
+
+  const offsetX = normalizeSignedGridOffset(imgRectLeft, pixelsPerGrid);
+  const offsetY = normalizeSignedGridOffset(imgRectTop, pixelsPerGrid);
 
   return {
     pixelsPerGrid,
@@ -126,16 +146,12 @@ export function nudgeBaseImageGridOffset(params: {
   pixelsPerGrid: number;
 }): { offsetX: number; offsetY: number; cols: number; rows: number } {
   const ppg = Math.max(16, params.pixelsPerGrid || 256);
-  const offsetX = round2((Number(params.offsetX) || 0) + (Number(params.dx) || 0));
-  const offsetY = round2((Number(params.offsetY) || 0) + (Number(params.dy) || 0));
-  const cols = Math.max(
-    1,
-    Math.ceil(Math.max(params.imageWidth, params.imageWidth + offsetX - 0.01) / ppg)
-  );
-  const rows = Math.max(
-    1,
-    Math.ceil(Math.max(params.imageHeight, params.imageHeight + offsetY - 0.01) / ppg)
-  );
+  const rawOffsetX = (Number(params.offsetX) || 0) + (Number(params.dx) || 0);
+  const rawOffsetY = (Number(params.offsetY) || 0) + (Number(params.dy) || 0);
+  const offsetX = round2(rawOffsetX);
+  const offsetY = round2(rawOffsetY);
+  const cols = Math.max(1, Math.round(params.imageWidth / ppg));
+  const rows = Math.max(1, Math.round(params.imageHeight / ppg));
   return { offsetX, offsetY, cols, rows };
 }
 
