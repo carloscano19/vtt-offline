@@ -25,6 +25,7 @@ import {
   computeToggledProtectionTags,
   resolveAssetProtection
 } from './assetProtection';
+import { getRoofParentMapAssetId } from '../import/roofAssets';
 import type { GameState } from '../../types/game';
 
 export const LARGE_ASSET_THRESHOLD_BYTES = 5 * 1024 * 1024; // 5 MB
@@ -141,6 +142,13 @@ export function collectAssetIdsFromGameState(game: Partial<GameState> | null | u
     for (const ent of game.entities) {
       if (ent && typeof ent.assetId === 'string' && ent.assetId.trim().length > 0) {
         entityAssetIds.add(ent.assetId.trim());
+      }
+      if (ent?.type === 'map' && Array.isArray(ent.mapData?.roofs)) {
+        for (const roof of ent.mapData.roofs) {
+          if (typeof roof?.imageAssetId === 'string' && roof.imageAssetId.trim().length > 0) {
+            entityAssetIds.add(roof.imageAssetId.trim());
+          }
+        }
       }
     }
   }
@@ -302,11 +310,26 @@ export function computeEndAdventureCandidates(
   keepSourceIds: ReadonlySet<string>,
   includeImagesAndVideos = false
 ): CloudAssetUsageEntry[] {
+  const deletedMapIds = new Set<string>();
+  for (const item of items) {
+    if (item.isProtected) continue;
+    if (item.usedInSourceIds.some((sid) => keepSourceIds.has(sid))) continue;
+    if (item.cleanupCategory === 'map') {
+      deletedMapIds.add(item.id);
+    }
+  }
+
   return items.filter((item) => {
     if (item.isProtected) return false;
     if (item.usedInSourceIds.some((sid) => keepSourceIds.has(sid))) return false;
 
     if (item.cleanupCategory === 'map') {
+      return true;
+    }
+
+    // Incluir también los assets de tejados (`roof-of:<mapId>`) pertenecientes a los mapas que se van a borrar
+    const parentMapId = getRoofParentMapAssetId(item.tags);
+    if (parentMapId && deletedMapIds.has(parentMapId)) {
       return true;
     }
 

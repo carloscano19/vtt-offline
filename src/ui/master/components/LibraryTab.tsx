@@ -4,6 +4,11 @@ import { AssetItem, GameState } from '../../../types/game';
 import { useGameStore } from '../../../stores/useGameStore';
 import { Search, Upload, Trash2, Edit2, Check, Plus, Film, Cloud, CloudOff, RefreshCw, AlertTriangle, KeyRound, Volume2, Play } from 'lucide-react';
 import { parseUVTT } from '../../../modules/import/uvttParser';
+import {
+  isRoofAssetTags,
+  migrateLegacyBase64RoofsInMapData,
+  persistParsedUvttRoofAssets
+} from '../../../modules/import/roofAssets';
 import { Entity } from '../../../types/entity';
 import { parseColor, colorToHex } from '../../../utils/color';
 import { cloudSync, formatStorageBytes, SyncStatus } from '../../../modules/sync/cloudSync';
@@ -76,9 +81,12 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
 
   const loadAssets = async (query = searchQuery) => {
     const rawList = query.trim() ? await searchAssets(query) : await getAllAssets();
-    // Excluir assets con la etiqueta effect o alguna category:* (criterio idéntico a EffectsTab)
+    // Excluir assets con la etiqueta effect, category:* o map-roof (sub-assets de tejados de mapas)
     const list = rawList.filter(
-      (a) => !a.tags?.includes('effect') && !a.tags?.some((t) => t.startsWith('category:'))
+      (a) =>
+        !a.tags?.includes('effect') &&
+        !a.tags?.some((t) => t.startsWith('category:')) &&
+        !isRoofAssetTags(a.tags)
     );
     setAssets(list);
   };
@@ -198,6 +206,13 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
 
   const handleAddToBoard = async (asset: AssetItem) => {
     const isMap = asset.type === 'map';
+    if (isMap && asset.mapData?.roofs?.some((r) => typeof r.image === 'string' && r.image.length > 0)) {
+      const migrated = await migrateLegacyBase64RoofsInMapData(asset.id, asset.name, asset.mapData);
+      if (migrated.migrated && migrated.mapData) {
+        asset = { ...asset, mapData: migrated.mapData };
+        await saveAsset(asset);
+      }
+    }
     const currentGridSize = game.grid.size || 70;
 
     let posX = game.masterCamera.x;
@@ -411,16 +426,23 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
         } else if (lower.endsWith('.uvtt') || lower.endsWith('.dd2vtt') || lower.endsWith('.df2vtt')) {
           const text = await file.text();
           const parsed = parseUVTT(text);
+          const mapAssetId = `map_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+          const mapName = name.replace(/\.[^/.]+$/, '');
+          const mapDataWithRoofAssets = await persistParsedUvttRoofAssets(
+            mapAssetId,
+            mapName,
+            parsed
+          );
           const asset: AssetItem = {
-            id: `map_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-            name: name.replace(/\.[^/.]+$/, ''),
+            id: mapAssetId,
+            name: mapName,
             type: 'map',
             mimeType: parsed.mimeType,
             blob: parsed.imageBlob,
             createdAt: Date.now(),
             width: parsed.widthPx,
             height: parsed.heightPx,
-            mapData: parsed.mapData
+            mapData: mapDataWithRoofAssets
           };
           await saveAsset(asset);
           cloudSync.enqueueUpload(asset.id);

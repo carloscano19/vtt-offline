@@ -165,8 +165,13 @@ export interface MapRoof {
   name?: string;
   /** Contorno cerrado del tejado en píxeles locales del mapa. */
   contour: Point2D[];
-  /** Imagen PNG en base64 o data URL del tejado recortado a su bounding box. */
-  image: string;
+  /** ID del asset en la Biblioteca (Dexie / Supabase) con el PNG recortado del tejado. */
+  imageAssetId?: string;
+  /**
+   * Campo legado (solo para migrar mapas antiguos importados antes de extraer tejados a assets).
+   * Nunca debe quedar poblado en el estado activo de la partida ni enviarse por Realtime.
+   */
+  image?: string;
   /** Si el máster ocultó manualmente este tejado (sincronizado con jugadores/TV). */
   manualHidden?: boolean;
 }

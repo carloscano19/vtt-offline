@@ -1,5 +1,6 @@
 import { Container, Sprite, Texture } from 'pixi.js';
 import type { Entity, MapRoof, Point2D } from '../../types/entity';
+import { getTextureForAsset } from '../utils/textureCache';
 
 /**
  * Ray-casting 2D para comprobar si un punto `(x, y)` está dentro de un polígono cerrado.
@@ -100,8 +101,9 @@ function getContourBounds(contour: readonly Point2D[]): {
 
 interface RoofSpriteRuntime {
   sprite: Sprite;
-  imageHash: string;
-  texture: Texture | null;
+  loadedAssetId: string;
+  legacyImageHash: string;
+  legacyTexture: Texture | null;
 }
 
 /**
@@ -164,7 +166,7 @@ export class RoofsLayer extends Container {
           const sprite = new Sprite(Texture.EMPTY);
           sprite.label = key;
           mapCont.addChild(sprite);
-          rt = { sprite, imageHash: '', texture: null };
+          rt = { sprite, loadedAssetId: '', legacyImageHash: '', legacyTexture: null };
           this.roofSprites.set(key, rt);
         }
 
@@ -175,32 +177,49 @@ export class RoofsLayer extends Container {
         rt.sprite.height = bounds.height;
         rt.sprite.visible = !isRoofHiddenForEntities(mapEntity, roof, entities);
 
-        // Cargar textura PNG base64 del tejado si cambió
-        const imgSig = `${roof.image.length}:${roof.image.slice(0, 32)}`;
-        if (rt.imageHash !== imgSig && roof.image && typeof Image !== 'undefined') {
-          rt.imageHash = imgSig;
-          const src = roof.image.startsWith('data:')
-            ? roof.image
-            : `data:image/png;base64,${roof.image}`;
-          const img = new Image();
-          const targetRt = rt;
-          img.onload = () => {
-            if (targetRt.sprite.destroyed || targetRt.imageHash !== imgSig) return;
-            try {
-              const prevTex = targetRt.texture;
-              const nextTex = Texture.from(img);
-              targetRt.texture = nextTex;
-              targetRt.sprite.texture = nextTex;
+        // Carga preferente desde asset (local en máster/TV, URL firmada del manifest en remotos)
+        if (roof.imageAssetId) {
+          const targetAssetId = roof.imageAssetId;
+          if (rt.loadedAssetId !== targetAssetId || rt.sprite.texture === Texture.EMPTY) {
+            rt.loadedAssetId = targetAssetId;
+            const targetRt = rt;
+            getTextureForAsset(targetAssetId).then((tex) => {
+              if (!tex || targetRt.sprite.destroyed || targetRt.loadedAssetId !== targetAssetId) {
+                return;
+              }
+              targetRt.sprite.texture = tex;
               targetRt.sprite.width = bounds.width;
               targetRt.sprite.height = bounds.height;
-              if (prevTex && prevTex !== Texture.EMPTY) {
-                prevTex.destroy(true);
+            });
+          }
+        } else if (roof.image && typeof Image !== 'undefined') {
+          // Respaldo únicamente para tejados legados aún no migrados
+          const imgSig = `${roof.image.length}:${roof.image.slice(0, 32)}`;
+          if (rt.legacyImageHash !== imgSig) {
+            rt.legacyImageHash = imgSig;
+            const src = roof.image.startsWith('data:')
+              ? roof.image
+              : `data:image/png;base64,${roof.image}`;
+            const img = new Image();
+            const targetRt = rt;
+            img.onload = () => {
+              if (targetRt.sprite.destroyed || targetRt.legacyImageHash !== imgSig) return;
+              try {
+                const prevTex = targetRt.legacyTexture;
+                const nextTex = Texture.from(img);
+                targetRt.legacyTexture = nextTex;
+                targetRt.sprite.texture = nextTex;
+                targetRt.sprite.width = bounds.width;
+                targetRt.sprite.height = bounds.height;
+                if (prevTex && prevTex !== Texture.EMPTY) {
+                  prevTex.destroy(true);
+                }
+              } catch {
+                // ignore
               }
-            } catch {
-              // ignore
-            }
-          };
-          img.src = src;
+            };
+            img.src = src;
+          }
         }
       }
     }
@@ -209,8 +228,8 @@ export class RoofsLayer extends Container {
     for (const [key, rt] of this.roofSprites.entries()) {
       if (!activeRoofKeys.has(key)) {
         try {
-          if (rt.texture && rt.texture !== Texture.EMPTY) {
-            rt.texture.destroy(true);
+          if (rt.legacyTexture && rt.legacyTexture !== Texture.EMPTY) {
+            rt.legacyTexture.destroy(true);
           }
           rt.sprite.parent?.removeChild(rt.sprite);
           rt.sprite.destroy();
@@ -234,8 +253,8 @@ export class RoofsLayer extends Container {
   public dispose(): void {
     for (const rt of this.roofSprites.values()) {
       try {
-        if (rt.texture && rt.texture !== Texture.EMPTY) {
-          rt.texture.destroy(true);
+        if (rt.legacyTexture && rt.legacyTexture !== Texture.EMPTY) {
+          rt.legacyTexture.destroy(true);
         }
       } catch {
         // ignore

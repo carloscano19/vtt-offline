@@ -137,6 +137,16 @@ export function filterStateForRemote(game: GameState): GameState {
       if (Array.isArray(copy.statuses)) {
         copy.statuses = copy.statuses.filter((st) => st.visibleToPlayers !== false);
       }
+      // Garantizar que NUNCA viaje base64 de tejados dentro de ROOM_STATE_SYNC
+      if (copy.type === 'map' && copy.mapData?.roofs && copy.mapData.roofs.length > 0) {
+        copy.mapData = {
+          ...copy.mapData,
+          roofs: copy.mapData.roofs.map((roof) => {
+            const { image: _stripBase64, ...cleanRoof } = roof;
+            return cleanRoof;
+          })
+        };
+      }
       return copy;
     });
 
@@ -150,6 +160,37 @@ export function filterStateForRemote(game: GameState): GameState {
       ? game.deathAnimations.filter((ev) => ev.visibleToPlayers !== false)
       : []
   };
+}
+
+/**
+ * Recopila todos los `assetId` necesarios para firmar el `ROOM_ASSET_MANIFEST` de un estado filtrado:
+ * entidades visibles (mapas, tokens, objetos), tejados (`mapData.roofs[].imageAssetId`), spotlight y música activa.
+ */
+export function collectManifestAssetIdsForState(filteredGame: GameState): Set<string> {
+  const neededAssetIds = new Set<string>();
+  for (const ent of filteredGame.entities || []) {
+    if (ent.assetId) neededAssetIds.add(ent.assetId);
+    if (ent.type === 'map' && Array.isArray(ent.mapData?.roofs)) {
+      for (const roof of ent.mapData.roofs) {
+        if (roof.imageAssetId) {
+          neededAssetIds.add(roof.imageAssetId);
+        }
+      }
+    }
+  }
+
+  if (filteredGame.spotlight?.showOnPlayers && filteredGame.spotlight.assetId) {
+    neededAssetIds.add(filteredGame.spotlight.assetId);
+  }
+
+  if (filteredGame.music && filteredGame.music.currentTrackId) {
+    const track = filteredGame.music.playlist?.find((t) => t.id === filteredGame.music.currentTrackId);
+    if (track && track.assetId) {
+      neededAssetIds.add(track.assetId);
+    }
+  }
+
+  return neededAssetIds;
 }
 
 class OnlineRoomManager {
@@ -349,24 +390,8 @@ class OnlineRoomManager {
   public async signAssetsForState(filteredGame: GameState): Promise<Record<string, { url: string; mimeType?: string; type?: string; name?: string }>> {
     if (!isSupabaseConfigured() || !supabase) return {};
 
-    // 1. Extraer assetIds presentes en entidades visibles
-    const neededAssetIds = new Set<string>();
-    for (const ent of filteredGame.entities) {
-      if (ent.assetId) neededAssetIds.add(ent.assetId);
-    }
-
-    // 1b. Extraer assetId de la vista ampliada si está activa para jugadores
-    if (filteredGame.spotlight?.showOnPlayers && filteredGame.spotlight.assetId) {
-      neededAssetIds.add(filteredGame.spotlight.assetId);
-    }
-
-    // 2. Extraer assetId de la pista de música que esté sonando
-    if (filteredGame.music && filteredGame.music.currentTrackId) {
-      const track = filteredGame.music.playlist?.find((t) => t.id === filteredGame.music.currentTrackId);
-      if (track && track.assetId) {
-        neededAssetIds.add(track.assetId);
-      }
-    }
+    // 1. Extraer assetIds presentes en entidades visibles, tejados (imageAssetId), spotlight y música activa
+    const neededAssetIds = collectManifestAssetIdsForState(filteredGame);
 
     const now = Date.now();
     const manifest: Record<string, { url: string; mimeType?: string; type?: string; name?: string }> = {};

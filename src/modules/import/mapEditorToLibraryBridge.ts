@@ -7,6 +7,10 @@
 import { getAllAssets, saveAsset } from '../../db/dexie';
 import type { AssetItem } from '../../types/game';
 import { parseUVTT } from './uvttParser';
+import {
+  collectRoofAssetIdsForMap,
+  persistParsedUvttRoofAssets
+} from './roofAssets';
 import { cloudSync } from '../sync/cloudSync';
 
 const EDITOR_SOURCE_TAG_PREFIX = '__editor_map_id:';
@@ -52,7 +56,7 @@ export async function importEditorDd2vttToLibrary(params: {
     };
   }
 
-  // Mismo camino exacto que LibraryTab.tsx: parseUVTT -> AssetItem -> saveAsset -> cloudSync.enqueueUpload
+  // Mismo camino exacto que LibraryTab.tsx: parseUVTT -> extraer tejados a assets -> saveAsset -> cloudSync.enqueueUpload
   const parsed = parseUVTT(params.dd2vttJson);
 
   const isReplace = mode === 'replace' && Boolean(existingMap);
@@ -64,6 +68,16 @@ export async function importEditorDd2vttToLibrary(params: {
   if (mode === 'copy' && existingMap) {
     finalName = `${cleanName} (copia)`;
   }
+
+  // Si estamos reemplazando un mapa previo, borrar primero sus assets antiguos de tejados para no dejar huérfanos
+  if (isReplace && existingMap) {
+    const oldRoofIds = await collectRoofAssetIdsForMap(existingMap.id, existingMap);
+    for (const oldRoofId of oldRoofIds) {
+      await cloudSync.deleteAssetComplete(oldRoofId);
+    }
+  }
+
+  const mapDataWithRoofAssets = await persistParsedUvttRoofAssets(finalId, finalName, parsed);
 
   const prevTags = isReplace && Array.isArray(existingMap?.tags) ? existingMap!.tags : [];
   const tags = prevTags.includes(sourceTag) ? prevTags : [...prevTags, sourceTag];
@@ -77,7 +91,7 @@ export async function importEditorDd2vttToLibrary(params: {
     createdAt: isReplace ? existingMap!.createdAt : Date.now(),
     width: parsed.widthPx,
     height: parsed.heightPx,
-    mapData: parsed.mapData,
+    mapData: mapDataWithRoofAssets,
     tags
   };
 

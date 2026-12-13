@@ -2,10 +2,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { db, getAllAssets } from '../src/db/dexie';
+import { db, getAllAssets, getAsset } from '../src/db/dexie';
 import { parseUVTT } from '../src/modules/import/uvttParser';
 import { importEditorDd2vttToLibrary } from '../src/modules/import/mapEditorToLibraryBridge';
+import {
+  collectManifestAssetIdsForState,
+  filterStateForRemote
+} from '../src/modules/online/onlineRoomManager';
+import { loadGameFromDb } from '../src/modules/persistence/saveManager';
+import {
+  buildCloudAssetUsageList,
+  computeEndAdventureCandidates
+} from '../src/modules/sync/cloudStorageCleanup';
 import { cloudSync } from '../src/modules/sync/cloudSync';
+import * as textureCache from '../src/pixi/utils/textureCache';
+import { RoofsLayer, isRoofHiddenForEntities } from '../src/pixi/layers/RoofsLayer';
+import { useGameStore } from '../src/stores/useGameStore';
 import {
   buildDd2vttDocument,
   estimateDd2vttExportBytes,
@@ -23,7 +35,6 @@ import {
 } from '../src/modules/mapEditor/wallAndPortalEngine';
 import { createEditorLight } from '../src/modules/mapEditor/lightEngine';
 import { createPolygonRoofZone } from '../src/modules/mapEditor/roofAndLayersEngine';
-import { isRoofHiddenForEntities } from '../src/pixi/layers/RoofsLayer';
 import type { Entity } from '../src/types/entity';
 
 // PNG 1×1 válido en base64 (89 50 4E 47 ...)
@@ -192,12 +203,16 @@ describe('Editor de Mapas — Ronda 6 (Sala sobre imagen, Exportación .dd2vtt i
     expect(parsed.mapData.lights[0].color.toLowerCase()).toBe('#ff9e3d');
 
     // Tejado: contorno convertido a píxeles locales del mapa ([256..768] × [256..640] a 128 px/casilla)
+    // SIN base64 dentro de mapData.roofs (el binario viene separado en parsed.roofImageBlobs)
     expect(parsed.mapData.roofs).toHaveLength(1);
     expect(parsed.mapData.roofs![0].name).toBe('Tejado Posada');
     expect(parsed.mapData.roofs![0].contour).toHaveLength(4);
     expect(parsed.mapData.roofs![0].contour[0]).toEqual({ x: 256, y: 256 });
     expect(parsed.mapData.roofs![0].contour[2]).toEqual({ x: 768, y: 640 });
-    expect(parsed.mapData.roofs![0].image).toBe(TINY_PNG_BASE64);
+    expect(parsed.mapData.roofs![0].image).toBeUndefined();
+    expect(parsed.roofImageBlobs).toHaveLength(1);
+    expect(parsed.roofImageBlobs![0].mimeType).toBe('image/png');
+    expect(parsed.roofImageBlobs![0].blob.size).toBeGreaterThan(0);
   });
 
   it('3. Retrocompatibilidad: un .dd2vtt clásico SIN campo roofs se importa exactamente igual que antes', () => {
@@ -330,7 +345,7 @@ describe('Editor de Mapas — Ronda 6 (Sala sobre imagen, Exportación .dd2vtt i
               { x: 400, y: 300 },
               { x: 100, y: 300 }
             ],
-            image: TINY_PNG_BASE64,
+            imageAssetId: 'roof_asset_1',
             manualHidden: false
           }
         ]
@@ -403,5 +418,251 @@ describe('Editor de Mapas — Ronda 6 (Sala sobre imagen, Exportación .dd2vtt i
     expect(mapsIdx).toBeGreaterThan(0);
     expect(roofsIdx).toBeGreaterThan(mapsIdx);
     expect(playfieldIdx).toBeGreaterThan(roofsIdx);
+  });
+
+  it('6. Sync remoto ligero: filterStateForRemote con 3 tejados no contiene "data:image" ni base64, pesa < 20 KB más y firma sus imageAssetId en el manifest', () => {
+    const baseState = structuredClone(useGameStore.getState().game);
+    const mapWithoutRoofs: Entity = {
+      id: 'map_ent_1',
+      type: 'map',
+      name: 'Aldea',
+      assetId: 'map_asset_1',
+      x: 0,
+      y: 0,
+      rotation: 0,
+      scaleX: 1,
+      scaleY: 1,
+      zIndex: 0,
+      visibleToPlayers: true,
+      mapData: {
+        pixelsPerGrid: 128,
+        gridWidth: 20,
+        gridHeight: 15,
+        walls: [],
+        portals: [],
+        lights: []
+      }
+    };
+
+    // Simulamos incluso un base64 enorme (~120 KB) en `image` legado para comprobar la barrera defensiva
+    const hugeFakeBase64 = `data:image/png;base64,${'A'.repeat(120 * 1024)}`;
+    const mapWith3Roofs: Entity = {
+      ...mapWithoutRoofs,
+      mapData: {
+        ...mapWithoutRoofs.mapData!,
+        roofs: [0, 1, 2].map((idx) => ({
+          id: `roof_${idx}`,
+          name: `Casa ${idx + 1}`,
+          contour: [
+            { x: idx * 300, y: 0 },
+            { x: idx * 300 + 256, y: 0 },
+            { x: idx * 300 + 256, y: 256 },
+            { x: idx * 300, y: 256 }
+          ],
+          imageAssetId: `roof_asset_${idx}`,
+          image: hugeFakeBase64,
+          manualHidden: false
+        }))
+      }
+    };
+
+    const jsonWithout = JSON.stringify(
+      filterStateForRemote({ ...baseState, entities: [mapWithoutRoofs] })
+    );
+    const filteredWith3 = filterStateForRemote({ ...baseState, entities: [mapWith3Roofs] });
+    const jsonWith3 = JSON.stringify(filteredWith3);
+
+    expect(jsonWith3).not.toContain('data:image');
+    expect(jsonWith3).not.toContain('AAAA'.repeat(16));
+    expect(jsonWith3.length - jsonWithout.length).toBeLessThan(20 * 1024);
+
+    // Todos los assets de tejados y el mapa se firman en el manifest para jugadores remotos
+    const manifestIds = collectManifestAssetIdsForState(filteredWith3);
+    expect(manifestIds.has('map_asset_1')).toBe(true);
+    expect(manifestIds.has('roof_asset_0')).toBe(true);
+    expect(manifestIds.has('roof_asset_1')).toBe(true);
+    expect(manifestIds.has('roof_asset_2')).toBe(true);
+  });
+
+  it('7. Ida y vuelta .dd2vtt → asset propio → RoofsLayer + borrado en cascada (Biblioteca y Terminar aventura)', async () => {
+    let doc = await createAndSaveEditorMap({
+      name: 'Villa con Tejado',
+      cols: 10,
+      rows: 8,
+      pixelsPerGrid: 128
+    });
+    const roof = createPolygonRoofZone({
+      points: [
+        { x: 128, y: 128 },
+        { x: 512, y: 128 },
+        { x: 512, y: 384 },
+        { x: 128, y: 384 }
+      ],
+      assetRef: { folderId: '', relativePath: '' },
+      fillColor: '#6b3e2e',
+      name: 'Tejado Villa',
+      rotationDeg: 0,
+      scale: 1,
+      opacity: 1,
+      castShadow: true,
+      zIndex: 0
+    })!;
+    doc = { ...doc, roofs: [roof] };
+
+    const uvtt = buildDd2vttDocument(doc, {
+      imageBase64: TINY_PNG_BASE64,
+      exportPixelsPerGrid: 128,
+      roofImagesById: { [roof.id]: TINY_PNG_BASE64 }
+    });
+
+    const imported = await importEditorDd2vttToLibrary({
+      editorMapId: doc.id,
+      mapName: doc.name,
+      dd2vttJson: JSON.stringify(uvtt),
+      mode: 'check'
+    });
+    expect(imported.status).toBe('ok');
+    if (imported.status !== 'ok') return;
+
+    const mapAsset = await getAsset(imported.assetId);
+    expect(mapAsset?.mapData?.roofs).toHaveLength(1);
+    const roofAssetId = mapAsset!.mapData!.roofs![0].imageAssetId!;
+    expect(roofAssetId).toBeTruthy();
+    expect(mapAsset!.mapData!.roofs![0].image).toBeUndefined();
+
+    const storedRoofAsset = await getAsset(roofAssetId);
+    expect(storedRoofAsset?.type).toBe('image');
+    expect(storedRoofAsset?.mimeType).toBe('image/png');
+    expect(storedRoofAsset?.tags).toContain(`roof-of:${imported.assetId}`);
+
+    // RoofsLayer carga la textura del tejado desde textureCache.getTextureForAsset(imageAssetId)
+    const texSpy = vi.spyOn(textureCache, 'getTextureForAsset').mockResolvedValue(null);
+    const layer = new RoofsLayer(false);
+    const mapEntity: Entity = {
+      id: 'ent_villa',
+      type: 'map',
+      name: doc.name,
+      assetId: imported.assetId,
+      x: 0,
+      y: 0,
+      rotation: 0,
+      scaleX: 1,
+      scaleY: 1,
+      zIndex: 0,
+      visibleToPlayers: true,
+      mapData: mapAsset!.mapData
+    };
+    layer.syncEntities([mapEntity]);
+    expect(texSpy).toHaveBeenCalledWith(roofAssetId);
+    layer.dispose();
+
+    // "Terminar aventura" (sin incluir imágenes sueltas) selecciona el mapa Y su asset de tejado
+    const usageItems = buildCloudAssetUsageList(
+      [
+        {
+          id: imported.assetId,
+          name: doc.name,
+          type: 'map',
+          mime_type: 'image/png',
+          size: 500_000,
+          tags: []
+        },
+        {
+          id: roofAssetId,
+          name: `${doc.name} — Tejado Villa`,
+          type: 'image',
+          mime_type: 'image/png',
+          size: 80_000,
+          tags: ['map-roof', `roof-of:${imported.assetId}`]
+        },
+        {
+          id: 'unrelated_token',
+          name: 'Goblin',
+          type: 'image',
+          mime_type: 'image/png',
+          size: 40_000,
+          tags: []
+        }
+      ],
+      []
+    );
+    const endCandidates = computeEndAdventureCandidates(usageItems, new Set(), false);
+    const endIds = endCandidates.map((c) => c.id);
+    expect(endIds).toContain(imported.assetId);
+    expect(endIds).toContain(roofAssetId);
+    expect(endIds).not.toContain('unrelated_token');
+
+    // Borrar el mapa de la Biblioteca borra también en cascada el asset de su tejado
+    await cloudSync.deleteAssetComplete(imported.assetId);
+    expect(await getAsset(imported.assetId)).toBeUndefined();
+    expect(await getAsset(roofAssetId)).toBeUndefined();
+  });
+
+  it('8. Migración de base64 antiguo: al cargar una partida guardada con roofs[].image en base64, lo convierte a asset y elimina el base64', async () => {
+    const legacyState = structuredClone(useGameStore.getState().game);
+    legacyState.id = 'legacy_game_1';
+    legacyState.entities = [
+      {
+        id: 'legacy_map_ent',
+        type: 'map',
+        name: 'Posada Vieja',
+        assetId: 'legacy_map_asset',
+        x: 0,
+        y: 0,
+        rotation: 0,
+        scaleX: 1,
+        scaleY: 1,
+        zIndex: 0,
+        visibleToPlayers: true,
+        mapData: {
+          pixelsPerGrid: 128,
+          gridWidth: 10,
+          gridHeight: 8,
+          walls: [],
+          portals: [],
+          lights: [],
+          roofs: [
+            {
+              id: 'old_roof_1',
+              name: 'Tejado Antiguo',
+              contour: [
+                { x: 0, y: 0 },
+                { x: 256, y: 0 },
+                { x: 256, y: 256 },
+                { x: 0, y: 256 }
+              ],
+              image: `data:image/png;base64,${TINY_PNG_BASE64}`,
+              manualHidden: false
+            }
+          ]
+        }
+      }
+    ];
+
+    await db.savedGames.put({
+      id: 'legacy_game_1',
+      name: 'Partida Vieja',
+      data: legacyState,
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    });
+
+    const loaded = await loadGameFromDb('legacy_game_1');
+    expect(loaded).not.toBeNull();
+    const migratedRoof = loaded!.entities[0].mapData!.roofs![0];
+    expect(migratedRoof.image).toBeUndefined();
+    expect(migratedRoof.imageAssetId).toBeTruthy();
+
+    const createdAsset = await getAsset(migratedRoof.imageAssetId!);
+    expect(createdAsset).toBeDefined();
+    expect(createdAsset!.mimeType).toBe('image/png');
+    expect(createdAsset!.tags).toContain('roof-of:legacy_map_asset');
+
+    // También quedó persistido limpio en Dexie (sin base64)
+    const persistedRecord = await db.savedGames.get('legacy_game_1');
+    expect(persistedRecord?.data.entities[0].mapData?.roofs?.[0].image).toBeUndefined();
+    expect(persistedRecord?.data.entities[0].mapData?.roofs?.[0].imageAssetId).toBe(
+      migratedRoof.imageAssetId
+    );
   });
 });

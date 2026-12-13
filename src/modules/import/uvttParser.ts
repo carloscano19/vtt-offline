@@ -2,6 +2,13 @@ import { UVTTData } from '../../types/uvtt';
 import { MapData, MapWall, MapPortal, MapLight, MapRoof } from '../../types/entity';
 import { parseColor, colorToHex } from '../../utils/color';
 
+export interface ParsedUVTTRoofBlob {
+  roofId: string;
+  name: string;
+  blob: Blob;
+  mimeType: string;
+}
+
 export interface ParsedUVTTResult {
   imageBlob: Blob;
   mimeType: string;
@@ -11,6 +18,8 @@ export interface ParsedUVTTResult {
   widthPx: number;
   heightPx: number;
   mapData: MapData;
+  /** Blobs binarios de cada tejado para guardarlos como assets propios (nunca base64 en mapData). */
+  roofImageBlobs?: ParsedUVTTRoofBlob[];
 }
 
 /**
@@ -158,22 +167,33 @@ export function parseUVTT(jsonString: string): ParsedUVTTResult {
     }
   }
 
-  // Campo de extensión opcional "roofs": tejados ocultables recortados en PNG base64
+  // Campo de extensión opcional "roofs": tejados ocultables recortados en PNG base64.
+  // Se extraen como blobs binarios (`roofImageBlobs`) para guardarlos como assets propios;
+  // en `mapData.roofs` NO se deja base64.
   const roofs: MapRoof[] = [];
+  const roofImageBlobs: ParsedUVTTRoofBlob[] = [];
   if (Array.isArray(data.roofs)) {
     for (let rIdx = 0; rIdx < data.roofs.length; rIdx++) {
       const roof = data.roofs[rIdx];
       if (!roof || !Array.isArray(roof.contour) || roof.contour.length < 3 || !roof.image) {
         continue;
       }
+      const roofId = roof.id || `roof_${rIdx}`;
+      const roofName = roof.name || `Tejado ${rIdx + 1}`;
+      const { blob: roofBlob, mimeType: roofMime } = base64ToBlob(roof.image, 'image/png');
+      roofImageBlobs.push({
+        roofId,
+        name: roofName,
+        blob: roofBlob,
+        mimeType: roofMime
+      });
       roofs.push({
-        id: roof.id || `roof_${rIdx}`,
-        name: roof.name || `Tejado ${rIdx + 1}`,
+        id: roofId,
+        name: roofName,
         contour: roof.contour.map((pt) => ({
           x: (pt.x - originX) * ppg,
           y: (pt.y - originY) * ppg
         })),
-        image: roof.image,
         manualHidden: false
       });
     }
@@ -199,6 +219,7 @@ export function parseUVTT(jsonString: string): ParsedUVTTResult {
     gridHeight,
     widthPx,
     heightPx,
-    mapData
+    mapData,
+    ...(roofImageBlobs.length > 0 ? { roofImageBlobs } : {})
   };
 }

@@ -48,6 +48,9 @@ export function isInternalMetadataTag(tag: string): boolean {
   return (
     tag === ASSET_PROTECTED_TAG ||
     tag === ASSET_AUTO_DISMISSED_TAG ||
+    tag === 'map-roof' ||
+    tag.startsWith('roof-of:') ||
+    tag.startsWith('__editor_map_id:') ||
     tag.startsWith('sfx-cat:')
   );
 }
@@ -216,11 +219,24 @@ export function buildLibraryAssetUsageIndex(
     if (Array.isArray(currentGame.entities)) {
       for (const ent of currentGame.entities) {
         const assetId = typeof ent?.assetId === 'string' ? ent.assetId.trim() : '';
-        if (!assetId) continue;
-        const entry = getOrCreate(assetId);
-        entry.onBoard = true;
-        if (ent.id && !entry.boardEntityIds.includes(ent.id)) {
-          entry.boardEntityIds.push(ent.id);
+        if (assetId) {
+          const entry = getOrCreate(assetId);
+          entry.onBoard = true;
+          if (ent.id && !entry.boardEntityIds.includes(ent.id)) {
+            entry.boardEntityIds.push(ent.id);
+          }
+        }
+        if (ent?.type === 'map' && Array.isArray(ent.mapData?.roofs)) {
+          for (const roof of ent.mapData.roofs) {
+            const rId = typeof roof?.imageAssetId === 'string' ? roof.imageAssetId.trim() : '';
+            if (rId) {
+              const rEntry = getOrCreate(rId);
+              rEntry.onBoard = true;
+              if (ent.id && !rEntry.boardEntityIds.includes(ent.id)) {
+                rEntry.boardEntityIds.push(ent.id);
+              }
+            }
+          }
         }
       }
     }
@@ -245,6 +261,12 @@ export function buildLibraryAssetUsageIndex(
       for (const ent of g.entities) {
         const assetId = typeof ent?.assetId === 'string' ? ent.assetId.trim() : '';
         if (assetId) seenInThisGame.add(assetId);
+        if (ent?.type === 'map' && Array.isArray(ent.mapData?.roofs)) {
+          for (const roof of ent.mapData.roofs) {
+            const rId = typeof roof?.imageAssetId === 'string' ? roof.imageAssetId.trim() : '';
+            if (rId) seenInThisGame.add(rId);
+          }
+        }
       }
     }
     if (Array.isArray(g.music?.playlist)) {

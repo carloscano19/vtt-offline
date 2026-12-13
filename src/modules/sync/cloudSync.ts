@@ -1,6 +1,6 @@
 import { supabase } from '../supabase/supabaseClient';
 import { authManager } from '../auth/authManager';
-import { db, saveAsset, deleteAsset as deleteLocalAsset, getAllAssets } from '../../db/dexie';
+import { db, saveAsset, deleteAsset as deleteLocalAsset, getAllAssets, getAsset } from '../../db/dexie';
 import { AssetItem, AssetType, GameState } from '../../types/game';
 import { invalidateCachedTexture } from '../../pixi/utils/textureCache';
 import { syncChannel } from './syncChannel';
@@ -613,9 +613,34 @@ class CloudSyncManager {
   }
 
   /**
-   * Elimina un asset tanto en local como en la nube
+   * Elimina un asset tanto en local como en la nube.
+   * Si es un mapa con tejados vinculados (`mapData.roofs[].imageAssetId` o etiqueta `roof-of:<id>`),
+   * borra también en cascada los assets de sus tejados.
    */
   public async deleteAssetComplete(assetId: string): Promise<void> {
+    // 0. Si es un mapa, localizar sus assets de tejado antes de borrarlo
+    const linkedRoofAssetIds = new Set<string>();
+    try {
+      const localAsset = await getAsset(assetId);
+      if (localAsset?.type === 'map') {
+        if (Array.isArray(localAsset.mapData?.roofs)) {
+          for (const roof of localAsset.mapData.roofs) {
+            if (roof.imageAssetId) linkedRoofAssetIds.add(roof.imageAssetId);
+          }
+        }
+        const roofTag = `roof-of:${assetId}`;
+        const allLocal = await getAllAssets();
+        for (const candidate of allLocal) {
+          if (candidate.tags?.includes(roofTag)) {
+            linkedRoofAssetIds.add(candidate.id);
+          }
+        }
+        linkedRoofAssetIds.delete(assetId);
+      }
+    } catch {
+      // ignore lookup error
+    }
+
     // 1. Quitar de la cola de subida si estaba pendiente
     this.uploadQueue = this.uploadQueue.filter((id) => id !== assetId);
     this.saveQueueToStorage();
@@ -644,6 +669,11 @@ class CloudSyncManager {
       } catch (cloudErr) {
         console.warn(`[cloudSync] Error al borrar de la nube el asset ${assetId}:`, cloudErr);
       }
+    }
+
+    // 4. Borrar en cascada los assets de tejados asociados a este mapa
+    for (const roofAssetId of linkedRoofAssetIds) {
+      await this.deleteAssetComplete(roofAssetId);
     }
   }
 

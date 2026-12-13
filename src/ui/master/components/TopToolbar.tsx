@@ -48,6 +48,7 @@ import { onlineRoomManager } from '../../../modules/online/onlineRoomManager';
 import { useUIStore, ActiveTool } from '../../../stores/useUIStore';
 import { useGameStore } from '../../../stores/useGameStore';
 import { parseUVTT } from '../../../modules/import/uvttParser';
+import { persistParsedUvttRoofAssets } from '../../../modules/import/roofAssets';
 import { saveAsset } from '../../../db/dexie';
 import { AssetItem, AmbientPreset } from '../../../types/game';
 import { Entity } from '../../../types/entity';
@@ -267,15 +268,23 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
           const parsed = parseUVTT(text);
 
           const assetId = `map_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+          const mapName = name.replace(/\.[^/.]+$/, '');
+          const mapDataWithRoofAssets = await persistParsedUvttRoofAssets(
+            assetId,
+            mapName,
+            parsed
+          );
+          parsed.mapData = mapDataWithRoofAssets;
           const asset: AssetItem = {
             id: assetId,
-            name: name.replace(/\.[^/.]+$/, ''),
+            name: mapName,
             type: 'map',
             mimeType: parsed.mimeType,
             blob: parsed.imageBlob,
             createdAt: Date.now(),
             width: parsed.widthPx,
-            height: parsed.heightPx
+            height: parsed.heightPx,
+            mapData: mapDataWithRoofAssets
           };
 
           await saveAsset(asset);
