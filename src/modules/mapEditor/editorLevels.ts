@@ -112,6 +112,50 @@ export function resolveLevelFromShortcutKey(key: string): EditorLevelId | null {
   return null;
 }
 
+export type BrushEraserToggleResult =
+  | { kind: 'switch_tool'; nextTool: MapEditorToolId }
+  | { kind: 'set_floor_mode'; nextMode: 'paint' | 'erase' }
+  | { kind: 'set_liquid_mode'; nextMode: 'paint' | 'erase' }
+  | { kind: 'set_object_mode'; nextMode: 'paint' | 'erase' }
+  | null;
+
+/**
+ * Resuelve qué hace la tecla `E` al alternar Pincel / Goma en todos los pinceles:
+ * terreno, suelos, líquidos, objetos (modo Sembrar) y cuevas.
+ */
+export function resolveBrushEraserToggle(
+  activeTool: MapEditorToolId,
+  modes: {
+    floorMode?: 'paint' | 'erase';
+    liquidMode?: 'paint' | 'erase';
+    objectMode?: 'paint' | 'erase';
+  }
+): BrushEraserToggleResult {
+  if (activeTool === 'terrain_brush') return { kind: 'switch_tool', nextTool: 'terrain_erase' };
+  if (activeTool === 'terrain_erase') return { kind: 'switch_tool', nextTool: 'terrain_brush' };
+  if (activeTool === 'cave_brush') return { kind: 'switch_tool', nextTool: 'cave_erase' };
+  if (activeTool === 'cave_erase') return { kind: 'switch_tool', nextTool: 'cave_brush' };
+  if (activeTool === 'floor_brush') {
+    return {
+      kind: 'set_floor_mode',
+      nextMode: modes.floorMode === 'erase' ? 'paint' : 'erase'
+    };
+  }
+  if (activeTool === 'liquid_brush') {
+    return {
+      kind: 'set_liquid_mode',
+      nextMode: modes.liquidMode === 'erase' ? 'paint' : 'erase'
+    };
+  }
+  if (activeTool === 'object_brush') {
+    return {
+      kind: 'set_object_mode',
+      nextMode: modes.objectMode === 'erase' ? 'paint' : 'erase'
+    };
+  }
+  return null;
+}
+
 export function getObjectLayerForLevel(level: EditorLevelId): EditorObjectLayer {
   return level === 2 ? 'exterior' : 'interior';
 }

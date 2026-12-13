@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { BrickWall, Copy, Crosshair, MousePointer2, Paintbrush, RotateCw, Trash2 } from 'lucide-react';
+import { BrickWall, Copy, Crosshair, Eraser, MousePointer2, Paintbrush, RotateCw, Trash2 } from 'lucide-react';
 import type { EditorAssetRecord } from '../../db/dexie';
 import type {
   EditorObjectInstance,
@@ -170,11 +170,43 @@ export const ObjectBrushPanelSection: React.FC<ObjectBrushPanelSectionProps> = (
             <span>Editar</span>
           </button>
         </div>
+        {activeTool === 'object_brush' && (
+          <div className="grid grid-cols-2 gap-1 pt-0.5">
+            <button
+              type="button"
+              onClick={() => onChangeSettings({ mode: 'paint' })}
+              className={`py-1.5 px-2 rounded-lg border flex items-center justify-center gap-1 text-[11px] font-semibold cursor-pointer transition-colors ${
+                (settings.mode ?? 'paint') === 'paint'
+                  ? 'bg-emerald-600/40 border-emerald-400 text-white'
+                  : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
+              }`}
+              title="Pincel de siembra (tecla E alterna con Goma)"
+            >
+              <Paintbrush className="w-3.5 h-3.5 shrink-0" />
+              <span>Pincel</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeSettings({ mode: 'erase' })}
+              className={`py-1.5 px-2 rounded-lg border flex items-center justify-center gap-1 text-[11px] font-semibold cursor-pointer transition-colors ${
+                settings.mode === 'erase'
+                  ? 'bg-rose-600/45 border-rose-400 text-white'
+                  : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
+              }`}
+              title="Goma de objetos en el radio del pincel (tecla E alterna)"
+            >
+              <Eraser className="w-3.5 h-3.5 shrink-0" />
+              <span>Goma (E)</span>
+            </button>
+          </div>
+        )}
         <p className="text-[10px] text-slate-400 leading-snug">
           {activeTool === 'object_place'
             ? 'Clic coloca 1 pieza a tamaño nativo · Mantén pulsado y arrastra al colocar para girarla.'
             : activeTool === 'object_brush'
-            ? 'Clic coloca 1 objeto · Arrastra para sembrar grupos dentro del círculo ([ / ] ajusta el radio).'
+            ? settings.mode === 'erase'
+              ? 'Modo Goma: clic o arrastra para borrar objetos dentro del círculo · Tecla E vuelve a Pincel.'
+              : 'Clic coloca 1 objeto · Arrastra para sembrar grupos dentro del círculo · Tecla E alterna Goma · [ / ] radio.'
             : 'Clic o arrastra una caja para seleccionar · Q/E giran · Ctrl+D duplica · Supr borra.'}
         </p>
       </div>

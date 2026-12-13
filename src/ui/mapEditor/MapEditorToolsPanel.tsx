@@ -1130,6 +1130,35 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
             {/* Controles del Pincel libre de Suelos */}
             {activeTool === 'floor_brush' ? (
               <div className="space-y-2.5 rounded-lg bg-slate-950/70 border border-slate-800 p-2.5">
+                <div className="grid grid-cols-2 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onChangeFloorBrushSettings({ mode: 'paint' })}
+                    className={`py-1.5 px-2 rounded-lg border flex items-center justify-center gap-1.5 text-[11px] font-semibold cursor-pointer transition-colors ${
+                      (floorBrushSettings.mode ?? 'paint') === 'paint'
+                        ? 'bg-indigo-600/45 border-indigo-400 text-white'
+                        : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
+                    }`}
+                    title="Pintar suelo (tecla E alterna con Goma)"
+                  >
+                    <Paintbrush className="w-3.5 h-3.5 shrink-0" />
+                    <span>Pincel</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeFloorBrushSettings({ mode: 'erase' })}
+                    className={`py-1.5 px-2 rounded-lg border flex items-center justify-center gap-1.5 text-[11px] font-semibold cursor-pointer transition-colors ${
+                      floorBrushSettings.mode === 'erase'
+                        ? 'bg-rose-600/45 border-rose-400 text-white'
+                        : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
+                    }`}
+                    title="Goma de suelos (tecla E alterna con Pincel)"
+                  >
+                    <Eraser className="w-3.5 h-3.5 shrink-0" />
+                    <span>Goma (E)</span>
+                  </button>
+                </div>
+
                 <div className="space-y-1">
                   <div className="flex justify-between text-[11px]">
                     <span className="text-slate-300">Tamaño ([ / ])</span>
@@ -2218,6 +2247,35 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
 
                 {/* Controles del pincel de líquidos */}
                 <div className="space-y-2.5 rounded-lg bg-slate-950/75 border border-slate-800 p-2.5">
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onChangeLiquidBrushSettings({ mode: 'paint' })}
+                      className={`py-1.5 px-2 rounded-lg border flex items-center justify-center gap-1.5 text-[11px] font-semibold cursor-pointer transition-colors ${
+                        (liquidBrushSettings.mode ?? 'paint') === 'paint'
+                          ? 'bg-cyan-600/45 border-cyan-400 text-white'
+                          : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
+                      }`}
+                      title="Pintar líquido (tecla E alterna con Goma)"
+                    >
+                      <Paintbrush className="w-3.5 h-3.5 shrink-0" />
+                      <span>Pincel</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeLiquidBrushSettings({ mode: 'erase' })}
+                      className={`py-1.5 px-2 rounded-lg border flex items-center justify-center gap-1.5 text-[11px] font-semibold cursor-pointer transition-colors ${
+                        liquidBrushSettings.mode === 'erase'
+                          ? 'bg-rose-600/45 border-rose-400 text-white'
+                          : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
+                      }`}
+                      title="Goma de líquidos (tecla E alterna con Pincel)"
+                    >
+                      <Eraser className="w-3.5 h-3.5 shrink-0" />
+                      <span>Goma (E)</span>
+                    </button>
+                  </div>
+
                   <div className="space-y-1">
                     <div className="flex justify-between text-[11px]">
                       <span className="text-slate-300">Tamaño ([ / ])</span>

@@ -118,7 +118,8 @@ import {
 import { localEditorTextureLoader } from '../../modules/mapEditor/localEditorTextureLoader';
 import {
   FirstStepsGuideState,
-  getObjectLayerForLevel
+  getObjectLayerForLevel,
+  resolveBrushEraserToggle
 } from '../../modules/mapEditor/editorLevels';
 import {
   createObjectRoofZone,
@@ -189,6 +190,7 @@ import {
   deleteObjectsByIds,
   duplicateObjects,
   eraseFloorTileAtCell,
+  eraseObjectsInRadius,
   findObjectsInSelectionBox,
   findTopmostObjectAt,
   getObjectGizmoHandles,
@@ -252,6 +254,7 @@ export interface FloorBrushSettings {
   sizeCells: number;
   hardness: number;
   opacity: number;
+  mode?: 'paint' | 'erase';
 }
 
 export interface LiquidBrushSettings {
@@ -259,6 +262,7 @@ export interface LiquidBrushSettings {
   sizeCells: number;
   hardness: number;
   opacity: number;
+  mode?: 'paint' | 'erase';
 }
 
 export interface LightDraftSettings {
@@ -394,6 +398,9 @@ export interface MapEditorCanvasProps {
   onChangeFloorBrushSize?: (nextSizeCells: number) => void;
   onChangeLiquidBrushSize?: (nextSizeCells: number) => void;
   onChangeObjectBrushRadius?: (nextRadiusCells: number) => void;
+  onChangeFloorBrushMode?: (mode: 'paint' | 'erase') => void;
+  onChangeLiquidBrushMode?: (mode: 'paint' | 'erase') => void;
+  onChangeObjectBrushMode?: (mode: 'paint' | 'erase') => void;
   indexedAssetDimensions?: Readonly<Record<string, { width: number; height: number }>>;
   wandSettings?: WallWandSettings;
   onChangeWandSettings?: (patch: Partial<WallWandSettings>) => void;
@@ -564,6 +571,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   onChangeFloorBrushSize,
   onChangeLiquidBrushSize,
   onChangeObjectBrushRadius,
+  onChangeFloorBrushMode,
+  onChangeLiquidBrushMode,
+  onChangeObjectBrushMode,
   indexedAssetDimensions,
   wandSettings = DEFAULT_WALL_WAND_SETTINGS,
   onChangeWandSettings,
@@ -863,6 +873,11 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const objectStrokeRef = useRef<{
     scatterState: LiveObjectScatterState;
     liveObjects: EditorObjectInstance[];
+  } | null>(null);
+
+  const objectEraseDragRef = useRef<{
+    liveObjects: EditorObjectInstance[];
+    pushedUndo: boolean;
   } | null>(null);
 
   const objectPlaceDragRef = useRef<{
@@ -2460,12 +2475,17 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           obs.minSpacingPx * 0.45,
           (obs.brushRadiusCells ?? 2.5) * doc.pixelsPerGrid
         );
+        const isErasingObj = obs.mode === 'erase' || altRef.current || Boolean(objectEraseDragRef.current);
+        const ringColor = isErasingObj ? 0xfb7185 : 0x34d399;
+        const fillColor = isErasingObj ? 0xe11d48 : 0x10b981;
         g.circle(hoverWorldRef.current.x, hoverWorldRef.current.y, radiusWorld);
-        g.fill({ color: 0x10b981, alpha: 0.06 });
-        g.stroke({ color: 0x34d399, width: invStroke * 1.15, alpha: 0.82 });
-        // Anillo interior sutil que indica la zona de mayor densidad central
-        g.circle(hoverWorldRef.current.x, hoverWorldRef.current.y, radiusWorld * 0.45);
-        g.stroke({ color: 0x34d399, width: invStroke * 0.65, alpha: 0.35 });
+        g.fill({ color: fillColor, alpha: isErasingObj ? 0.12 : 0.06 });
+        g.stroke({ color: ringColor, width: invStroke * 1.2, alpha: 0.88 });
+        if (!isErasingObj) {
+          // Anillo interior sutil que indica la zona de mayor densidad central
+          g.circle(hoverWorldRef.current.x, hoverWorldRef.current.y, radiusWorld * 0.45);
+          g.stroke({ color: 0x34d399, width: invStroke * 0.65, alpha: 0.35 });
+        }
       }
     }
 
@@ -2473,7 +2493,10 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       if (tool === 'liquid_brush') {
         const radiusWorld = (liquidBrushRef.current.sizeCells * doc.pixelsPerGrid) / 2;
         const innerR = radiusWorld * (0.08 + liquidBrushRef.current.hardness * 0.84);
-        const isErasingPreview = altRef.current || liquidPaintingRef.current?.mode === 'erase';
+        const isErasingPreview =
+          liquidBrushRef.current.mode === 'erase' ||
+          altRef.current ||
+          liquidPaintingRef.current?.mode === 'erase';
         const presetHex = LIQUID_PRESETS[liquidBrushRef.current.liquidType].swatchHex;
         const parsedHex = Number.parseInt(presetHex.replace('#', ''), 16) || 0x0284c7;
         const color = isErasingPreview ? 0xfb7185 : parsedHex;
@@ -2488,7 +2511,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         const radiusWorld = (floorBrushRef.current.sizeCells * doc.pixelsPerGrid) / 2;
         const innerR = radiusWorld * (0.04 + floorBrushRef.current.hardness * 0.88);
         const isErasingPreview =
-          altRef.current || floorBrushPaintingRef.current?.mode === 'erase';
+          floorBrushRef.current.mode === 'erase' ||
+          altRef.current ||
+          floorBrushPaintingRef.current?.mode === 'erase';
 
         if (!isErasingPreview && previewContainer && previewTiling && previewMask) {
           const floorRef = patternSettingsRef.current.assetRef;
@@ -4461,6 +4486,35 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         }
       }
 
+      // Tecla E: alternar Pincel / Goma en todos los pinceles (terreno, suelos, líquidos, objetos Sembrar, cuevas)
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'e') {
+        const toggle = resolveBrushEraserToggle(activeToolRef.current, {
+          floorMode: floorBrushRef.current.mode,
+          liquidMode: liquidBrushRef.current.mode,
+          objectMode: objectBrushSettingsRef.current.mode
+        });
+        if (toggle) {
+          e.preventDefault();
+          if (toggle.kind === 'switch_tool') {
+            onSelectTool?.(toggle.nextTool);
+          } else if (toggle.kind === 'set_floor_mode') {
+            floorBrushRef.current = { ...floorBrushRef.current, mode: toggle.nextMode };
+            onChangeFloorBrushMode?.(toggle.nextMode);
+          } else if (toggle.kind === 'set_liquid_mode') {
+            liquidBrushRef.current = { ...liquidBrushRef.current, mode: toggle.nextMode };
+            onChangeLiquidBrushMode?.(toggle.nextMode);
+          } else if (toggle.kind === 'set_object_mode') {
+            objectBrushSettingsRef.current = {
+              ...objectBrushSettingsRef.current,
+              mode: toggle.nextMode
+            };
+            onChangeObjectBrushMode?.(toggle.nextMode);
+          }
+          redrawOverlay();
+          return;
+        }
+      }
+
       if (e.code === 'Space') {
         if (!spaceRef.current) {
           spaceRef.current = true;
@@ -5282,7 +5336,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
     // ── PINCEL DE LÍQUIDOS PROCEDURALES (Nivel 6: agua, lava, ácido, arenas movedizas) ──
     if (tool === 'liquid_brush') {
-      const isErase = e.button === 2 || (e.button === 0 && e.altKey);
+      const isErase =
+        liquidBrushRef.current.mode === 'erase' || e.button === 2 || (e.button === 0 && e.altKey);
       if (e.button !== 0 && e.button !== 2) return;
       if (e.button === 2) e.preventDefault();
       if (!doc.liquid) {
@@ -5321,7 +5376,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
     // ── PINCEL LIBRE DE SUELOS (Nivel 3: clic izquierdo pinta con bordes suaves; clic derecho o Alt borra) ──
     if (tool === 'floor_brush') {
-      const isErase = e.button === 2 || (e.button === 0 && e.altKey);
+      const isErase =
+        floorBrushRef.current.mode === 'erase' || e.button === 2 || (e.button === 0 && e.altKey);
       if (e.button !== 0 && e.button !== 2) return;
       if (e.button === 2) e.preventDefault();
       if (!isErase && !hasExpectedTextureAsset(patternSettingsRef.current.assetRef)) {
@@ -5430,15 +5486,32 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       return;
     }
 
-    // ── CLIC DERECHO EN PINCEL DE OBJETOS: borra el objeto bajo el cursor en el nivel activo ──
-    if (tool === 'object_brush' && e.button === 2) {
-      e.preventDefault();
+    // ── GOMA / CLIC DERECHO EN PINCEL DE OBJETOS: borra objetos en el radio del pincel en el nivel activo ──
+    if (
+      tool === 'object_brush' &&
+      (e.button === 2 ||
+        (e.button === 0 && (objectBrushSettingsRef.current.mode === 'erase' || e.altKey)))
+    ) {
+      if (e.button === 2) e.preventDefault();
+      const obs = objectBrushSettingsRef.current;
       const layer = getActiveObjectLayer();
-      const hit = findTopmostObjectAt(doc.objects || [], rawWorld.x, rawWorld.y, layer);
-      if (hit) {
-        onObjectsChange(deleteObjectsByIds(doc.objects || [], [hit.id]), true);
-        redrawOverlay();
+      const radiusWorld = Math.max(
+        obs.minSpacingPx * 0.45,
+        (obs.brushRadiusCells ?? 2.5) * doc.pixelsPerGrid
+      );
+      e.currentTarget.setPointerCapture(e.pointerId);
+      const res = eraseObjectsInRadius(doc.objects || [], rawWorld.x, rawWorld.y, radiusWorld, layer);
+      let pushedUndo = false;
+      if (res.removedCount > 0) {
+        onBeforeMutate();
+        pushedUndo = true;
+        onObjectsChange(res.objects, false);
       }
+      objectEraseDragRef.current = {
+        liveObjects: res.objects,
+        pushedUndo
+      };
+      redrawOverlay();
       return;
     }
 
@@ -6398,6 +6471,27 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       return;
     }
 
+    if (objectEraseDragRef.current) {
+      const drag = objectEraseDragRef.current;
+      const obs = objectBrushSettingsRef.current;
+      const layer = getActiveObjectLayer();
+      const radiusWorld = Math.max(
+        obs.minSpacingPx * 0.45,
+        (obs.brushRadiusCells ?? 2.5) * doc.pixelsPerGrid
+      );
+      const res = eraseObjectsInRadius(drag.liveObjects, rawWorld.x, rawWorld.y, radiusWorld, layer);
+      if (res.removedCount > 0) {
+        if (!drag.pushedUndo) {
+          onBeforeMutate();
+          drag.pushedUndo = true;
+        }
+        drag.liveObjects = res.objects;
+        onObjectsChange(res.objects, false);
+      }
+      redrawOverlay();
+      return;
+    }
+
     if (objectStrokeRef.current) {
       const stroke = objectStrokeRef.current;
       const obs = objectBrushSettingsRef.current;
@@ -6786,6 +6880,12 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
     if (lightDragRef.current) {
       lightDragRef.current = null;
+      redrawOverlay();
+      return;
+    }
+
+    if (objectEraseDragRef.current) {
+      objectEraseDragRef.current = null;
       redrawOverlay();
       return;
     }

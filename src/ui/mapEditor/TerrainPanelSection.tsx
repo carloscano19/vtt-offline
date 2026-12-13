@@ -266,10 +266,10 @@ export const TerrainPanelSection: React.FC<TerrainPanelSectionProps> = ({
           <div className="grid grid-cols-4 gap-1">
             {(
               [
-                { id: 'terrain_brush', label: 'Pincel', icon: Paintbrush },
-                { id: 'terrain_erase', label: 'Goma', icon: Eraser },
-                { id: 'terrain_fill', label: 'Relleno', icon: PaintBucket },
-                { id: 'terrain_eyedropper', label: 'Gotas', icon: Pipette }
+                { id: 'terrain_brush', label: 'Pincel', title: 'Pincel de terreno (E alterna con Goma)', icon: Paintbrush },
+                { id: 'terrain_erase', label: 'Goma (E)', title: 'Goma: vuelve al suelo base (tecla E alterna)', icon: Eraser },
+                { id: 'terrain_fill', label: 'Relleno', title: 'Rellenar todo el mapa', icon: PaintBucket },
+                { id: 'terrain_eyedropper', label: 'Gotas', title: 'Cuentagotas de ranura', icon: Pipette }
               ] as const
             ).map((item) => {
               const Icon = item.icon;
@@ -278,10 +278,13 @@ export const TerrainPanelSection: React.FC<TerrainPanelSectionProps> = ({
                 <button
                   key={item.id}
                   type="button"
+                  title={item.title}
                   onClick={() => onSelectTool(item.id)}
                   className={`py-1.5 px-1 rounded-lg border flex flex-col items-center gap-0.5 text-[10px] font-semibold cursor-pointer transition-colors ${
                     active
-                      ? 'bg-sky-600/35 border-sky-400 text-white'
+                      ? item.id === 'terrain_erase'
+                        ? 'bg-rose-600/40 border-rose-400 text-white'
+                        : 'bg-sky-600/35 border-sky-400 text-white'
                       : 'bg-slate-950/70 border-slate-800 text-slate-400 hover:text-white hover:border-slate-600'
                   }`}
                 >

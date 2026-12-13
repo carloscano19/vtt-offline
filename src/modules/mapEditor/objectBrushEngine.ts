@@ -38,6 +38,8 @@ export interface ObjectBrushSettings {
   opacity: number;
   /** Tamaño base por defecto en px si no se conocen todavía las dimensiones naturales de la imagen. */
   defaultSizePx: number;
+  /** Modo del pincel de siembra: 'paint' (sembrar) o 'erase' (goma). */
+  mode?: 'paint' | 'erase';
 }
 
 export const DEFAULT_OBJECT_BRUSH_SETTINGS: ObjectBrushSettings = {
@@ -51,7 +53,8 @@ export const DEFAULT_OBJECT_BRUSH_SETTINGS: ObjectBrushSettings = {
   randomFlip: true,
   castShadow: true,
   opacity: 1,
-  defaultSizePx: 256
+  defaultSizePx: 256,
+  mode: 'paint'
 };
 
 export const OBJECT_BRUSH_RADIUS_MIN_CELLS = 0.5;
@@ -739,4 +742,38 @@ export function eraseFloorTileAtCell(
   const existingIdx = tiles.findIndex((t) => t.col === col && t.row === row);
   if (existingIdx < 0) return tiles as EditorFloorTileCell[];
   return tiles.filter((_, idx) => idx !== existingIdx);
+}
+
+/**
+ * Borra todos los objetos de la capa `layer` cuyo centro cae dentro de `radiusWorld` del punto `(cx, cy)`.
+ * Si ninguno tiene su centro dentro del radio, comprueba también si el cursor está sobre un objeto grande.
+ */
+export function eraseObjectsInRadius(
+  objects: readonly EditorObjectInstance[],
+  cx: number,
+  cy: number,
+  radiusWorld: number,
+  layer?: EditorObjectLayer
+): { objects: EditorObjectInstance[]; removedCount: number } {
+  const r2 = Math.max(1, radiusWorld) * Math.max(1, radiusWorld);
+  const toRemove = new Set<string>();
+  for (const obj of objects) {
+    if (layer && obj.layer !== layer) continue;
+    const dx = obj.x - cx;
+    const dy = obj.y - cy;
+    if (dx * dx + dy * dy <= r2) {
+      toRemove.add(obj.id);
+    }
+  }
+  if (toRemove.size === 0) {
+    const hit = findTopmostObjectAt(objects, cx, cy, layer);
+    if (hit) toRemove.add(hit.id);
+  }
+  if (toRemove.size === 0) {
+    return { objects: objects as EditorObjectInstance[], removedCount: 0 };
+  }
+  return {
+    objects: objects.filter((o) => !toRemove.has(o.id)),
+    removedCount: toRemove.size
+  };
 }

@@ -3,6 +3,9 @@ import {
   computeGridCalibrationFromDimensions,
   detectGridFromImageRgba
 } from '../src/modules/mapEditor/imageMapEngine';
+import { resolveBrushEraserToggle } from '../src/modules/mapEditor/editorLevels';
+import { eraseObjectsInRadius } from '../src/modules/mapEditor/objectBrushEngine';
+import type { EditorObjectInstance } from '../src/types/mapEditor';
 
 /** Generador pseudoaleatorio determinista (LCG) para ruido y texturas reproducibles. */
 function makeRng(seed: number): () => number {
@@ -175,5 +178,100 @@ describe('Editor de Mapas Ronda 7 — Detección automática de cuadrícula y Pl
     expect(res.offsetY).toBe(0);
     expect(res.deltaOffsetX).toBe(-12);
     expect(res.deltaOffsetY).toBe(8);
+  });
+});
+
+describe('Editor de Mapas Ronda 7 — Pincel / Goma y tecla E en todos los pinceles', () => {
+  it('tecla E alterna Pincel <-> Goma en terreno, suelos, líquidos, objetos (Sembrar) y cuevas', () => {
+    expect(resolveBrushEraserToggle('terrain_brush', {})).toEqual({
+      kind: 'switch_tool',
+      nextTool: 'terrain_erase'
+    });
+    expect(resolveBrushEraserToggle('terrain_erase', {})).toEqual({
+      kind: 'switch_tool',
+      nextTool: 'terrain_brush'
+    });
+    expect(resolveBrushEraserToggle('floor_brush', { floorMode: 'paint' })).toEqual({
+      kind: 'set_floor_mode',
+      nextMode: 'erase'
+    });
+    expect(resolveBrushEraserToggle('floor_brush', { floorMode: 'erase' })).toEqual({
+      kind: 'set_floor_mode',
+      nextMode: 'paint'
+    });
+    expect(resolveBrushEraserToggle('liquid_brush', { liquidMode: 'paint' })).toEqual({
+      kind: 'set_liquid_mode',
+      nextMode: 'erase'
+    });
+    expect(resolveBrushEraserToggle('liquid_brush', { liquidMode: 'erase' })).toEqual({
+      kind: 'set_liquid_mode',
+      nextMode: 'paint'
+    });
+    expect(resolveBrushEraserToggle('object_brush', { objectMode: 'paint' })).toEqual({
+      kind: 'set_object_mode',
+      nextMode: 'erase'
+    });
+    expect(resolveBrushEraserToggle('object_brush', { objectMode: 'erase' })).toEqual({
+      kind: 'set_object_mode',
+      nextMode: 'paint'
+    });
+    expect(resolveBrushEraserToggle('object_select', {})).toBeNull();
+  });
+
+  it('goma de objetos en modo Sembrar borra solo los objetos del nivel activo dentro del radio', () => {
+    const objs: EditorObjectInstance[] = [
+      {
+        id: 'tree-1',
+        layer: 'exterior',
+        assetRef: { folderId: 'f1', relativePath: 'tree.png' },
+        x: 100,
+        y: 100,
+        baseWidthPx: 128,
+        baseHeightPx: 128,
+        scale: 1,
+        rotationRad: 0,
+        flipX: false,
+        flipY: false,
+        castShadow: true,
+        opacity: 1,
+        zIndex: 0
+      },
+      {
+        id: 'tree-far',
+        layer: 'exterior',
+        assetRef: { folderId: 'f1', relativePath: 'tree.png' },
+        x: 600,
+        y: 600,
+        baseWidthPx: 128,
+        baseHeightPx: 128,
+        scale: 1,
+        rotationRad: 0,
+        flipX: false,
+        flipY: false,
+        castShadow: true,
+        opacity: 1,
+        zIndex: 1
+      },
+      {
+        id: 'table-interior',
+        layer: 'interior',
+        assetRef: { folderId: 'f1', relativePath: 'table.png' },
+        x: 110,
+        y: 105,
+        baseWidthPx: 128,
+        baseHeightPx: 128,
+        scale: 1,
+        rotationRad: 0,
+        flipX: false,
+        flipY: false,
+        castShadow: true,
+        opacity: 1,
+        zIndex: 2
+      }
+    ];
+
+    const res = eraseObjectsInRadius(objs, 105, 105, 80, 'exterior');
+    expect(res.removedCount).toBe(1);
+    expect(res.objects.map((o) => o.id)).toEqual(['tree-far', 'table-interior']);
   });
 });

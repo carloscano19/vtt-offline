@@ -2447,6 +2447,15 @@ export const MapEditorApp: React.FC = () => {
             onChangeObjectBrushRadius={(brushRadiusCells) =>
               setObjectBrushSettings((prev) => ({ ...prev, brushRadiusCells }))
             }
+            onChangeFloorBrushMode={(mode) =>
+              setFloorBrushSettings((prev) => ({ ...prev, mode }))
+            }
+            onChangeLiquidBrushMode={(mode) =>
+              setLiquidBrushSettings((prev) => ({ ...prev, mode }))
+            }
+            onChangeObjectBrushMode={(mode) =>
+              setObjectBrushSettings((prev) => ({ ...prev, mode }))
+            }
             indexedAssetDimensions={indexedAssetDimensions}
             wandSettings={wandSettings}
             onChangeWandSettings={(patch) =>
