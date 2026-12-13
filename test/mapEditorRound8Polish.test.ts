@@ -6,6 +6,10 @@ import {
   RoofsLayer
 } from '../src/pixi/layers/RoofsLayer';
 import {
+  countMapPortalsAndDoors,
+  parseUVTT
+} from '../src/modules/import/uvttParser';
+import {
   createEditorPortalShape,
   createEditorWallShape,
   findPortalEndpointHandleAt,
@@ -282,5 +286,79 @@ describe('Ronda 8 — Punto 2: Puertas de 1 casilla y redimensionado por extremo
       widthPx: resolvePortalWidthPxFromCells(ppg, 2.5)
     });
     expect(byField.widthPx).toBe(200);
+  });
+});
+
+describe('Ronda 8 — Punto 3: Contador de Portales en Datos Universal VTT', () => {
+  it('cuenta correctamente los 4 portales tras importar un .dd2vtt y convertirlos en entidades de puerta del mapa', async () => {
+    const tinyPngBase64 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const uvttJson = JSON.stringify({
+      format: 0.3,
+      resolution: {
+        map_origin: { x: 0, y: 0 },
+        map_size: { x: 10, y: 8 },
+        pixels_per_grid: 100
+      },
+      line_of_sight: [
+        [
+          { x: 1, y: 1 },
+          { x: 9, y: 1 },
+          { x: 9, y: 7 },
+          { x: 1, y: 7 },
+          { x: 1, y: 1 }
+        ]
+      ],
+      portals: [
+        { position: { x: 2, y: 1 }, bounds: [{ x: 1.5, y: 1 }, { x: 2.5, y: 1 }], rotation: 0, closed: true, freestanding: false },
+        { position: { x: 5, y: 1 }, bounds: [{ x: 4.5, y: 1 }, { x: 5.5, y: 1 }], rotation: 0, closed: true, freestanding: false },
+        { position: { x: 9, y: 4 }, bounds: [{ x: 9, y: 3.5 }, { x: 9, y: 4.5 }], rotation: Math.PI / 2, closed: true, freestanding: false },
+        { position: { x: 4, y: 7 }, bounds: [{ x: 3.5, y: 7 }, { x: 4.5, y: 7 }], rotation: 0, closed: true, freestanding: false }
+      ],
+      lights: [],
+      image: tinyPngBase64
+    });
+
+    const parsed = await parseUVTT(uvttJson);
+    expect(parsed.mapData.portals).toHaveLength(4);
+
+    // Simular la colocación en el tablero (como hace LibraryTab/TopToolbar):
+    // mapEntity.mapData.portals se vacía y se crean 4 entidades `door` con mapId === mapEntity.id
+    const mapEntity: Entity = {
+      id: 'map-uvtt-4doors',
+      type: 'map',
+      name: 'Mapa 4 puertas',
+      assetId: 'asset-4doors',
+      x: 0,
+      y: 0,
+      rotation: 0,
+      scaleX: 1,
+      scaleY: 1,
+      zIndex: 0,
+      visibleToPlayers: true,
+      mapData: { ...parsed.mapData, portals: [] }
+    };
+
+    const doorEntities: Entity[] = parsed.mapData.portals.map((p, idx) => ({
+      id: `door-${idx}`,
+      type: 'door',
+      name: `Puerta ${idx + 1}`,
+      mapId: mapEntity.id,
+      x: (p.bounds[0].x + p.bounds[1].x) / 2,
+      y: (p.bounds[0].y + p.bounds[1].y) / 2,
+      rotation: 0,
+      scaleX: 1,
+      scaleY: 1,
+      zIndex: 5,
+      visibleToPlayers: true,
+      door: {
+        p1: p.bounds[0],
+        p2: p.bounds[1],
+        isOpen: !p.closed,
+        isLocked: false
+      }
+    }));
+
+    expect(countMapPortalsAndDoors(mapEntity, [mapEntity, ...doorEntities])).toBe(4);
   });
 });

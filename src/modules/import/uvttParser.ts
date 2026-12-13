@@ -1,5 +1,5 @@
 import { UVTTData } from '../../types/uvtt';
-import { MapData, MapWall, MapPortal, MapLight, MapRoof } from '../../types/entity';
+import { Entity, MapData, MapWall, MapPortal, MapLight, MapRoof } from '../../types/entity';
 import { parseColor, colorToHex } from '../../utils/color';
 
 export interface ParsedUVTTRoofBlob {
@@ -222,4 +222,21 @@ export function parseUVTT(jsonString: string): ParsedUVTTResult {
     mapData,
     ...(roofImageBlobs.length > 0 ? { roofImageBlobs } : {})
   };
+}
+
+/**
+ * Cuenta los portales/puertas reales de un mapa en el tablero:
+ * al colocar un mapa .dd2vtt en el tablero sus portales se convierten en entidades `door`
+ * vinculadas por `mapId` (vaciando `mapData.portals` para no duplicar bloqueadores),
+ * así que el contador suma las entidades `door` del mapa más los portales legacy en `mapData.portals`.
+ */
+export function countMapPortalsAndDoors(
+  mapEntity: Pick<Entity, 'id' | 'mapData'>,
+  allEntities: readonly Entity[]
+): number {
+  const linkedDoors = allEntities.filter(
+    (e) => e.type === 'door' && e.mapId === mapEntity.id
+  ).length;
+  const rawPortals = mapEntity.mapData?.portals?.length || 0;
+  return linkedDoors + rawPortals;
 }
