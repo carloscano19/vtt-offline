@@ -13,7 +13,12 @@ import {
   createEmptyLiquidData,
   renderLiquidToRgba
 } from '../src/modules/mapEditor/liquidEngine';
-import type { EditorObjectInstance } from '../src/types/mapEditor';
+import {
+  BaseImageRuntimeController,
+  type BaseImageLayerLike,
+  type BaseImageSpriteLike
+} from '../src/modules/mapEditor/baseImageRuntimeController';
+import type { EditorBaseImage, EditorObjectInstance } from '../src/types/mapEditor';
 
 /** Generador pseudoaleatorio determinista (LCG) para ruido y texturas reproducibles. */
 function makeRng(seed: number): () => number {
@@ -357,5 +362,245 @@ describe('Editor de Mapas Ronda 7 — Nivel 6 renombrado', () => {
     const lvl6 = getLevelDefinition(6);
     expect(lvl6.shortName).toBe('Caminos y agua');
     expect(lvl6.title).toBe('6. Caminos y agua');
+  });
+});
+
+describe('Editor de Mapas Ronda 7 — Regresión capa base Imagen (BaseImageRuntimeController)', () => {
+  interface MockTexture {
+    id: string;
+    destroyed: boolean;
+  }
+
+  interface MockSprite extends BaseImageSpriteLike {
+    texture: MockTexture;
+    x: number;
+    y: number;
+    destroyed: boolean;
+  }
+
+  function createMockHarness() {
+    const children: MockSprite[] = [];
+    const layer: BaseImageLayerLike = {
+      visible: true,
+      addChild(child) {
+        const s = child as MockSprite;
+        s.parent = {
+          removeChild(c: unknown) {
+            const idx = children.indexOf(c as MockSprite);
+            if (idx >= 0) children.splice(idx, 1);
+          }
+        };
+        children.push(s);
+      }
+    };
+
+    const createSprite = (texture: MockTexture): MockSprite => {
+      const sprite: MockSprite = {
+        texture,
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        alpha: 1,
+        visible: true,
+        destroyed: false,
+        parent: null,
+        position: {
+          set(x: number, y: number) {
+            sprite.x = x;
+            sprite.y = y;
+          }
+        },
+        destroy() {
+          sprite.destroyed = true;
+        }
+      };
+      return sprite;
+    };
+
+    return { children, layer, createSprite };
+  }
+
+  it('crear mapa desde imagen con detección automática concurrente no descarta la carga y muestra el sprite a tamaño naturalWidth×naturalHeight', async () => {
+    const { children, layer, createSprite } = createMockHarness();
+    const blob = new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'image/png' });
+
+    let latestMap: { id: string; baseImage?: EditorBaseImage } = {
+      id: 'map-img-1',
+      baseImage: {
+        blob,
+        fileName: 'posada.png',
+        mimeType: 'image/png',
+        naturalWidth: 2576,
+        naturalHeight: 1449,
+        offsetX: 0,
+        offsetY: 0,
+        opacity: 1
+      }
+    };
+
+    let resolveDecode!: () => void;
+    let decodeCalls = 0;
+    const controller = new BaseImageRuntimeController<MockSprite, MockTexture>({
+      getLayer: () => layer,
+      getLatestMap: () => latestMap,
+      decodeImage: async (imgSpec) => {
+        decodeCalls++;
+        await new Promise<void>((res) => {
+          resolveDecode = res;
+        });
+        return {
+          texture: { id: `tex-${imgSpec.fileName}-${decodeCalls}`, destroyed: false }
+        };
+      },
+      createSprite,
+      destroyTexture: (t) => {
+        t.destroyed = true;
+      }
+    });
+
+    // 1. Primer sync al crear el mapa (inicia decodificación asíncrona)
+    const p1 = controller.sync(latestMap.id, latestMap.baseImage);
+    expect(decodeCalls).toBe(1);
+
+    // 2. Mientras decodifica, la detección automática actualiza baseImage (nuevo objeto con el mismo blob)
+    latestMap = {
+      ...latestMap,
+      baseImage: {
+        ...latestMap.baseImage!,
+        offsetX: -2,
+        offsetY: 1.5
+      }
+    };
+    const p2 = controller.sync(latestMap.id, latestMap.baseImage);
+    // No debe cancelar ni duplicar la carga en curso porque el blob es el mismo
+    expect(decodeCalls).toBe(1);
+    expect(p2).toBe(p1);
+
+    // 3. Resuelve la decodificación
+    resolveDecode();
+    await p1;
+
+    const rt = controller.getRuntime();
+    expect(rt).not.toBeNull();
+    expect(children).toHaveLength(1);
+    expect(rt!.sprite.visible).toBe(true);
+    expect(rt!.texture.destroyed).toBe(false);
+    expect(rt!.sprite.width).toBe(2576);
+    expect(rt!.sprite.height).toBe(1449);
+    expect(rt!.sprite.x).toBe(-2);
+    expect(rt!.sprite.y).toBe(1.5);
+
+    // 4. Al aplicar Plan B (offset 0,0) el sprite sigue visible sin recargar
+    latestMap = {
+      ...latestMap,
+      baseImage: { ...latestMap.baseImage!, offsetX: 0, offsetY: 0 }
+    };
+    controller.sync(latestMap.id, latestMap.baseImage);
+    expect(decodeCalls).toBe(1);
+    expect(rt!.sprite.visible).toBe(true);
+    expect(rt!.sprite.x).toBe(0);
+    expect(rt!.sprite.y).toBe(0);
+    expect(rt!.sprite.width).toBe(2576);
+    expect(rt!.sprite.height).toBe(1449);
+  });
+
+  it('al cambiar de un mapa con imagen a otro mapa con imagen libera el anterior y dibuja el nuevo a su naturalWidth×naturalHeight', async () => {
+    const { children, layer, createSprite } = createMockHarness();
+    const blobA = new Blob([new Uint8Array([10, 20])], { type: 'image/png' });
+    const blobB = new Blob([new Uint8Array([30, 40, 50])], { type: 'image/png' });
+
+    let latestMap: { id: string; baseImage?: EditorBaseImage } = {
+      id: 'map-A',
+      baseImage: {
+        blob: blobA,
+        fileName: 'mapa-a.png',
+        mimeType: 'image/png',
+        naturalWidth: 2576,
+        naturalHeight: 1449,
+        offsetX: 0,
+        offsetY: 0,
+        opacity: 1
+      }
+    };
+
+    let decodeCalls = 0;
+    const controller = new BaseImageRuntimeController<MockSprite, MockTexture>({
+      getLayer: () => layer,
+      getLatestMap: () => latestMap,
+      decodeImage: async (imgSpec) => {
+        decodeCalls++;
+        return {
+          texture: { id: `tex-${imgSpec.fileName}-${decodeCalls}`, destroyed: false }
+        };
+      },
+      createSprite,
+      destroyTexture: (t) => {
+        t.destroyed = true;
+      }
+    });
+
+    // Cargar Mapa A
+    await controller.sync(latestMap.id, latestMap.baseImage);
+    const rtA = controller.getRuntime();
+    expect(rtA).not.toBeNull();
+    expect(children).toHaveLength(1);
+    expect(rtA!.sprite.width).toBe(2576);
+    expect(rtA!.sprite.height).toBe(1449);
+
+    // Cambiar directamente al Mapa B (otra imagen y otro mapId)
+    latestMap = {
+      id: 'map-B',
+      baseImage: {
+        blob: blobB,
+        fileName: 'mapa-b.png',
+        mimeType: 'image/png',
+        naturalWidth: 1920,
+        naturalHeight: 1080,
+        offsetX: 4,
+        offsetY: -3,
+        opacity: 0.95
+      }
+    };
+    await controller.sync(latestMap.id, latestMap.baseImage);
+
+    // El runtime de A quedó destruido y el de B está montado y visible
+    expect(rtA!.sprite.destroyed).toBe(true);
+    expect(rtA!.texture.destroyed).toBe(true);
+    const rtB = controller.getRuntime();
+    expect(rtB).not.toBeNull();
+    expect(children).toHaveLength(1);
+    expect(rtB!.sprite.visible).toBe(true);
+    expect(rtB!.texture.destroyed).toBe(false);
+    expect(rtB!.texture.id).toContain('mapa-b.png');
+    expect(rtB!.sprite.width).toBe(1920);
+    expect(rtB!.sprite.height).toBe(1080);
+    expect(rtB!.sprite.x).toBe(4);
+    expect(rtB!.sprite.y).toBe(-3);
+
+    // Reabrir Mapa A desde "Mis mapas" (nuevo Blob leído de Dexie)
+    const blobAReloaded = new Blob([new Uint8Array([10, 20])], { type: 'image/png' });
+    latestMap = {
+      id: 'map-A',
+      baseImage: {
+        blob: blobAReloaded,
+        fileName: 'mapa-a.png',
+        mimeType: 'image/png',
+        naturalWidth: 2576,
+        naturalHeight: 1449,
+        offsetX: 0,
+        offsetY: 0,
+        opacity: 1
+      }
+    };
+    await controller.sync(latestMap.id, latestMap.baseImage);
+
+    expect(rtB!.sprite.destroyed).toBe(true);
+    const rtAReloaded = controller.getRuntime();
+    expect(rtAReloaded).not.toBeNull();
+    expect(children).toHaveLength(1);
+    expect(rtAReloaded!.sprite.visible).toBe(true);
+    expect(rtAReloaded!.sprite.width).toBe(2576);
+    expect(rtAReloaded!.sprite.height).toBe(1449);
   });
 });

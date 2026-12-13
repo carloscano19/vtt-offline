@@ -808,6 +808,7 @@ export const MapEditorApp: React.FC = () => {
     setNewMapModalOpen(false);
     await refreshSavedMapsList();
     if (opts.baseImage) {
+      setLayerVisibility((prev) => (prev.image ? prev : { ...prev, image: true }));
       setRoofModeActive(false);
       setActiveLevel(4);
       setActiveTool('room_rect');

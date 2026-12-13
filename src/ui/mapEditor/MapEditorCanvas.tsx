@@ -132,6 +132,10 @@ import {
   updateRoofZoneProperties
 } from '../../modules/mapEditor/roofAndLayersEngine';
 import {
+  BaseImageRuntimeController,
+  type DecodedBaseImagePayload
+} from '../../modules/mapEditor/baseImageRuntimeController';
+import {
   buildRoofsFromWandContours,
   buildWallsFromWandContours,
   computeGridCalibrationFromRect,
@@ -606,12 +610,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const worldRef = useRef<Container | null>(null);
   const mapBgRef = useRef<Graphics | null>(null);
   const baseImageLayerRef = useRef<Container | null>(null);
-  const baseImageRuntimeRef = useRef<{
-    sprite: Sprite;
-    texture: Texture;
-    bitmap?: ImageBitmap;
-    objectUrl?: string;
-  } | null>(null);
+  const baseImageControllerRef = useRef<BaseImageRuntimeController<Sprite, Texture> | null>(null);
   const wandRgbaRef = useRef<{
     rgba: Uint8ClampedArray;
     width: number;
@@ -1025,28 +1024,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   );
 
   const disposeBaseImageRuntime = useCallback(() => {
-    const rt = baseImageRuntimeRef.current;
-    if (rt) {
-      try {
-        rt.sprite.destroy();
-        rt.texture.destroy(true);
-      } catch {
-        // ignore
-      }
-      try {
-        rt.bitmap?.close();
-      } catch {
-        // ignore
-      }
-      if (rt.objectUrl) {
-        try {
-          URL.revokeObjectURL(rt.objectUrl);
-        } catch {
-          // ignore
-        }
-      }
-      baseImageRuntimeRef.current = null;
-    }
+    baseImageControllerRef.current?.dispose();
   }, []);
 
   const disposeWandPreviewRuntime = useCallback(() => {
@@ -3301,114 +3279,100 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   ]);
 
   // Sincronizar capa base "Imagen" (Mapa desde imagen local PNG/JPG/WEBP + buffer RGBA para la Varita)
+  // Usa BaseImageRuntimeController para ser 100 % inmune a condiciones de carrera al cambiar de mapa,
+  // aplicar detección automática o aplicar el Plan B mientras `createImageBitmap` está resolviendo.
   useEffect(() => {
     if (!pixiReady || !baseImageLayerRef.current) return;
-    let cancelled = false;
-    const baseImg = mapDoc.baseImage;
 
+    if (!baseImageControllerRef.current) {
+      baseImageControllerRef.current = new BaseImageRuntimeController<Sprite, Texture>({
+        getLayer: () => baseImageLayerRef.current,
+        getLatestMap: () => mapDocRef.current,
+        decodeImage: async (imgSpec): Promise<DecodedBaseImagePayload<Texture> | null> => {
+          if (imgSpec.blob && typeof createImageBitmap === 'function') {
+            try {
+              const bitmap = await createImageBitmap(imgSpec.blob);
+              const texture = Texture.from(bitmap);
+              return { texture, bitmap, drawSource: bitmap };
+            } catch {
+              // Fallback a HTMLImageElement si createImageBitmap falla con algún formato
+            }
+          }
+          const srcUrl =
+            imgSpec.dataUrl || (imgSpec.blob ? URL.createObjectURL(imgSpec.blob) : '');
+          if (!srcUrl) return null;
+          const objectUrl = imgSpec.dataUrl ? undefined : srcUrl;
+          const el = await new Promise<HTMLImageElement>((resolve, reject) => {
+            const img = new Image();
+            img.onload = () => resolve(img);
+            img.onerror = () => reject(new Error('Base image load failed'));
+            img.src = srcUrl;
+          });
+          const texture = Texture.from(el);
+          return { texture, objectUrl, drawSource: el };
+        },
+        createSprite: (texture) => new Sprite(texture),
+        destroyTexture: (texture) => {
+          texture.destroy(true);
+        },
+        onDecodedSource: (imgSpec, drawSource) => {
+          if (!drawSource || typeof document === 'undefined') return;
+          const maxDim = 1024;
+          const scale = Math.min(1, maxDim / Math.max(imgSpec.naturalWidth, imgSpec.naturalHeight));
+          const bw = Math.max(8, Math.round(imgSpec.naturalWidth * scale));
+          const bh = Math.max(8, Math.round(imgSpec.naturalHeight * scale));
+          const c = document.createElement('canvas');
+          c.width = bw;
+          c.height = bh;
+          const ctx = c.getContext('2d', { willReadFrequently: true });
+          if (ctx) {
+            ctx.drawImage(drawSource, 0, 0, bw, bh);
+            wandRgbaRef.current = {
+              rgba: ctx.getImageData(0, 0, bw, bh).data,
+              width: bw,
+              height: bh
+            };
+          }
+        },
+        onDisposed: () => {
+          wandRgbaRef.current = null;
+        },
+        onError: (err) => {
+          console.warn('[MapEditorCanvas] No se pudo cargar la imagen base:', err);
+        }
+      });
+    }
+
+    const baseImg = mapDoc.baseImage;
     if (!baseImg || (!baseImg.blob && !baseImg.dataUrl)) {
-      disposeBaseImageRuntime();
+      baseImageControllerRef.current.dispose();
       wandRgbaRef.current = null;
       clearWandSelection();
       return;
     }
 
-    // Si el sprite ya está cargado para este mapa, actualizar solo posición/tamaño/opacidad
-    const loadOrSyncBaseImage = async () => {
-      if (!baseImageRuntimeRef.current) {
-        try {
-          let tex: Texture | null = null;
-          let bitmap: ImageBitmap | undefined;
-          let objectUrl: string | undefined;
-          let drawSource: CanvasImageSource | null = null;
-
-          if (baseImg.blob && typeof createImageBitmap === 'function') {
-            bitmap = await createImageBitmap(baseImg.blob);
-            if (cancelled) {
-              bitmap.close();
-              return;
-            }
-            tex = Texture.from(bitmap);
-            drawSource = bitmap;
-          } else {
-            const srcUrl =
-              baseImg.dataUrl || (baseImg.blob ? URL.createObjectURL(baseImg.blob) : '');
-            if (!srcUrl) return;
-            if (!baseImg.dataUrl) objectUrl = srcUrl;
-            const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-              const el = new Image();
-              el.onload = () => resolve(el);
-              el.onerror = () => reject(new Error('Base image load failed'));
-              el.src = srcUrl;
-            });
-            if (cancelled) {
-              if (objectUrl) URL.revokeObjectURL(objectUrl);
-              return;
-            }
-            tex = Texture.from(img);
-            drawSource = img;
-          }
-
-          if (!tex || !baseImageLayerRef.current) return;
-          const sprite = new Sprite(tex);
-          baseImageLayerRef.current.addChild(sprite);
-          baseImageRuntimeRef.current = { sprite, texture: tex, bitmap, objectUrl };
-
-          // Precalcular buffer RGBA (máx. 1024 px de lado) para que la Varita de paredes sea instantánea
-          if (drawSource && typeof document !== 'undefined') {
-            const maxDim = 1024;
-            const scale = Math.min(
-              1,
-              maxDim / Math.max(baseImg.naturalWidth, baseImg.naturalHeight)
-            );
-            const bw = Math.max(8, Math.round(baseImg.naturalWidth * scale));
-            const bh = Math.max(8, Math.round(baseImg.naturalHeight * scale));
-            const c = document.createElement('canvas');
-            c.width = bw;
-            c.height = bh;
-            const ctx = c.getContext('2d', { willReadFrequently: true });
-            if (ctx) {
-              ctx.drawImage(drawSource, 0, 0, bw, bh);
-              wandRgbaRef.current = {
-                rgba: ctx.getImageData(0, 0, bw, bh).data,
-                width: bw,
-                height: bh
-              };
-            }
-          }
-        } catch (err) {
-          console.warn('[MapEditorCanvas] No se pudo cargar la imagen base:', err);
-          return;
-        }
-      }
-
-      const rt = baseImageRuntimeRef.current;
-      if (!rt) return;
-      rt.sprite.position.set(baseImg.offsetX || 0, baseImg.offsetY || 0);
-      rt.sprite.width = baseImg.naturalWidth;
-      rt.sprite.height = baseImg.naturalHeight;
-      rt.sprite.alpha = baseImg.opacity ?? 1;
-    };
-
-    loadOrSyncBaseImage();
-    return () => {
-      cancelled = true;
-    };
+    // Asegurar visibilidad de la capa base según layerVisibility
+    baseImageLayerRef.current.visible = layerVisibilityRef.current.image !== false;
+    void baseImageControllerRef.current.sync(mapDoc.id, baseImg);
   }, [
     pixiReady,
     mapDoc.id,
-    mapDoc.baseImage,
-    disposeBaseImageRuntime,
+    mapDoc.baseImage?.blob,
+    mapDoc.baseImage?.dataUrl,
+    mapDoc.baseImage?.offsetX,
+    mapDoc.baseImage?.offsetY,
+    mapDoc.baseImage?.naturalWidth,
+    mapDoc.baseImage?.naturalHeight,
+    mapDoc.baseImage?.opacity,
     clearWandSelection
   ]);
 
-  // Limpiar selección de la varita al cambiar de mapa o salir de `wall_wand`, y recalcular al cambiar tolerancia
+  // Limpiar selección de la varita y rectángulo de calibración al cambiar de mapa
+  // (el ciclo de vida de la imagen base lo gestiona únicamente BaseImageRuntimeController arriba)
   useEffect(() => {
-    disposeBaseImageRuntime();
-    wandRgbaRef.current = null;
     clearWandSelection();
     setCalibRect(null);
-  }, [mapDoc.id, disposeBaseImageRuntime, clearWandSelection]);
+  }, [mapDoc.id, clearWandSelection]);
 
   useEffect(() => {
     if (activeTool !== 'wall_wand') {
