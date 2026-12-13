@@ -785,7 +785,7 @@ export class PixiRenderer {
 
     // Sincronizar capas
     this.mapsLayer.syncEntities(game.entities);
-    this.roofsLayer.syncEntities(game.entities);
+    this.roofsLayer?.syncEntities(game.entities);
     this.debugVttLayer.update(game.entities, showDebugOverlay && !isPlayerPreview);
 
     // Vista de jugadores con niebla: la cuadrícula queda por debajo de la niebla y
