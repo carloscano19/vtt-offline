@@ -339,6 +339,7 @@ export const MapEditorApp: React.FC = () => {
   );
   const [layersPanelOpen, setLayersPanelOpen] = useState(false);
   const [roofModeActive, setRoofModeActive] = useState(false);
+  const [roomCreateRoof, setRoomCreateRoof] = useState(false);
   const [wandSettings, setWandSettings] = useState<WallWandSettings>(DEFAULT_WALL_WAND_SETTINGS);
   const [roofSettings, setRoofSettings] = useState<RoofDraftSettings>({
     assetRef: null,
@@ -1299,7 +1300,11 @@ export const MapEditorApp: React.FC = () => {
   };
 
   const handleCreateRoom = useCallback(
-    (floorPattern: FloorPatternShape | null, wall: EditorWallShape) => {
+    (
+      floorPattern: FloorPatternShape | null,
+      wall: EditorWallShape,
+      roof?: EditorRoofZone | null
+    ) => {
       const curr = mapDocRef.current;
       if (!curr) return;
       pushUndoSnapshot();
@@ -1307,16 +1312,24 @@ export const MapEditorApp: React.FC = () => {
       const nextWalls = [...(curr.walls || []), wall];
       const nextPortals = reprojectPortalsAfterWallEdit(nextWalls, curr.portals || []);
       const syncedWalls = syncWallsSolidSegmentsWithPortals(nextWalls, nextPortals);
+      const nextRoofs = roof ? [...(curr.roofs || []), roof] : curr.roofs || [];
       const nextDoc: EditorMapRecord = {
         ...curr,
         floorPatterns: nextPatterns,
         walls: syncedWalls,
-        portals: nextPortals
+        portals: nextPortals,
+        roofs: nextRoofs
       };
       setMapDoc(nextDoc);
       scheduleAutosave(nextDoc);
       showNotice(
-        floorPattern
+        roof
+          ? curr.baseImage
+            ? 'Paredes de visión + tejado creados sobre la imagen.'
+            : 'Habitación + tejado creados.'
+          : curr.baseImage
+          ? 'Paredes de visión de la sala creadas sobre la imagen.'
+          : floorPattern
           ? 'Habitación creada (suelo + paredes cerradas).'
           : 'Paredes de habitación creadas (elige una textura de Suelo si quieres rellenar su interior).'
       );
@@ -2277,6 +2290,7 @@ export const MapEditorApp: React.FC = () => {
             onPathsChange={handlePathsChange}
             onWallsChange={handleWallsChange}
             onCreateRoom={handleCreateRoom}
+            roomCreateRoof={roomCreateRoof}
             onPortalsChange={handlePortalsChange}
             onObjectsChange={handleObjectsChange}
             onRoofsChange={handleRoofsChange}
@@ -2447,6 +2461,8 @@ export const MapEditorApp: React.FC = () => {
             onUpdateSelectedRoof={handleUpdateSelectedRoof}
             onDeleteRoof={handleDeleteRoof}
             selectedLiquidBlobId={selectedLiquidBlobId}
+            roomCreateRoof={roomCreateRoof}
+            onToggleRoomCreateRoof={setRoomCreateRoof}
             onDeleteSelectedUniversal={() => {
               const ref: UniversalElementRef | null = selectedRoofId
                 ? { kind: 'roof', id: selectedRoofId }

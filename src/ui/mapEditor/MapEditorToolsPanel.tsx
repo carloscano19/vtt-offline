@@ -168,6 +168,8 @@ export interface MapEditorToolsPanelProps {
   onDeleteRoof?: (id: string) => void;
   selectedLiquidBlobId?: string | null;
   onDeleteSelectedUniversal?: () => void;
+  roomCreateRoof?: boolean;
+  onToggleRoomCreateRoof?: (enabled: boolean) => void;
   // Plegado
   collapsed?: boolean;
   onToggleCollapse?: () => void;
@@ -268,6 +270,8 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
   onDeleteRoof,
   selectedLiquidBlobId = null,
   onDeleteSelectedUniversal,
+  roomCreateRoof = false,
+  onToggleRoomCreateRoof,
   collapsed = false,
   onToggleCollapse
 }) => {
@@ -1276,35 +1280,52 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                     })}
                   </div>
                   <p className="text-[10px] text-slate-400 leading-snug">
-                    {activeTool === 'room_rect'
+                    {mapDoc.baseImage
+                      ? 'Sobre imagen base: crea solo paredes de visión (sin suelo) con imán a media casilla.'
+                      : activeTool === 'room_rect'
                       ? 'Arrastra para crear de golpe suelo + 4 paredes cerradas con visión bloqueada (S: imán a cuadrícula).'
                       : 'Haz clic en los vértices y cierra en el 1.er punto (o doble clic / Enter) para crear suelo + paredes cerradas.'}
                   </p>
+                  {onToggleRoomCreateRoof && (
+                    <label className="flex items-center gap-2 px-2 py-1.5 rounded-lg bg-violet-950/40 border border-violet-500/40 text-[11px] text-violet-100 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={roomCreateRoof}
+                        onChange={(e) => onToggleRoomCreateRoof(e.target.checked)}
+                        className="accent-violet-400"
+                      />
+                      <span>Crear también tejado con esta forma</span>
+                    </label>
+                  )}
                 </div>
 
-                <ContextualAssetGrid
-                  title="Pared de la habitación"
-                  assets={wallAssets}
-                  toolType="wall"
-                  folderHandles={folderHandles}
-                  selectedRefs={wallSettings.assetRef ? [wallSettings.assetRef] : []}
-                  onSelectAsset={(asset) => onPickWallAsset(asset)}
-                  onOpenAdvancedLibrary={onOpenAdvancedLibrary}
-                  emptyHint="Elige una textura de Pared."
-                  maxHeightClass="max-h-36"
-                />
+                {!mapDoc.baseImage && (
+                  <>
+                    <ContextualAssetGrid
+                      title="Pared de la habitación"
+                      assets={wallAssets}
+                      toolType="wall"
+                      folderHandles={folderHandles}
+                      selectedRefs={wallSettings.assetRef ? [wallSettings.assetRef] : []}
+                      onSelectAsset={(asset) => onPickWallAsset(asset)}
+                      onOpenAdvancedLibrary={onOpenAdvancedLibrary}
+                      emptyHint="Elige una textura de Pared."
+                      maxHeightClass="max-h-36"
+                    />
 
-                <ContextualAssetGrid
-                  title="Suelo de la habitación"
-                  assets={patternAssets}
-                  toolType="pattern"
-                  folderHandles={folderHandles}
-                  selectedRefs={patternSettings.assetRef ? [patternSettings.assetRef] : []}
-                  onSelectAsset={(asset) => onPickPatternAsset(asset)}
-                  onOpenAdvancedLibrary={onOpenAdvancedLibrary}
-                  emptyHint="Elige una textura de Suelo (opcional)."
-                  maxHeightClass="max-h-36"
-                />
+                    <ContextualAssetGrid
+                      title="Suelo de la habitación"
+                      assets={patternAssets}
+                      toolType="pattern"
+                      folderHandles={folderHandles}
+                      selectedRefs={patternSettings.assetRef ? [patternSettings.assetRef] : []}
+                      onSelectAsset={(asset) => onPickPatternAsset(asset)}
+                      onOpenAdvancedLibrary={onOpenAdvancedLibrary}
+                      emptyHint="Elige una textura de Suelo (opcional)."
+                      maxHeightClass="max-h-36"
+                    />
+                  </>
+                )}
 
                 <div className="space-y-2 rounded-lg bg-slate-950/70 border border-slate-800 p-2.5">
                   <div className="space-y-1">

@@ -171,7 +171,8 @@ import {
   worldToLiquidMaskCoords
 } from '../../modules/mapEditor/liquidEngine';
 import {
-  createRoomFloorAndWalls
+  createRoomFloorAndWalls,
+  snapPointToHalfGrid
 } from '../../modules/mapEditor/roomBuilderEngine';
 import {
   applyFloorBrushStamp,
@@ -376,7 +377,12 @@ export interface MapEditorCanvasProps {
   onFloorTilesChange: (nextTiles: EditorFloorTileCell[], recordUndo?: boolean) => void;
   onPathsChange: (nextPaths: EditorPathShape[], recordUndo?: boolean) => void;
   onWallsChange: (nextWalls: EditorWallShape[], recordUndo?: boolean) => void;
-  onCreateRoom?: (floorPattern: FloorPatternShape | null, wall: EditorWallShape) => void;
+  onCreateRoom?: (
+    floorPattern: FloorPatternShape | null,
+    wall: EditorWallShape,
+    roof?: EditorRoofZone | null
+  ) => void;
+  roomCreateRoof?: boolean;
   onPortalsChange: (nextPortals: EditorPortalShape[], recordUndo?: boolean) => void;
   onObjectsChange: (nextObjects: EditorObjectInstance[], recordUndo?: boolean) => void;
   onRoofsChange?: (nextRoofs: EditorRoofZone[], recordUndo?: boolean) => void;
@@ -546,6 +552,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   onPathsChange,
   onWallsChange,
   onCreateRoom,
+  roomCreateRoof = false,
   onPortalsChange,
   onObjectsChange,
   onRoofsChange,
@@ -750,6 +757,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     }
   );
   roofSettingsRef.current = roofSettings || roofSettingsRef.current;
+  const roomCreateRoofRef = useRef(roomCreateRoof);
+  roomCreateRoofRef.current = roomCreateRoof;
   const layerVisibilityRef = useRef<EditorLayerVisibility>(layerVisibility);
   layerVisibilityRef.current = layerVisibility;
   const previewDarknessRef = useRef(previewDarkness);
@@ -2121,7 +2130,12 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       const rh = Math.abs(y1 - y0);
 
       let drewTexturedPreview = false;
-      if ((target === 'pattern' || target === 'room' || target === 'roof') && patLive && rw >= 4 && rh >= 4) {
+      if (
+        (target === 'pattern' || (target === 'room' && !doc.baseImage) || target === 'roof') &&
+        patLive &&
+        rw >= 4 &&
+        rh >= 4
+      ) {
         const refToUse = target === 'roof' ? roofSettingsRef.current.assetRef : patternSettingsRef.current.assetRef;
         const scaleToUse = target === 'roof' ? roofSettingsRef.current.scale : patternSettingsRef.current.scale;
         const rotToUse = target === 'roof' ? roofSettingsRef.current.rotationDeg : patternSettingsRef.current.rotationDeg;
@@ -4703,11 +4717,21 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         if (roomPolyDraftRef.current.length >= 3) {
           const ps = patternSettingsRef.current;
           const ws = wallSettingsRef.current;
+          const rs = roofSettingsRef.current;
           const built = createRoomFloorAndWalls({
             kind: 'polygon',
             points: roomPolyDraftRef.current,
             floorAssetRef: ps.assetRef,
             wallAssetRef: ws.assetRef,
+            isBaseImageMap: Boolean(mapDocRef.current.baseImage),
+            createRoof: roomCreateRoofRef.current,
+            roofAssetRef: rs.useFlatColor ? null : rs.assetRef,
+            roofFillColor: rs.fillColor || '#6b3e2e',
+            roofRotationDeg: rs.rotationDeg,
+            roofScale: rs.scale,
+            roofOpacity: rs.opacity,
+            roofCastShadow: rs.castShadow,
+            existingRoofsCount: (mapDocRef.current.roofs || []).length,
             floorRotationDeg: ps.rotationDeg,
             floorScale: ps.scale,
             floorSoftEdge: ps.softEdge,
@@ -4721,7 +4745,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           });
           roomPolyDraftRef.current = [];
           if (built) {
-            onCreateRoom?.(built.floorPattern, built.wall);
+            onCreateRoom?.(built.floorPattern, built.wall, built.roof);
             onSelectWall(built.wall.id, null);
           }
           redrawOverlay();
@@ -4874,6 +4898,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     onPathsChange,
     onWallsChange,
     onCreateRoom,
+  roomCreateRoof = false,
     onPortalsChange,
     onObjectsChange,
     onRoofsChange,
@@ -5814,13 +5839,15 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       return;
     }
 
-    // ── HABITACIÓN (Nivel 4: suelo activo + paredes cerradas de golpe, con imán) ──
+    // ── HABITACIÓN (Nivel 4: suelo + paredes cerradas; sobre imagen base solo paredes de visión + imán media casilla) ──
     if (tool === 'room_rect') {
-      if (!wallSettingsRef.current.assetRef && !patternSettingsRef.current.assetRef) {
+      if (!doc.baseImage && !wallSettingsRef.current.assetRef && !patternSettingsRef.current.assetRef) {
         onNotice?.('Elige una textura de Pared y/o Suelo en el panel derecho.');
         return;
       }
-      const world = resolveInteractivePoint(rawWorld);
+      const world = doc.baseImage && doc.snapToGrid
+        ? snapPointToHalfGrid(rawWorld, doc.pixelsPerGrid)
+        : resolveInteractivePoint(rawWorld);
       e.currentTarget.setPointerCapture(e.pointerId);
       rectDraftRef.current = { x0: world.x, y0: world.y, x1: world.x, y1: world.y, target: 'room' };
       redrawOverlay();
@@ -5828,7 +5855,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     }
 
     if (tool === 'room_poly') {
-      if (!wallSettingsRef.current.assetRef && !patternSettingsRef.current.assetRef) {
+      if (!doc.baseImage && !wallSettingsRef.current.assetRef && !patternSettingsRef.current.assetRef) {
         onNotice?.('Elige una textura de Pared y/o Suelo en el panel derecho.');
         return;
       }
@@ -5836,7 +5863,12 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         roomPolyDraftRef.current.length > 0
           ? roomPolyDraftRef.current[roomPolyDraftRef.current.length - 1]
           : null;
-      const world = resolveInteractivePoint(rawWorld, prevAnchor);
+      const world = doc.baseImage && doc.snapToGrid
+        ? snapPointToHalfGrid(
+            shiftRef.current && prevAnchor ? constrainAngle45(prevAnchor, rawWorld) : rawWorld,
+            doc.pixelsPerGrid
+          )
+        : resolveInteractivePoint(rawWorld, prevAnchor);
       const pts = roomPolyDraftRef.current;
 
       if (pts.length >= 3) {
@@ -5844,11 +5876,21 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         if (Math.hypot(world.x - pts[0].x, world.y - pts[0].y) <= closeR) {
           const ps = patternSettingsRef.current;
           const ws = wallSettingsRef.current;
+          const rs = roofSettingsRef.current;
           const built = createRoomFloorAndWalls({
             kind: 'polygon',
             points: pts,
             floorAssetRef: ps.assetRef,
             wallAssetRef: ws.assetRef,
+            isBaseImageMap: Boolean(doc.baseImage),
+            createRoof: roomCreateRoofRef.current,
+            roofAssetRef: rs.useFlatColor ? null : rs.assetRef,
+            roofFillColor: rs.fillColor || '#6b3e2e',
+            roofRotationDeg: rs.rotationDeg,
+            roofScale: rs.scale,
+            roofOpacity: rs.opacity,
+            roofCastShadow: rs.castShadow,
+            existingRoofsCount: (doc.roofs || []).length,
             floorRotationDeg: ps.rotationDeg,
             floorScale: ps.scale,
             floorSoftEdge: ps.softEdge,
@@ -5862,7 +5904,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           });
           roomPolyDraftRef.current = [];
           if (built) {
-            onCreateRoom?.(built.floorPattern, built.wall);
+            onCreateRoom?.(built.floorPattern, built.wall, built.roof);
             onSelectWall(built.wall.id, null);
           }
           redrawOverlay();
@@ -6203,6 +6245,11 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       tool === 'object_select' ||
       tool === 'universal_select'
         ? rawWorld
+        : (tool === 'room_rect' || tool === 'room_poly') && doc.baseImage && doc.snapToGrid
+        ? snapPointToHalfGrid(
+            shiftRef.current && angleOrigin ? constrainAngle45(angleOrigin, rawWorld) : rawWorld,
+            doc.pixelsPerGrid
+          )
         : resolveInteractivePoint(rawWorld, angleOrigin, shapeDragRef.current?.shapeId);
 
     hoverWorldRef.current = snappedWorld;
@@ -6834,11 +6881,21 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         } else if (target === 'room') {
           const ps = patternSettingsRef.current;
           const ws = wallSettingsRef.current;
+          const rs = roofSettingsRef.current;
           const built = createRoomFloorAndWalls({
             kind: 'rectangle',
             points: createRectanglePoints(x0, y0, x1, y1),
             floorAssetRef: ps.assetRef,
             wallAssetRef: ws.assetRef,
+            isBaseImageMap: Boolean(mapDocRef.current.baseImage),
+            createRoof: roomCreateRoofRef.current,
+            roofAssetRef: rs.useFlatColor ? null : rs.assetRef,
+            roofFillColor: rs.fillColor || '#6b3e2e',
+            roofRotationDeg: rs.rotationDeg,
+            roofScale: rs.scale,
+            roofOpacity: rs.opacity,
+            roofCastShadow: rs.castShadow,
+            existingRoofsCount: (mapDocRef.current.roofs || []).length,
             floorRotationDeg: ps.rotationDeg,
             floorScale: ps.scale,
             floorSoftEdge: ps.softEdge,
@@ -6851,7 +6908,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             existingWallsCount: (mapDocRef.current.walls || []).length
           });
           if (built) {
-            onCreateRoom?.(built.floorPattern, built.wall);
+            onCreateRoom?.(built.floorPattern, built.wall, built.roof);
             onSelectWall(built.wall.id, null);
           }
         } else if (target === 'roof') {
@@ -6986,11 +7043,21 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       }
       const ps = patternSettingsRef.current;
       const ws = wallSettingsRef.current;
+      const rs = roofSettingsRef.current;
       const built = createRoomFloorAndWalls({
         kind: 'polygon',
         points: pts,
         floorAssetRef: ps.assetRef,
         wallAssetRef: ws.assetRef,
+        isBaseImageMap: Boolean(doc.baseImage),
+        createRoof: roomCreateRoofRef.current,
+        roofAssetRef: rs.useFlatColor ? null : rs.assetRef,
+        roofFillColor: rs.fillColor || '#6b3e2e',
+        roofRotationDeg: rs.rotationDeg,
+        roofScale: rs.scale,
+        roofOpacity: rs.opacity,
+        roofCastShadow: rs.castShadow,
+        existingRoofsCount: (doc.roofs || []).length,
         floorRotationDeg: ps.rotationDeg,
         floorScale: ps.scale,
         floorSoftEdge: ps.softEdge,
@@ -7004,7 +7071,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       });
       roomPolyDraftRef.current = [];
       if (built) {
-        onCreateRoom?.(built.floorPattern, built.wall);
+        onCreateRoom?.(built.floorPattern, built.wall, built.roof);
         onSelectWall(built.wall.id, null);
       }
       redrawOverlay();
