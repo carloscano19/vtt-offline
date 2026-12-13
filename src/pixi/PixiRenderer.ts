@@ -540,6 +540,7 @@ export class PixiRenderer {
             const lights = lightManager.getLightsVisibility(this.lastEntities, currentGrid);
             this.lastVisibilities = visibilities;
             this.lastLights = lights;
+            this.roofsLayer?.syncEntities(this.lastEntities, visibilities, currentGrid);
 
             if (this.lastAmbient && this.lastWorldBounds) {
               this.ambientLayer?.update(
@@ -785,7 +786,7 @@ export class PixiRenderer {
 
     // Sincronizar capas
     this.mapsLayer.syncEntities(game.entities);
-    this.roofsLayer?.syncEntities(game.entities);
+    this.roofsLayer?.syncEntities(game.entities, visibilities, gridSize);
     this.debugVttLayer.update(game.entities, showDebugOverlay && !isPlayerPreview);
 
     // Vista de jugadores con niebla: la cuadrícula queda por debajo de la niebla y

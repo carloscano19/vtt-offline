@@ -1,7 +1,10 @@
 import React, { useState } from 'react';
 import { Eye, EyeOff, Home, X } from 'lucide-react';
 import { useGameStore } from '../../../stores/useGameStore';
-import { hasPlayerTokenInsideRoof } from '../../../pixi/layers/RoofsLayer';
+import {
+  hasPlayerTokenInsideRoof,
+  hasPlayerVisionInsideRoof
+} from '../../../pixi/layers/RoofsLayer';
 
 /**
  * Botón flotante para el máster cuando el mapa activo trae "roofs" (.dd2vtt con tejados).
@@ -10,6 +13,7 @@ import { hasPlayerTokenInsideRoof } from '../../../pixi/layers/RoofsLayer';
  */
 export const MapRoofsControl: React.FC = () => {
   const entities = useGameStore((s) => s.game.entities);
+  const gridSize = useGameStore((s) => s.game.grid.size);
   const updateEntity = useGameStore((s) => s.updateEntity);
   const [open, setOpen] = useState(false);
 
@@ -79,7 +83,10 @@ export const MapRoofsControl: React.FC = () => {
           <div className="space-y-1 max-h-60 overflow-y-auto pr-0.5">
             {mapsWithRoofs.map((mapEnt) =>
               mapEnt.mapData!.roofs!.map((roof, idx) => {
-                const autoHiddenByPj = hasPlayerTokenInsideRoof(mapEnt, roof, entities);
+                const insideByPj = hasPlayerTokenInsideRoof(mapEnt, roof, entities);
+                const seenByPj =
+                  !insideByPj && hasPlayerVisionInsideRoof(mapEnt, roof, entities, undefined, gridSize);
+                const autoHiddenByPj = insideByPj || seenByPj;
                 const isHidden = Boolean(roof.manualHidden) || autoHiddenByPj;
                 return (
                   <div
@@ -96,7 +103,9 @@ export const MapRoofsControl: React.FC = () => {
                       </div>
                       {autoHiddenByPj && !roof.manualHidden && (
                         <div className="text-[9px] text-emerald-400">
-                          Oculto automáticamente (PJ dentro)
+                          {insideByPj
+                            ? 'Oculto automáticamente (PJ dentro)'
+                            : 'Oculto automáticamente (visto por PJ)'}
                         </div>
                       )}
                     </div>

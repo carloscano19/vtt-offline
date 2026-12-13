@@ -1,5 +1,8 @@
 import { Container, Sprite, Texture } from 'pixi.js';
 import type { Entity, MapRoof, Point2D } from '../../types/entity';
+import type { TokenVisibility } from '../../modules/vision/visibilityPolygon';
+import { visionManager } from '../../modules/vision/visionManager';
+import { doorAnimationManager } from '../../modules/doors/doorAnimationManager';
 import { getTextureForAsset } from '../utils/textureCache';
 
 /**
@@ -33,6 +36,240 @@ export function isPlayerTokenForRoof(entity: Entity): boolean {
   return side === 'jugador' || side === 'pj';
 }
 
+function worldPointToMapLocal(mapEntity: Entity, pt: Point2D): Point2D {
+  const scaleX = mapEntity.scaleX || 1;
+  const scaleY = mapEntity.scaleY || 1;
+  const rot = mapEntity.rotation || 0;
+  const cos = Math.cos(-rot);
+  const sin = Math.sin(-rot);
+  const dx = pt.x - mapEntity.x;
+  const dy = pt.y - mapEntity.y;
+  return {
+    x: (dx * cos - dy * sin) / scaleX,
+    y: (dx * sin + dy * cos) / scaleY
+  };
+}
+
+function distancePointToSegmentSq(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-10) {
+    const ex = px - ax;
+    const ey = py - ay;
+    return ex * ex + ey * ey;
+  }
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+  const projX = ax + t * dx;
+  const projY = ay + t * dy;
+  const ex = px - projX;
+  const ey = py - projY;
+  return ex * ex + ey * ey;
+}
+
+/**
+ * Comprueba si `(x, y)` está estrictamente en el interior del contorno del tejado,
+ * a una distancia mayor que `marginPx` de cualquier borde (evita falsos positivos
+ * cuando los rayos de visión se detienen sobre la pared exterior con la puerta cerrada).
+ */
+export function isPointStrictlyInsideRoofContour(
+  x: number,
+  y: number,
+  contour: readonly Point2D[],
+  marginPx: number
+): boolean {
+  if (!isPointInsideRoofContour(x, y, contour)) return false;
+  const minDistSq = marginPx * marginPx;
+  for (let i = 0, j = contour.length - 1; i < contour.length; j = i++) {
+    const dSq = distancePointToSegmentSq(
+      x,
+      y,
+      contour[j].x,
+      contour[j].y,
+      contour[i].x,
+      contour[i].y
+    );
+    if (dSq <= minDistSq) return false;
+  }
+  return true;
+}
+
+/**
+ * Parámetro `t ∈ [0, 1]` de intersección entre el segmento `A->B` y el segmento `C->D`, o `null` si no se cruzan.
+ */
+function segmentIntersectionParam(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number
+): number | null {
+  const rX = bx - ax;
+  const rY = by - ay;
+  const sX = dx - cx;
+  const sY = dy - cy;
+  const denom = rX * sY - rY * sX;
+  if (Math.abs(denom) < 1e-9) return null;
+  const qpx = cx - ax;
+  const qpy = cy - ay;
+  const t = (qpx * sY - qpy * sX) / denom;
+  const u = (qpx * rY - qpy * rX) / denom;
+  if (t >= 0 && t <= 1 && u >= 0 && u <= 1) {
+    return t;
+  }
+  return null;
+}
+
+/**
+ * Comprueba si un polígono de visibilidad en coordenadas del mundo se solapa con el
+ * interior estricto del contorno de un tejado (en espacio local del mapa).
+ */
+export function doesVisibilityPolygonOverlapRoofInterior(
+  mapEntity: Entity,
+  roof: MapRoof,
+  visibility: Pick<TokenVisibility, 'center' | 'totalPolygon' | 'polygon'>
+): boolean {
+  const contour = roof.contour;
+  if (!contour || contour.length < 3) return false;
+  const worldPoly = visibility.totalPolygon || visibility.polygon;
+  if (!worldPoly || worldPoly.length < 3) return false;
+
+  const bounds = getContourBounds(contour);
+  const marginPx = Math.max(2, Math.min(8, Math.min(bounds.width, bounds.height) * 0.08));
+
+  const localCenter = worldPointToMapLocal(mapEntity, visibility.center);
+  if (isPointInsideRoofContour(localCenter.x, localCenter.y, contour)) {
+    return true;
+  }
+
+  // Convertir vértices del polígono de visibilidad a espacio local del mapa + AABB rápido
+  const localPoly: Point2D[] = new Array(worldPoly.length);
+  let visMinX = localCenter.x;
+  let visMaxX = localCenter.x;
+  let visMinY = localCenter.y;
+  let visMaxY = localCenter.y;
+  for (let i = 0; i < worldPoly.length; i++) {
+    const lp = worldPointToMapLocal(mapEntity, worldPoly[i]);
+    localPoly[i] = lp;
+    if (lp.x < visMinX) visMinX = lp.x;
+    if (lp.x > visMaxX) visMaxX = lp.x;
+    if (lp.y < visMinY) visMinY = lp.y;
+    if (lp.y > visMaxY) visMaxY = lp.y;
+  }
+
+  const roofMaxX = bounds.minX + bounds.width;
+  const roofMaxY = bounds.minY + bounds.height;
+  if (
+    visMaxX <= bounds.minX + marginPx ||
+    visMinX >= roofMaxX - marginPx ||
+    visMaxY <= bounds.minY + marginPx ||
+    visMinY >= roofMaxY - marginPx
+  ) {
+    return false;
+  }
+
+  // Helper para comprobar si el rayo `localCenter -> target` atraviesa el interior estricto del tejado
+  const rayEntersRoofInterior = (tx: number, ty: number): boolean => {
+    if (isPointStrictlyInsideRoofContour(tx, ty, contour, marginPx)) {
+      return true;
+    }
+    const ts: number[] = [0, 1];
+    for (let e = 0, prev = contour.length - 1; e < contour.length; prev = e++) {
+      const t = segmentIntersectionParam(
+        localCenter.x,
+        localCenter.y,
+        tx,
+        ty,
+        contour[prev].x,
+        contour[prev].y,
+        contour[e].x,
+        contour[e].y
+      );
+      if (t !== null) ts.push(t);
+    }
+    if (ts.length <= 2) return false;
+    ts.sort((a, b) => a - b);
+    for (let k = 0; k < ts.length - 1; k++) {
+      const tA = ts[k];
+      const tB = ts[k + 1];
+      if (tB - tA < 1e-4) continue;
+      const tMid = (tA + tB) * 0.5;
+      const mx = localCenter.x + (tx - localCenter.x) * tMid;
+      const my = localCenter.y + (ty - localCenter.y) * tMid;
+      if (isPointStrictlyInsideRoofContour(mx, my, contour, marginPx)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Evaluar rayos hacia cada vértice y punto medio de arista del polígono de visibilidad
+  for (let i = 0; i < localPoly.length; i++) {
+    const curr = localPoly[i];
+    if (rayEntersRoofInterior(curr.x, curr.y)) {
+      return true;
+    }
+    const next = localPoly[(i + 1) % localPoly.length];
+    const midX = (curr.x + next.x) * 0.5;
+    const midY = (curr.y + next.y) * 0.5;
+    if (rayEntersRoofInterior(midX, midY)) {
+      return true;
+    }
+  }
+
+  // Caso límite: un tejado pequeño completamente contenido dentro del polígono de visibilidad
+  let cx = 0;
+  let cy = 0;
+  for (const pt of contour) {
+    cx += pt.x;
+    cy += pt.y;
+  }
+  cx /= contour.length;
+  cy /= contour.length;
+  if (
+    isPointStrictlyInsideRoofContour(cx, cy, contour, marginPx) &&
+    isPointInsideRoofContour(cx, cy, localPoly)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Comprueba si alguna ficha de jugador (PJ) ve el interior del contorno del tejado
+ * usando el polígono de visibilidad calculado por `src/modules/vision`.
+ */
+export function hasPlayerVisionInsideRoof(
+  mapEntity: Entity,
+  roof: MapRoof,
+  allEntities: readonly Entity[],
+  visibilities?: readonly TokenVisibility[],
+  gridSize = 70
+): boolean {
+  if (!roof.contour || roof.contour.length < 3) return false;
+  const visList =
+    visibilities ?? visionManager.getTokensVisibility(allEntities as Entity[], gridSize);
+  if (!visList || visList.length === 0) return false;
+
+  for (const vis of visList) {
+    if (doesVisibilityPolygonOverlapRoofInterior(mapEntity, roof, vis)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Comprueba si una ficha de jugador está actualmente dentro del contorno del tejado (en espacio local del mapa).
  */
@@ -42,19 +279,11 @@ export function hasPlayerTokenInsideRoof(
   allEntities: readonly Entity[]
 ): boolean {
   if (!roof.contour || roof.contour.length < 3) return false;
-  const scaleX = mapEntity.scaleX || 1;
-  const scaleY = mapEntity.scaleY || 1;
-  const rot = mapEntity.rotation || 0;
-  const cos = Math.cos(-rot);
-  const sin = Math.sin(-rot);
 
   for (const ent of allEntities) {
     if (!isPlayerTokenForRoof(ent)) continue;
-    const dx = ent.x - mapEntity.x;
-    const dy = ent.y - mapEntity.y;
-    const localX = (dx * cos - dy * sin) / scaleX;
-    const localY = (dx * sin + dy * cos) / scaleY;
-    if (isPointInsideRoofContour(localX, localY, roof.contour)) {
+    const localPt = worldPointToMapLocal(mapEntity, { x: ent.x, y: ent.y });
+    if (isPointInsideRoofContour(localPt.x, localPt.y, roof.contour)) {
       return true;
     }
   }
@@ -62,17 +291,21 @@ export function hasPlayerTokenInsideRoof(
 }
 
 /**
- * Determina si un tejado debe estar oculto (igual en la pantalla del máster y en las de los jugadores):
+ * Determina si un tejado debe estar oculto (igual en la pantalla del máster, la TV y los remotos):
  * - Oculto si el máster lo ocultó a mano (`manualHidden === true`), o
- * - Oculto automáticamente si hay alguna ficha de PJ dentro de su contorno.
+ * - Oculto automáticamente si hay alguna ficha de PJ dentro de su contorno, o
+ * - Oculto automáticamente si algún PJ ve el interior del contorno (según `src/modules/vision`).
  */
 export function isRoofHiddenForEntities(
   mapEntity: Entity,
   roof: MapRoof,
-  allEntities: readonly Entity[]
+  allEntities: readonly Entity[],
+  visibilities?: readonly TokenVisibility[],
+  gridSize = 70
 ): boolean {
   if (roof.manualHidden) return true;
-  return hasPlayerTokenInsideRoof(mapEntity, roof, allEntities);
+  if (hasPlayerTokenInsideRoof(mapEntity, roof, allEntities)) return true;
+  return hasPlayerVisionInsideRoof(mapEntity, roof, allEntities, visibilities, gridSize);
 }
 
 function getContourBounds(contour: readonly Point2D[]): {
@@ -116,6 +349,8 @@ export class RoofsLayer extends Container {
   private isMaster: boolean;
   private mapContainers: Map<string, Container> = new Map();
   private roofSprites: Map<string, RoofSpriteRuntime> = new Map();
+  private lastVisibilitySignature: string = '';
+  private cachedRoofHidden: Map<string, boolean> = new Map();
 
   constructor(isMaster: boolean) {
     super();
@@ -123,7 +358,48 @@ export class RoofsLayer extends Container {
     this.sortableChildren = true;
   }
 
-  public syncEntities(entities: Entity[]): void {
+  /**
+   * Firma ligera basada únicamente en:
+   * - posiciones y visión de fichas de PJ,
+   * - estado (abierta/cerrada) y geometría de puertas,
+   * - paredes y mapas con tejados (y sus flags `manualHidden`).
+   * Así no se recalcula al mover PNJs, efectos, dibujos u otros elementos.
+   */
+  private buildVisibilitySignature(
+    entities: readonly Entity[],
+    mapsWithRoofs: readonly Entity[],
+    gridSize: number
+  ): string {
+    const parts: string[] = [String(gridSize)];
+    for (const e of entities) {
+      if (isPlayerTokenForRoof(e)) {
+        const v = e.vision;
+        parts.push(
+          `p:${e.id}:${Math.round(e.x)}:${Math.round(e.y)}:${v?.active ? 1 : 0}:${v?.brightRangeInSquares ?? v?.rangeInSquares ?? 4}:${v?.dimRangeInSquares ?? 2}:${v?.shape ?? 'c'}:${Math.round((e.rotation || 0) * 100)}:${e.visibleToPlayers !== false ? 1 : 0}`
+        );
+      } else if (e.type === 'door') {
+        const open = doorAnimationManager.isFullyOpen(e.id, Boolean(e.door?.isOpen)) ? 1 : 0;
+        parts.push(
+          `d:${e.id}:${open}:${Math.round(e.door?.p1.x || 0)}:${Math.round(e.door?.p1.y || 0)}:${Math.round(e.door?.p2.x || 0)}:${Math.round(e.door?.p2.y || 0)}`
+        );
+      } else if (e.type === 'wall') {
+        parts.push(`w:${e.id}:${Math.round(e.x)}:${Math.round(e.y)}:${e.points?.length || 0}`);
+      }
+    }
+    for (const m of mapsWithRoofs) {
+      const roofSig = (m.mapData?.roofs || [])
+        .map((r) => `${r.id}:${r.manualHidden ? 1 : 0}`)
+        .join(',');
+      parts.push(`m:${m.id}:${Math.round(m.x)}:${Math.round(m.y)}:${m.scaleX}:${m.rotation}:${roofSig}`);
+    }
+    return parts.join('|');
+  }
+
+  public syncEntities(
+    entities: Entity[],
+    visibilities?: readonly TokenVisibility[],
+    gridSize = 70
+  ): void {
     const mapsWithRoofs = entities.filter(
       (e) =>
         e.type === 'map' &&
@@ -134,6 +410,17 @@ export class RoofsLayer extends Container {
 
     if (mapsWithRoofs.length === 0 && this.mapContainers.size === 0) {
       return;
+    }
+
+    const visSignature = this.buildVisibilitySignature(entities, mapsWithRoofs, gridSize);
+    const shouldRecomputeVisibility = visSignature !== this.lastVisibilitySignature;
+    let resolvedVisibilities: readonly TokenVisibility[] | undefined = visibilities;
+    if (shouldRecomputeVisibility) {
+      this.lastVisibilitySignature = visSignature;
+      this.cachedRoofHidden.clear();
+      if (!resolvedVisibilities) {
+        resolvedVisibilities = visionManager.getTokensVisibility(entities, gridSize);
+      }
     }
 
     const activeMapIds = new Set<string>();
@@ -175,7 +462,19 @@ export class RoofsLayer extends Container {
         rt.sprite.y = bounds.minY;
         rt.sprite.width = bounds.width;
         rt.sprite.height = bounds.height;
-        rt.sprite.visible = !isRoofHiddenForEntities(mapEntity, roof, entities);
+
+        let hidden = this.cachedRoofHidden.get(key);
+        if (hidden === undefined) {
+          hidden = isRoofHiddenForEntities(
+            mapEntity,
+            roof,
+            entities,
+            resolvedVisibilities,
+            gridSize
+          );
+          this.cachedRoofHidden.set(key, hidden);
+        }
+        rt.sprite.visible = !hidden;
 
         // Carga preferente desde asset (local en máster/TV, URL firmada del manifest en remotos)
         if (roof.imageAssetId) {
@@ -183,14 +482,16 @@ export class RoofsLayer extends Container {
           if (rt.loadedAssetId !== targetAssetId || rt.sprite.texture === Texture.EMPTY) {
             rt.loadedAssetId = targetAssetId;
             const targetRt = rt;
-            getTextureForAsset(targetAssetId).then((tex) => {
-              if (!tex || targetRt.sprite.destroyed || targetRt.loadedAssetId !== targetAssetId) {
-                return;
-              }
-              targetRt.sprite.texture = tex;
-              targetRt.sprite.width = bounds.width;
-              targetRt.sprite.height = bounds.height;
-            });
+            getTextureForAsset(targetAssetId)
+              .then((tex) => {
+                if (!tex || targetRt.sprite.destroyed || targetRt.loadedAssetId !== targetAssetId) {
+                  return;
+                }
+                targetRt.sprite.texture = tex;
+                targetRt.sprite.width = bounds.width;
+                targetRt.sprite.height = bounds.height;
+              })
+              .catch(() => {});
           }
         } else if (roof.image && typeof Image !== 'undefined') {
           // Respaldo únicamente para tejados legados aún no migrados
