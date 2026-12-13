@@ -9,7 +9,7 @@ import {
   Texture,
   TilingSprite
 } from 'pixi.js';
-import { AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Crosshair, Eye, EyeOff, FolderKey, Grid as GridIcon, Home, Layers, Magnet, Moon, Sparkles, Wand2, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Crosshair, Eye, EyeOff, FolderKey, Grid as GridIcon, Home, Layers, Magnet, Moon, MousePointer2, Sparkles, Wand2, X, ZoomIn, ZoomOut } from 'lucide-react';
 import type {
   EditorAssetRef,
   EditorFloorTileCell,
@@ -141,7 +141,12 @@ import {
 import {
   EditorElementGroupKey,
   EditorElementListItem,
+  extractLiquidBlobComponents,
+  findLiquidBlobAtWorldPoint,
   getElementBoundsInMap,
+  hitTestUniversalElement,
+  LiquidBlobComponent,
+  translateUniversalElement,
   UniversalElementRef
 } from '../../modules/mapEditor/editorElementsEngine';
 import { EditorElementsListPanel } from './EditorElementsListPanel';
@@ -231,6 +236,7 @@ export type MapEditorToolId =
   | 'roof_select'
   | 'image_calibrate'
   | 'wall_wand'
+  | 'universal_select'
   | 'lights_placeholder';
 
 export interface TerrainBrushSettings {
@@ -358,6 +364,7 @@ export interface MapEditorCanvasProps {
   onSelectLiquidBlob?: (id: string | null) => void;
   onDeleteUniversalElement?: (ref: UniversalElementRef) => void;
   onClearElementGroup?: (group: EditorElementGroupKey) => void;
+  onReplaceMapEntities?: (nextDoc: EditorMapRecord, liquidChanged: boolean) => void;
   onPickTerrainSlot: (slotIndex: number) => void;
   onBeforeMutate: () => void;
   onTerrainMutated: () => void;
@@ -526,6 +533,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   onSelectLiquidBlob,
   onDeleteUniversalElement,
   onClearElementGroup,
+  onReplaceMapEntities,
   onPickTerrainSlot,
   onBeforeMutate,
   onTerrainMutated,
@@ -882,6 +890,16 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     startWorldY: number;
     initialRoofs: EditorRoofZone[];
     pushedUndo: boolean;
+  } | null>(null);
+
+  const universalDragRef = useRef<{
+    ref: UniversalElementRef;
+    startWorldX: number;
+    startWorldY: number;
+    initialDoc: EditorMapRecord;
+    initialLiquidBlob: LiquidBlobComponent | null;
+    pushedUndo: boolean;
+    moved: boolean;
   } | null>(null);
 
   const hoverWorldRef = useRef<EditorPoint2D | null>(null);
@@ -2551,13 +2569,15 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       previewContainer.visible = false;
     }
 
-    // 5. Indicadores de Luces (visibles en Nivel 7 o cuando hay una luz seleccionada)
+    // 5. Indicadores de Luces (visibles en Nivel 7, Selección universal o cuando hay una luz seleccionada)
     const lightsList = doc.lights || [];
     const showLightHandles =
       layerVisibilityRef.current.lights &&
       (activeLevelRef.current === 7 ||
         activeToolRef.current === 'light_place' ||
-        activeToolRef.current === 'light_select');
+        activeToolRef.current === 'light_select' ||
+        activeToolRef.current === 'universal_select' ||
+        selectedLightIdRef.current !== null);
     if (showLightHandles) {
       const markerR = Math.max(12, 13 / zoom);
       for (const light of lightsList) {
@@ -2981,6 +3001,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     : selectedLiquidBlobId
     ? { kind: 'liquid', id: selectedLiquidBlobId }
     : null;
+  const currentUniversalSelectionRef = useRef<UniversalElementRef | null>(currentUniversalSelection);
+  currentUniversalSelectionRef.current = currentUniversalSelection;
 
   const handleCanvasWheelEvent = useCallback(
     (e: WheelEvent) => {
@@ -4451,7 +4473,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         return;
       }
 
-      if ((e.key === 'v' || e.key === 'V') && !e.ctrlKey && !e.metaKey) {
+      if ((e.key === 'v' || e.key === 'V') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        onSelectTool?.('universal_select');
+        return;
+      }
+
+      if ((e.key === 'l' || e.key === 'L') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
         onToggleLineOfSight();
         return;
       }
@@ -4532,7 +4561,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           shapeDragRef.current ||
           portalDragRef.current ||
           lightDragRef.current ||
-          roofDragRef.current
+          roofDragRef.current ||
+          universalDragRef.current
         ) {
           panDragRef.current = null;
           setIsPanning(false);
@@ -4548,6 +4578,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           portalDragRef.current = null;
           lightDragRef.current = null;
           roofDragRef.current = null;
+          universalDragRef.current = null;
           cancelledSomething = true;
         }
         if (cancelledSomething) {
@@ -4563,7 +4594,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           selectedPatternIdRef.current ||
           selectedPortalIdRef.current ||
           selectedLightIdRef.current ||
-          selectedRoofIdRef.current
+          selectedRoofIdRef.current ||
+          selectedLiquidBlobIdRef.current
         ) {
           e.preventDefault();
           onSelectObjects([]);
@@ -4573,6 +4605,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           onSelectPortal(null);
           onSelectLight(null);
           onSelectRoof?.(null);
+          onSelectLiquidBlob?.(null);
           redrawOverlay();
           return;
         }
@@ -4689,6 +4722,21 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
         const doc = mapDocRef.current;
+        if (
+          (activeToolRef.current === 'universal_select' && currentUniversalSelectionRef.current) ||
+          selectedLiquidBlobIdRef.current
+        ) {
+          const targetRef =
+            currentUniversalSelectionRef.current ??
+            (selectedLiquidBlobIdRef.current
+              ? { kind: 'liquid' as const, id: selectedLiquidBlobIdRef.current }
+              : null);
+          if (targetRef && onDeleteUniversalElement) {
+            e.preventDefault();
+            onDeleteUniversalElement(targetRef);
+            return;
+          }
+        }
         if (selectedRoofIdRef.current && activeToolRef.current === 'roof_select') {
           e.preventDefault();
           const next = deleteRoofZoneById(doc.roofs || [], selectedRoofIdRef.current);
@@ -4788,6 +4836,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     onSelectObjects,
     onSelectLight,
     onSelectRoof,
+    onSelectLiquidBlob,
+    onDeleteUniversalElement,
+    onSelectTool,
     onToggleGrid,
     onToggleSnap,
     onToggleLineOfSight,
@@ -5318,6 +5369,36 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     }
 
     if (e.button !== 0) return;
+
+    // ── HERRAMIENTA SELECCIONAR UNIVERSAL (tecla V, prioridad estricta por capa más alta) ──
+    if (tool === 'universal_select') {
+      const hit = hitTestUniversalElement(
+        doc,
+        rawWorld.x,
+        rawWorld.y,
+        cameraRef.current.zoom,
+        layerVisibilityRef.current
+      );
+      selectUniversalRef(hit);
+      if (hit) {
+        const initialLiquidBlob =
+          hit.kind === 'liquid'
+            ? extractLiquidBlobComponents(doc).find((b) => b.id === hit.id) ?? null
+            : null;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        universalDragRef.current = {
+          ref: hit,
+          startWorldX: rawWorld.x,
+          startWorldY: rawWorld.y,
+          initialDoc: doc,
+          initialLiquidBlob,
+          pushedUndo: false,
+          moved: false
+        };
+      }
+      redrawOverlay();
+      return;
+    }
 
     // ── CALIBRAR CUADRÍCULA SOBRE IMAGEN BASE (arrastrar rectángulo sobre N×M casillas) ──
     if (tool === 'image_calibrate') {
@@ -6070,11 +6151,37 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       tool === 'cave_brush' ||
       tool === 'cave_erase' ||
       tool === 'portal_place' ||
-      tool === 'object_select'
+      tool === 'object_select' ||
+      tool === 'universal_select'
         ? rawWorld
         : resolveInteractivePoint(rawWorld, angleOrigin, shapeDragRef.current?.shapeId);
 
     hoverWorldRef.current = snappedWorld;
+
+    if (universalDragRef.current) {
+      const drag = universalDragRef.current;
+      const dx = rawWorld.x - drag.startWorldX;
+      const dy = rawWorld.y - drag.startWorldY;
+      const minMoveWorld = 2.5 / Math.max(0.05, cameraRef.current.zoom);
+      if (!drag.moved && Math.hypot(dx, dy) < minMoveWorld) {
+        return;
+      }
+      if (!drag.pushedUndo) {
+        onBeforeMutate();
+        drag.pushedUndo = true;
+      }
+      drag.moved = true;
+      const nextDoc = translateUniversalElement(
+        drag.initialDoc,
+        drag.ref,
+        dx,
+        dy,
+        drag.initialLiquidBlob
+      );
+      onReplaceMapEntities?.(nextDoc, drag.ref.kind === 'liquid');
+      redrawOverlay();
+      return;
+    }
 
     if (liquidPaintingRef.current && doc.liquid) {
       const { mx, my } = worldToLiquidMaskCoords(
@@ -6534,7 +6641,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     redrawOverlay();
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (panDragRef.current) {
       panDragRef.current = null;
       setIsPanning(false);
@@ -6565,6 +6672,18 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
     if (roofDragRef.current) {
       roofDragRef.current = null;
+      redrawOverlay();
+      return;
+    }
+
+    if (universalDragRef.current) {
+      const finished = universalDragRef.current;
+      universalDragRef.current = null;
+      if (finished.moved && finished.ref.kind === 'liquid') {
+        const rawWorld = screenToWorld(e.clientX, e.clientY);
+        const shifted = findLiquidBlobAtWorldPoint(mapDocRef.current, rawWorld.x, rawWorld.y);
+        onSelectLiquidBlob?.(shifted?.id ?? null);
+      }
       redrawOverlay();
       return;
     }
@@ -7032,7 +7151,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
       {/* Info discreta superior */}
       <div className="absolute top-3 left-1/2 -translate-x-1/2 pointer-events-none px-3 py-1 rounded-full bg-slate-900/85 border border-slate-700/80 text-[11px] text-slate-300 shadow whitespace-nowrap max-w-[92%] truncate">
-        {mapDoc.cols}×{mapDoc.rows} casillas · {mapDoc.pixelsPerGrid} px/casilla · S imán · F encajar · V visión
+        {mapDoc.cols}×{mapDoc.rows} casillas · {mapDoc.pixelsPerGrid} px/casilla · V seleccionar · S imán · F encajar · L visión
       </div>
 
       {/* Aviso discreto si la página ya estaba ampliada en el visualViewport */}
@@ -7583,6 +7702,23 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           className="pointer-events-auto flex flex-wrap items-center gap-1 bg-slate-900/92 border border-slate-700 rounded-lg px-2 py-1.5 shadow-xl text-xs text-slate-200"
           onPointerDown={(e) => e.stopPropagation()}
         >
+          {onSelectTool && (
+            <button
+              type="button"
+              onClick={() => onSelectTool('universal_select')}
+              aria-pressed={activeTool === 'universal_select'}
+              className={`px-2 py-1 rounded flex items-center gap-1 text-[11px] font-medium cursor-pointer transition-colors ${
+                activeTool === 'universal_select'
+                  ? 'bg-amber-500/35 text-amber-100 border border-amber-400/80'
+                  : 'hover:bg-slate-800 text-slate-300 border border-transparent'
+              }`}
+              title="Herramienta Seleccionar universal: clic en cualquier elemento para moverlo o Supr para borrarlo (V)"
+            >
+              <MousePointer2 className="w-3.5 h-3.5" />
+              <span>Seleccionar</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onToggleSnap}
@@ -7619,7 +7755,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
                 ? 'bg-rose-600/35 text-rose-200 border border-rose-400/70'
                 : 'hover:bg-slate-800 text-slate-400 border border-transparent'
             }`}
-            title="Vista Líneas de visión: rojo sólido, azul puertas, verde ventanas (V)"
+            title="Vista Líneas de visión: rojo sólido, azul puertas, verde ventanas (L)"
           >
             <Eye className="w-3.5 h-3.5" />
             <span>Visión</span>

@@ -5,6 +5,7 @@ import {
   FolderOpen,
   Home,
   Layers,
+  MousePointer2,
   Paintbrush,
   Route,
   Sun,
@@ -16,6 +17,8 @@ import { EDITOR_LEVELS, EditorLevelDefinition } from '../../modules/mapEditor/ed
 export interface EditorLevelRailProps {
   activeLevel: EditorLevelId;
   onSelectLevel: (level: EditorLevelId) => void;
+  universalSelectActive?: boolean;
+  onActivateUniversalSelect?: () => void;
   roofModeActive?: boolean;
   onActivateRoofLayer?: () => void;
   advancedLibraryOpen: boolean;
@@ -47,6 +50,8 @@ const LEVEL_ACTIVE_STYLES: Record<EditorLevelId, string> = {
 export const EditorLevelRail: React.FC<EditorLevelRailProps> = ({
   activeLevel,
   onSelectLevel,
+  universalSelectActive = false,
+  onActivateUniversalSelect,
   roofModeActive = false,
   onActivateRoofLayer,
   advancedLibraryOpen,
@@ -62,11 +67,38 @@ export const EditorLevelRail: React.FC<EditorLevelRailProps> = ({
       style={{ overflowX: 'clip', overscrollBehavior: 'none', touchAction: 'pan-y' }}
       className="w-[78px] h-full bg-slate-950 border-r border-slate-800 flex flex-col justify-between py-2 px-1.5 shrink-0 select-none relative z-20"
     >
-      {/* 7 Niveles ordenados de abajo arriba (atajos 1–7) */}
+      {/* Herramienta Seleccionar universal (V) + 7 Niveles ordenados de abajo arriba (atajos 1–7) */}
       <div className="flex flex-col gap-1 overflow-y-auto overflow-x-hidden">
+        {onActivateUniversalSelect && (
+          <button
+            type="button"
+            onClick={onActivateUniversalSelect}
+            title="Seleccionar universal (tecla V) — Haz clic en cualquier elemento para seleccionarlo, moverlo o borrarlo con Supr"
+            aria-pressed={universalSelectActive}
+            aria-label="Seleccionar universal (tecla V)"
+            className={`relative w-full py-2 px-1 mb-0.5 rounded-xl border flex flex-col items-center justify-center gap-1 transition-all cursor-pointer ${
+              universalSelectActive
+                ? 'bg-amber-500/35 border-amber-400 text-white shadow-md ring-1 ring-amber-400/50'
+                : 'bg-slate-900/80 border-slate-800/90 text-slate-300 hover:text-white hover:border-slate-600 hover:bg-slate-800/80'
+            }`}
+          >
+            <span
+              className={`absolute top-1 left-1 text-[9px] font-bold font-mono leading-none px-1 py-0.5 rounded ${
+                universalSelectActive ? 'bg-white/25 text-white' : 'bg-slate-950/90 text-amber-400'
+              }`}
+            >
+              V
+            </span>
+            <MousePointer2 className="w-4 h-4 shrink-0 mt-1" />
+            <span className="text-[10px] font-semibold leading-tight text-center truncate w-full">
+              Seleccionar
+            </span>
+          </button>
+        )}
+
         {EDITOR_LEVELS.map((lvl) => {
           const Icon = LEVEL_ICONS[lvl.id];
-          const isActive = !roofModeActive && activeLevel === lvl.id;
+          const isActive = !roofModeActive && !universalSelectActive && activeLevel === lvl.id;
           return (
             <button
               key={lvl.id}

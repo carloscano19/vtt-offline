@@ -828,6 +828,17 @@ export const MapEditorApp: React.FC = () => {
     [pushUndoSnapshot, clearSelections, scheduleAutosave, showNotice]
   );
 
+  const handleReplaceMapEntities = useCallback(
+    (nextDoc: EditorMapRecord, liquidChanged: boolean) => {
+      setMapDoc(nextDoc);
+      if (liquidChanged) {
+        setLiquidRevision((r) => r + 1);
+      }
+      scheduleAutosave(nextDoc);
+    },
+    [scheduleAutosave]
+  );
+
   const handleToggleVoidBackground = useCallback(
     (enabled: boolean) => {
       const curr = mapDocRef.current;
@@ -1971,7 +1982,7 @@ export const MapEditorApp: React.FC = () => {
               <button
                 type="button"
                 onClick={handleToggleLineOfSight}
-                title="Vista Líneas de visión: paredes en rojo, puertas en azul, ventanas en verde (tecla V)"
+                title="Vista Líneas de visión: paredes en rojo, puertas en azul, ventanas en verde (tecla L)"
                 aria-pressed={losActive}
                 className={`px-2 py-1 rounded-lg border text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
                   losActive
@@ -2055,6 +2066,8 @@ export const MapEditorApp: React.FC = () => {
         <EditorLevelRail
           activeLevel={activeLevel}
           onSelectLevel={handleSelectLevel}
+          universalSelectActive={activeTool === 'universal_select'}
+          onActivateUniversalSelect={() => handleSelectTool('universal_select')}
           roofModeActive={roofModeActive}
           onActivateRoofLayer={handleActivateRoofLayer}
           advancedLibraryOpen={!leftPanelCollapsed}
@@ -2126,6 +2139,7 @@ export const MapEditorApp: React.FC = () => {
             onSelectLiquidBlob={setSelectedLiquidBlobId}
             onDeleteUniversalElement={handleDeleteUniversalElement}
             onClearElementGroup={handleClearElementGroup}
+            onReplaceMapEntities={handleReplaceMapEntities}
             onPickTerrainSlot={(slotIndex) => {
               setBrushSettings((prev) => ({ ...prev, activeSlotIndex: slotIndex }));
               handleSelectTool('terrain_brush');
@@ -2308,6 +2322,25 @@ export const MapEditorApp: React.FC = () => {
             onSelectRoof={setSelectedRoofId}
             onUpdateSelectedRoof={handleUpdateSelectedRoof}
             onDeleteRoof={handleDeleteRoof}
+            selectedLiquidBlobId={selectedLiquidBlobId}
+            onDeleteSelectedUniversal={() => {
+              const ref: UniversalElementRef | null = selectedRoofId
+                ? { kind: 'roof', id: selectedRoofId }
+                : selectedLightId
+                ? { kind: 'light', id: selectedLightId }
+                : selectedPathId
+                ? { kind: 'path', id: selectedPathId }
+                : selectedObjectIds.length > 0
+                ? { kind: 'object', id: selectedObjectIds[0] }
+                : selectedPortalId
+                ? { kind: 'portal', id: selectedPortalId }
+                : selectedWallId
+                ? { kind: 'wall', id: selectedWallId }
+                : selectedLiquidBlobId
+                ? { kind: 'liquid', id: selectedLiquidBlobId }
+                : null;
+              if (ref) handleDeleteUniversalElement(ref);
+            }}
             collapsed={rightPanelCollapsed}
             onToggleCollapse={() => setRightPanelCollapsed((c) => !c)}
           />

@@ -166,6 +166,8 @@ export interface MapEditorToolsPanelProps {
   onSelectRoof?: (id: string | null) => void;
   onUpdateSelectedRoof?: (patch: Partial<EditorRoofZone>) => void;
   onDeleteRoof?: (id: string) => void;
+  selectedLiquidBlobId?: string | null;
+  onDeleteSelectedUniversal?: () => void;
   // Plegado
   collapsed?: boolean;
   onToggleCollapse?: () => void;
@@ -264,6 +266,8 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
   onSelectRoof,
   onUpdateSelectedRoof,
   onDeleteRoof,
+  selectedLiquidBlobId = null,
+  onDeleteSelectedUniversal,
   collapsed = false,
   onToggleCollapse
 }) => {
@@ -493,6 +497,56 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                 <span>Varita paredes</span>
               </button>
             </div>
+          </div>
+        )}
+
+        {activeTool === 'universal_select' && (
+          <div className="rounded-xl bg-amber-950/35 border border-amber-400/50 p-2.5 space-y-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-200">
+              <MousePointer2 className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>Seleccionar universal (V)</span>
+            </div>
+            <p className="text-[10px] text-slate-300 leading-snug">
+              Haz clic en cualquier elemento visible (luz, tejado, camino, objeto, puerta, pared o mancha de líquido) para seleccionarlo y arrastrarlo. Prioridad desde la capa más alta.
+            </p>
+            {(selectedRoof ||
+              selectedLight ||
+              selectedPath ||
+              selectedObjectIds.length > 0 ||
+              selectedPortal ||
+              selectedWall ||
+              selectedLiquidBlobId) ? (
+              <div className="flex items-center justify-between gap-2 pt-1 border-t border-amber-500/30">
+                <span className="text-[11px] font-semibold text-white truncate">
+                  {selectedRoof
+                    ? `Tejado: ${selectedRoof.name || 'Zona'}`
+                    : selectedLight
+                    ? `Luz: ${selectedLight.label || 'Fuente de luz'}`
+                    : selectedPath
+                    ? `Camino: ${selectedPath.assetRef.name || 'Camino'}`
+                    : selectedObjectIds.length > 0
+                    ? `Objeto (${selectedObjectIds.length})`
+                    : selectedPortal
+                    ? `${selectedPortal.kind === 'window' ? 'Ventana' : 'Puerta'}`
+                    : selectedWall
+                    ? `Pared: ${selectedWall.assetRef.name || 'Tramo'}`
+                    : 'Mancha de líquido'}
+                </span>
+                {onDeleteSelectedUniversal && (
+                  <button
+                    type="button"
+                    onClick={onDeleteSelectedUniversal}
+                    className="px-2 py-1 rounded bg-rose-600/80 hover:bg-rose-500 text-white text-[10px] font-bold cursor-pointer shrink-0"
+                  >
+                    Borrar (Supr)
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="text-[10px] text-amber-300/80 italic">
+                Ningún elemento seleccionado
+              </div>
+            )}
           </div>
         )}
 
