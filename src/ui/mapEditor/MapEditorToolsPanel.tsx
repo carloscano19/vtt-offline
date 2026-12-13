@@ -40,6 +40,9 @@ import type {
 } from '../../types/mapEditor';
 import type { EditorDirectoryHandleLike } from '../../modules/mapEditor/localAssetIndexer';
 import { isFreestandingPortal } from '../../modules/mapEditor/wallAndPortalEngine';
+import type {
+  AutoGridDetectionResult
+} from '../../modules/mapEditor/imageMapEngine';
 import { getLevelDefinition } from '../../modules/mapEditor/editorLevels';
 import type { ObjectBrushSettings } from '../../modules/mapEditor/objectBrushEngine';
 import { LIGHT_PRESETS } from '../../modules/mapEditor/lightEngine';
@@ -170,6 +173,14 @@ export interface MapEditorToolsPanelProps {
   onDeleteSelectedUniversal?: () => void;
   roomCreateRoof?: boolean;
   onToggleRoomCreateRoof?: (enabled: boolean) => void;
+  // Capa base Imagen: detección automática y Plan B sin arrastrar
+  autoGridDetection?: AutoGridDetectionResult | null;
+  detectingBaseGrid?: boolean;
+  onAutoDetectBaseImageGrid?: () => void;
+  onAcceptAutoGridDetection?: () => void;
+  onDismissAutoGridDetection?: () => void;
+  onApplyGridDimensions?: (cols: number, rows: number) => void;
+  onNudgeImageGridOffset?: (dx: number, dy: number) => void;
   // Plegado
   collapsed?: boolean;
   onToggleCollapse?: () => void;
@@ -272,9 +283,24 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
   onDeleteSelectedUniversal,
   roomCreateRoof = false,
   onToggleRoomCreateRoof,
+  autoGridDetection = null,
+  detectingBaseGrid = false,
+  onAutoDetectBaseImageGrid,
+  onAcceptAutoGridDetection,
+  onDismissAutoGridDetection,
+  onApplyGridDimensions,
+  onNudgeImageGridOffset,
   collapsed = false,
   onToggleCollapse
 }) => {
+  const [planBCols, setPlanBCols] = React.useState<number>(mapDoc.cols);
+  const [planBRows, setPlanBRows] = React.useState<number>(mapDoc.rows);
+  const [showAdvancedCalib, setShowAdvancedCalib] = React.useState<boolean>(false);
+
+  React.useEffect(() => {
+    setPlanBCols(mapDoc.cols);
+    setPlanBRows(mapDoc.rows);
+  }, [mapDoc.id, mapDoc.cols, mapDoc.rows]);
   const levelDef = getLevelDefinition(activeLevel);
 
   const selectedPattern = selectedPatternId
@@ -462,44 +488,211 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
         style={{ overflowX: 'clip', overscrollBehavior: 'contain' }}
         className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain p-3 space-y-3.5"
       >
-        {/* Herramientas rápidas de Imagen Base (Calibrar cuadrícula + Varita de paredes y tejados) */}
+        {/* Herramientas rápidas de Imagen Base: Detección automática + Plan B (casillas) + Avanzado */}
         {mapDoc.baseImage && (
           <div className="rounded-xl bg-amber-950/35 border border-amber-500/50 p-2.5 space-y-2">
             <div className="flex items-center justify-between text-[10px]">
               <span className="font-bold text-amber-300 uppercase tracking-wide">
                 Capa base: Imagen
               </span>
-              <span className="font-mono text-slate-400">
-                {Math.round(mapDoc.pixelsPerGrid * 100) / 100} px/cas.
+              <span className="font-mono text-slate-300">
+                {mapDoc.cols}×{mapDoc.rows} · {String(Math.round(mapDoc.pixelsPerGrid * 100) / 100).replace('.', ',')} px
               </span>
             </div>
-            <div className="grid grid-cols-2 gap-1.5">
+
+            {/* Botón principal: Detectar cuadrícula automáticamente */}
+            <button
+              type="button"
+              disabled={detectingBaseGrid}
+              onClick={() => onAutoDetectBaseImageGrid?.()}
+              className="w-full py-1.5 px-2.5 rounded-lg border bg-amber-600 hover:bg-amber-500 disabled:opacity-60 border-amber-300 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors shadow"
+              title="Analiza la imagen para detectar automáticamente el tamaño y posición de la cuadrícula"
+            >
+              <GridIcon className="w-3.5 h-3.5 shrink-0" />
+              <span>{detectingBaseGrid ? 'Detectando cuadrícula…' : 'Detectar cuadrícula'}</span>
+            </button>
+
+            {/* Resultado de la detección automática */}
+            {autoGridDetection && (
+              autoGridDetection.confidence === 'low' ? (
+                <div className="rounded-lg bg-amber-950/80 border border-amber-400/60 p-2 text-[10px] text-amber-200 space-y-1">
+                  <div className="font-bold">Confianza baja al detectar la cuadrícula</div>
+                  <div className="text-slate-300">
+                    Indica debajo cuántas casillas de ancho y alto tiene la imagen completa.
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-lg bg-emerald-950/70 border border-emerald-500/60 p-2 text-[10px] text-emerald-100 space-y-1.5">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-bold">
+                      Detectada: {autoGridDetection.cols}×{autoGridDetection.rows} casillas (
+                      {String(autoGridDetection.pixelsPerGrid).replace('.', ',')} px) ✓
+                    </span>
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-900/90 text-[9px] text-emerald-200 shrink-0">
+                      {autoGridDetection.confidence === 'high' ? 'Alta' : 'Media'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onAcceptAutoGridDetection?.()}
+                      className="py-1 px-2 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer"
+                    >
+                      Aceptar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onDismissAutoGridDetection?.();
+                        setShowAdvancedCalib(true);
+                      }}
+                      className="py-1 px-2 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-semibold cursor-pointer"
+                    >
+                      Ajustar
+                    </button>
+                  </div>
+                </div>
+              )
+            )}
+
+            {/* Plan B sin arrastrar: Casillas de ancho y alto de la imagen completa */}
+            <div className="rounded-lg bg-slate-950/75 border border-slate-800 p-2 space-y-1.5">
+              <div className="text-[10px] font-semibold text-slate-300">
+                Ajuste directo por casillas (sin arrastrar)
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <label className="space-y-0.5">
+                  <span className="block text-[9px] text-slate-400">Casillas de ancho</span>
+                  <input
+                    type="number"
+                    aria-label="Casillas de ancho"
+                    min={1}
+                    max={300}
+                    value={planBCols}
+                    onChange={(e) => {
+                      const nextCols = Math.max(1, Math.round(Number(e.target.value) || 1));
+                      setPlanBCols(nextCols);
+                      if (mapDoc.baseImage) {
+                        const estRows = Math.max(
+                          1,
+                          Math.round(mapDoc.baseImage.naturalHeight / (mapDoc.baseImage.naturalWidth / nextCols))
+                        );
+                        setPlanBRows(estRows);
+                      }
+                    }}
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="block text-[9px] text-slate-400">Casillas de alto</span>
+                  <input
+                    type="number"
+                    aria-label="Casillas de alto"
+                    min={1}
+                    max={300}
+                    value={planBRows}
+                    onChange={(e) => setPlanBRows(Math.max(1, Math.round(Number(e.target.value) || 1)))}
+                    className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] font-mono text-white"
+                  />
+                </label>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[9px] font-mono text-slate-400">
+                  {String(
+                    Math.round((mapDoc.baseImage.naturalWidth / Math.max(1, planBCols)) * 100) / 100
+                  ).replace('.', ',')}{' '}
+                  px/cas. · sin desplazamiento
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onApplyGridDimensions?.(planBCols, planBRows)}
+                  className="px-2.5 py-1 rounded-md bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-bold cursor-pointer"
+                >
+                  Aplicar
+                </button>
+              </div>
+            </div>
+
+            {/* Opciones avanzadas plegables: arrastre de rectángulo + ajuste fino + varita experimental */}
+            <div>
               <button
                 type="button"
-                onClick={() => onSelectTool('image_calibrate')}
-                className={`py-1.5 px-2 rounded-lg border text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
-                  activeTool === 'image_calibrate'
-                    ? 'bg-amber-600 border-amber-300 text-white shadow'
-                    : 'bg-slate-950/80 border-slate-700 text-amber-200 hover:border-amber-400'
-                }`}
-                title="Arrastra un rectángulo sobre N×M casillas de la imagen para encajar la cuadrícula"
+                onClick={() => setShowAdvancedCalib((v) => !v)}
+                className="text-[10px] text-slate-400 hover:text-amber-300 underline cursor-pointer"
               >
-                <GridIcon className="w-3.5 h-3.5 shrink-0" />
-                <span>Calibrar cuadrícula</span>
+                {showAdvancedCalib ? 'Ocultar opciones avanzadas ▲' : 'Opciones avanzadas (arrastre, flechas, varita) ▼'}
               </button>
-              <button
-                type="button"
-                onClick={() => onSelectTool('wall_wand')}
-                className={`py-1.5 px-2 rounded-lg border text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
-                  activeTool === 'wall_wand'
-                    ? 'bg-cyan-600 border-cyan-300 text-white shadow'
-                    : 'bg-slate-950/80 border-slate-700 text-cyan-200 hover:border-cyan-400'
-                }`}
-                title="Clic dentro de una sala o casa para generar paredes cerradas o un tejado ocultable"
-              >
-                <Wand2 className="w-3.5 h-3.5 shrink-0" />
-                <span>Varita paredes</span>
-              </button>
+              {showAdvancedCalib && (
+                <div className="mt-1.5 space-y-1.5">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onSelectTool('image_calibrate')}
+                      className={`py-1.5 px-2 rounded-lg border text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                        activeTool === 'image_calibrate'
+                          ? 'bg-amber-600 border-amber-300 text-white shadow'
+                          : 'bg-slate-950/80 border-slate-700 text-amber-200 hover:border-amber-400'
+                      }`}
+                      title="Arrastra un rectángulo sobre N×M casillas de la imagen para encajar la cuadrícula"
+                    >
+                      <GridIcon className="w-3.5 h-3.5 shrink-0" />
+                      <span>Calibrar arrastrando</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSelectTool('wall_wand')}
+                      className={`py-1.5 px-2 rounded-lg border text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                        activeTool === 'wall_wand'
+                          ? 'bg-cyan-600 border-cyan-300 text-white shadow'
+                          : 'bg-slate-950/80 border-slate-700 text-cyan-200 hover:border-cyan-400'
+                      }`}
+                      title="Experimental: clic dentro de una sala para detectar paredes"
+                    >
+                      <Wand2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>Varita (exp.)</span>
+                    </button>
+                  </div>
+                  {onNudgeImageGridOffset && (
+                    <div className="flex items-center justify-between text-[10px] text-slate-400 bg-slate-950/60 rounded px-2 py-1">
+                      <span>Ajuste fino (1 px):</span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => onNudgeImageGridOffset(-1, 0)}
+                          aria-label="Mover imagen 1 px izquierda"
+                          className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-white cursor-pointer"
+                        >
+                          ←
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onNudgeImageGridOffset(0, -1)}
+                          aria-label="Mover imagen 1 px arriba"
+                          className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-white cursor-pointer"
+                        >
+                          ↑
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onNudgeImageGridOffset(0, 1)}
+                          aria-label="Mover imagen 1 px abajo"
+                          className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-white cursor-pointer"
+                        >
+                          ↓
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onNudgeImageGridOffset(1, 0)}
+                          aria-label="Mover imagen 1 px derecha"
+                          className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-white cursor-pointer"
+                        >
+                          →
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         )}

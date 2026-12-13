@@ -134,6 +134,538 @@ export function computeGridCalibrationFromRect(
 }
 
 /**
+ * Plan B sin arrastrar: calcula `pixelsPerGrid = imageWidth / cols` sin desplazamiento
+ * (`offsetX = 0`, `offsetY = 0`) a partir del número total de casillas de ancho y alto de la imagen.
+ */
+export function computeGridCalibrationFromDimensions(params: {
+  cols: number;
+  rows: number;
+  imageWidth: number;
+  imageHeight: number;
+  currentOffsetX?: number;
+  currentOffsetY?: number;
+}): GridCalibrationResult {
+  const safeCols = Math.max(1, Math.min(300, Math.round(Number(params.cols) || 1)));
+  const safeRows = Math.max(1, Math.min(300, Math.round(Number(params.rows) || 1)));
+  const imgW = Math.max(16, Number(params.imageWidth) || 256);
+  const curOffX = Number(params.currentOffsetX) || 0;
+  const curOffY = Number(params.currentOffsetY) || 0;
+  const pixelsPerGrid = Math.max(16, Math.min(1024, round2(imgW / safeCols)));
+
+  return {
+    pixelsPerGrid,
+    offsetX: 0,
+    offsetY: 0,
+    cols: safeCols,
+    rows: safeRows,
+    deltaOffsetX: round2(-curOffX),
+    deltaOffsetY: round2(-curOffY)
+  };
+}
+
+export type AutoGridConfidence = 'high' | 'medium' | 'low';
+
+export interface AutoGridDetectionResult extends GridCalibrationResult {
+  confidence: AutoGridConfidence;
+  /** Puntuación normalizada [0..1] de confianza de la detección. */
+  confidenceScore: number;
+  /** Periodo bruto detectado en X e Y (en px de la imagen original). */
+  periodX: number | null;
+  periodY: number | null;
+  axisScoreX: number;
+  axisScoreY: number;
+  /** True si se ajustó a un entero de columnas o filas por estar a menos del 2 %. */
+  snappedToInteger: boolean;
+}
+
+export interface AutoGridDetectionOptions {
+  /** Periodo mínimo buscado en px (por defecto 40). */
+  minPeriodPx?: number;
+  /** Periodo máximo buscado en px (por defecto 300). */
+  maxPeriodPx?: number;
+  /** Ventana de media móvil para quitar la tendencia en px (por defecto 15). */
+  movingAvgWindowPx?: number;
+  /** Escala respecto a la imagen original si se analizó reducida (por defecto 1). */
+  analysisScale?: number;
+  /** Dimensiones originales de la imagen (por defecto width/height del buffer RGBA). */
+  originalWidth?: number;
+  originalHeight?: number;
+  currentOffsetX?: number;
+  currentOffsetY?: number;
+}
+
+/**
+ * Resta una media móvil centrada de ventana `windowPx` en O(N) mediante sumas prefijo
+ * y centra el resultado en media 0.
+ */
+function detrendProfileMovingAverage(profile: Float64Array, windowPx: number): Float64Array {
+  const n = profile.length;
+  const out = new Float64Array(n);
+  if (n === 0) return out;
+
+  const w = Math.max(3, Math.round(windowPx) | 1);
+  const half = Math.floor(w / 2);
+  const prefix = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++) {
+    prefix[i + 1] = prefix[i] + profile[i];
+  }
+
+  let mean = 0;
+  for (let i = 0; i < n; i++) {
+    const a = Math.max(0, i - half);
+    const b = Math.min(n - 1, i + half);
+    const avg = (prefix[b + 1] - prefix[a]) / (b - a + 1);
+    const v = profile[i] - avg;
+    out[i] = v;
+    mean += v;
+  }
+  mean /= n;
+  for (let i = 0; i < n; i++) {
+    out[i] -= mean;
+  }
+  return out;
+}
+
+interface AxisPeriodEstimate {
+  period: number | null;
+  score: number;
+  harmonicMatches: number;
+  signalStd: number;
+}
+
+function sampleLinear(arr: Float64Array, pos: number): number {
+  const n = arr.length;
+  if (pos <= 0) return arr[0] ?? 0;
+  if (pos >= n - 1) return arr[n - 1] ?? 0;
+  const i0 = Math.floor(pos);
+  const frac = pos - i0;
+  return arr[i0] * (1 - frac) + arr[i0 + 1] * frac;
+}
+
+/**
+ * Busca el periodo fundamental en `[minPeriod, maxPeriod]` mediante autocorrelación normalizada
+ * verificando la coherencia de armónicos `k * T` y penalizando sub-armónicos `(k - 0.5) * T` y `T / 3`
+ * para no confundir `2T` o `3T` con el periodo fundamental.
+ */
+function estimateAxisPeriodAutocorr(
+  detrended: Float64Array,
+  minPeriod: number,
+  maxPeriod: number
+): AxisPeriodEstimate {
+  const n = detrended.length;
+  let totalSq = 0;
+  for (let i = 0; i < n; i++) {
+    totalSq += detrended[i] * detrended[i];
+  }
+  const signalStd = Math.sqrt(totalSq / Math.max(1, n));
+  if (signalStd < 1e-4 || n < minPeriod * 2) {
+    return { period: null, score: 0, harmonicMatches: 0, signalStd };
+  }
+
+  const effectiveMaxPeriod = Math.min(maxPeriod, Math.floor(n / 2.2));
+  if (effectiveMaxPeriod < minPeriod) {
+    return { period: null, score: 0, harmonicMatches: 0, signalStd };
+  }
+
+  const maxLag = Math.min(Math.floor(n * 0.85), Math.ceil(effectiveMaxPeriod * 4) + 4);
+  const autocorr = new Float64Array(maxLag + 1);
+  autocorr[0] = 1;
+
+  // Sumas acumuladas de cuadrados para normalización Cauchy-Schwarz en O(1) por lag
+  const sqPrefix = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++) {
+    sqPrefix[i + 1] = sqPrefix[i] + detrended[i] * detrended[i];
+  }
+
+  for (let lag = 1; lag <= maxLag; lag++) {
+    const count = n - lag;
+    let dot = 0;
+    for (let i = 0; i < count; i++) {
+      dot += detrended[i] * detrended[i + lag];
+    }
+    const normA = sqPrefix[count];
+    const normB = sqPrefix[n] - sqPrefix[lag];
+    const denom = Math.sqrt(normA * normB);
+    autocorr[lag] = denom > 1e-9 ? dot / denom : 0;
+  }
+
+  const evalHarmonicScore = (T: number): { score: number; matches: number } => {
+    const maxK = Math.min(6, Math.floor(maxLag / T));
+    if (maxK < 1) return { score: -1, matches: 0 };
+
+    let posSum = 0;
+    let weightSum = 0;
+    let matches = 0;
+    let halfSum = 0;
+    let halfCount = 0;
+
+    for (let k = 1; k <= maxK; k++) {
+      const lag = k * T;
+      const rVal = sampleLinear(autocorr, lag);
+      const w = 1 / Math.sqrt(k);
+      posSum += rVal * w;
+      weightSum += w;
+      if (rVal > 0.08) matches++;
+
+      const halfLag = (k - 0.5) * T;
+      if (halfLag >= 3 && halfLag <= maxLag) {
+        halfSum += Math.max(0, sampleLinear(autocorr, halfLag));
+        halfCount++;
+      }
+    }
+
+    const fundamentalAvg = posSum / Math.max(1e-6, weightSum);
+    const halfAvg = halfCount > 0 ? halfSum / halfCount : 0;
+
+    // Penalización adicional por tercio de periodo si T/3 cae dentro del rango válido
+    let thirdPenalty = 0;
+    const thirdLag = T / 3;
+    if (thirdLag >= minPeriod * 0.9 && thirdLag <= maxLag) {
+      thirdPenalty = Math.max(0, sampleLinear(autocorr, thirdLag)) * 0.5;
+    }
+
+    const r1 = sampleLinear(autocorr, T);
+    if (r1 < 0.05) {
+      return { score: fundamentalAvg * 0.25 - halfAvg * 0.65 - thirdPenalty, matches };
+    }
+
+    // Pequeña bonificación si varios armónicos coinciden
+    const harmonicBonus = maxK >= 2 ? (matches / maxK) * 0.06 : 0;
+    const score = fundamentalAvg - halfAvg * 0.65 - thirdPenalty + harmonicBonus;
+    return { score, matches };
+  };
+
+  // Barrido grueso cada 0.5 px
+  let bestT = minPeriod;
+  let bestScore = -Infinity;
+  let bestMatches = 0;
+
+  for (let T = minPeriod; T <= effectiveMaxPeriod; T += 0.5) {
+    const res = evalHarmonicScore(T);
+    if (res.score > bestScore) {
+      bestScore = res.score;
+      bestT = T;
+      bestMatches = res.matches;
+    }
+  }
+
+  // Refinamiento fino alrededor del pico (paso 0.05 px)
+  const refineStart = Math.max(minPeriod, bestT - 1.5);
+  const refineEnd = Math.min(effectiveMaxPeriod, bestT + 1.5);
+  for (let T = refineStart; T <= refineEnd + 1e-6; T += 0.05) {
+    const res = evalHarmonicScore(T);
+    if (res.score > bestScore) {
+      bestScore = res.score;
+      bestT = T;
+      bestMatches = res.matches;
+    }
+  }
+
+  return {
+    period: bestScore > 0.04 ? bestT : null,
+    score: Math.max(0, bestScore),
+    harmonicMatches: bestMatches,
+    signalStd
+  };
+}
+
+/**
+ * Calcula la fase (desplazamiento en px dentro de `[0, period)`) correlacionando un peine de
+ * impulsos de periodo `period` contra el perfil sin tendencia.
+ */
+function estimateAxisPhaseComb(
+  detrended: Float64Array,
+  period: number,
+  signalStd: number
+): { phasePx: number; combSnr: number } {
+  const n = detrended.length;
+  if (n === 0 || period <= 1) return { phasePx: 0, combSnr: 0 };
+
+  const evalComb = (phi: number): number => {
+    let sum = 0;
+    let count = 0;
+    for (let pos = phi; pos < n - 1; pos += period) {
+      sum += sampleLinear(detrended, pos);
+      count++;
+    }
+    return count > 0 ? Math.abs(sum / count) : 0;
+  };
+
+  let bestPhi = 0;
+  let bestVal = -1;
+  const coarseStep = 0.5;
+  for (let phi = 0; phi < period; phi += coarseStep) {
+    const v = evalComb(phi);
+    if (v > bestVal) {
+      bestVal = v;
+      bestPhi = phi;
+    }
+  }
+
+  // Refinamiento sub-píxel (paso 0.1 px)
+  for (let delta = -0.8; delta <= 0.8 + 1e-6; delta += 0.1) {
+    const phi = (((bestPhi + delta) % period) + period) % period;
+    const v = evalComb(phi);
+    if (v > bestVal) {
+      bestVal = v;
+      bestPhi = phi;
+    }
+  }
+
+  const combSnr = signalStd > 1e-6 ? bestVal / signalStd : 0;
+  return { phasePx: bestPhi, combSnr };
+}
+
+/**
+ * Detecta automáticamente la cuadrícula de una imagen RGBA:
+ * 1. Perfil de luminancia media por columna (X) y por fila (Y).
+ * 2. Eliminación de tendencia restando una media móvil (~15 px).
+ * 3. Búsqueda del periodo fundamental en `[40, 300]` px por autocorrelación verificando armónicos.
+ * 4. Cálculo de fase (desplazamiento) correlacionando un peine con ese periodo.
+ * 5. Ajuste exacto a entero si `ancho / periodo` (o `alto / periodo`) está a menos del 2 % de un entero.
+ */
+export function detectGridFromImageRgba(
+  rgbaData: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+  options?: AutoGridDetectionOptions
+): AutoGridDetectionResult {
+  const w = Math.max(1, Math.floor(width));
+  const h = Math.max(1, Math.floor(height));
+  const scale = Math.max(0.05, Number(options?.analysisScale) || 1);
+  const origW = Math.max(16, Math.round(options?.originalWidth ?? w / scale));
+  const origH = Math.max(16, Math.round(options?.originalHeight ?? h / scale));
+  const curOffX = Number(options?.currentOffsetX) || 0;
+  const curOffY = Number(options?.currentOffsetY) || 0;
+
+  const minPeriodOrig = Math.max(16, Number(options?.minPeriodPx) || 40);
+  const maxPeriodOrig = Math.max(minPeriodOrig + 10, Number(options?.maxPeriodPx) || 300);
+  const minPeriodScaled = Math.max(8, minPeriodOrig * scale);
+  const maxPeriodScaled = Math.max(minPeriodScaled + 4, maxPeriodOrig * scale);
+  const movingAvgWin = Math.max(5, Math.round((options?.movingAvgWindowPx ?? 15) * scale));
+
+  // 1. Perfiles de luminancia media por columna y por fila
+  const profileX = new Float64Array(w);
+  const profileY = new Float64Array(h);
+  const invH = 1 / h;
+  const invW = 1 / w;
+
+  for (let y = 0; y < h; y++) {
+    const rowOff = y * w * 4;
+    let rowSum = 0;
+    for (let x = 0; x < w; x++) {
+      const i = rowOff + x * 4;
+      const lum = 0.299 * rgbaData[i] + 0.587 * rgbaData[i + 1] + 0.114 * rgbaData[i + 2];
+      profileX[x] += lum;
+      rowSum += lum;
+    }
+    profileY[y] = rowSum * invW;
+  }
+  for (let x = 0; x < w; x++) {
+    profileX[x] *= invH;
+  }
+
+  // 2. Quitar tendencia mediante media móvil (~15 px)
+  const detrendX = detrendProfileMovingAverage(profileX, movingAvgWin);
+  const detrendY = detrendProfileMovingAverage(profileY, movingAvgWin);
+
+  // 3. Periodo fundamental por autocorrelación + armónicos
+  const estX = estimateAxisPeriodAutocorr(detrendX, minPeriodScaled, maxPeriodScaled);
+  const estY = estimateAxisPeriodAutocorr(detrendY, minPeriodScaled, maxPeriodScaled);
+
+  const periodXOrig = estX.period !== null ? estX.period / scale : null;
+  const periodYOrig = estY.period !== null ? estY.period / scale : null;
+
+  // Combinar ejes (cuadrícula cuadrada)
+  let rawPpg: number | null = null;
+  let axesAgree = false;
+
+  if (periodXOrig !== null && periodYOrig !== null) {
+    const relDiff = Math.abs(periodXOrig - periodYOrig) / Math.max(periodXOrig, periodYOrig);
+    if (relDiff <= 0.04) {
+      axesAgree = true;
+      const wx = Math.max(0.05, estX.score);
+      const wy = Math.max(0.05, estY.score);
+      rawPpg = (periodXOrig * wx + periodYOrig * wy) / (wx + wy);
+    } else {
+      rawPpg = estX.score >= estY.score ? periodXOrig : periodYOrig;
+    }
+  } else if (periodXOrig !== null) {
+    rawPpg = periodXOrig;
+  } else if (periodYOrig !== null) {
+    rawPpg = periodYOrig;
+  }
+
+  // Si no se encontró periodo útil, devolver estimación de respaldo con confianza baja
+  if (rawPpg === null || !Number.isFinite(rawPpg)) {
+    const fallbackCols = Math.max(4, Math.min(60, Math.round(origW / 80)));
+    const fallbackPpg = round2(origW / fallbackCols);
+    const fallbackRows = Math.max(4, Math.round(origH / fallbackPpg));
+    return {
+      pixelsPerGrid: fallbackPpg,
+      offsetX: 0,
+      offsetY: 0,
+      cols: fallbackCols,
+      rows: fallbackRows,
+      deltaOffsetX: round2(-curOffX),
+      deltaOffsetY: round2(-curOffY),
+      confidence: 'low',
+      confidenceScore: 0,
+      periodX: null,
+      periodY: null,
+      axisScoreX: round2(estX.score),
+      axisScoreY: round2(estY.score),
+      snappedToInteger: false
+    };
+  }
+
+  // 4. Regla del 2 %: si ancho/periodo o alto/periodo está a < 2 % de un entero, usar ese entero exacto
+  const exactCols = origW / rawPpg;
+  const roundedCols = Math.max(1, Math.round(exactCols));
+  const colErr = Math.abs(exactCols - roundedCols) / roundedCols;
+
+  const exactRows = origH / rawPpg;
+  const roundedRows = Math.max(1, Math.round(exactRows));
+  const rowErr = Math.abs(exactRows - roundedRows) / roundedRows;
+
+  let pixelsPerGrid = round2(rawPpg);
+  let snappedToInteger = false;
+  let cols: number;
+  let rows: number;
+
+  if (colErr <= 0.02) {
+    cols = roundedCols;
+    pixelsPerGrid = Math.max(16, Math.min(1024, round2(origW / cols)));
+    rows = Math.max(1, Math.round(origH / pixelsPerGrid));
+    snappedToInteger = true;
+  } else if (rowErr <= 0.02) {
+    rows = roundedRows;
+    pixelsPerGrid = Math.max(16, Math.min(1024, round2(origH / rows)));
+    cols = Math.max(1, Math.round(origW / pixelsPerGrid));
+    snappedToInteger = true;
+  } else {
+    pixelsPerGrid = Math.max(16, Math.min(1024, round2(rawPpg)));
+    cols = Math.max(1, Math.round(origW / pixelsPerGrid));
+    rows = Math.max(1, Math.round(origH / pixelsPerGrid));
+  }
+
+  // 5. Fase (desplazamiento) correlacionando un peine con el periodo final
+  const finalPeriodScaled = pixelsPerGrid * scale;
+  const phaseX = estimateAxisPhaseComb(detrendX, finalPeriodScaled, estX.signalStd);
+  const phaseY = estimateAxisPhaseComb(detrendY, finalPeriodScaled, estY.signalStd);
+
+  let offsetX = normalizeSignedGridOffset(phaseX.phasePx / scale, pixelsPerGrid);
+  let offsetY = normalizeSignedGridOffset(phaseY.phasePx / scale, pixelsPerGrid);
+  if (Math.abs(offsetX) < 0.75) offsetX = 0;
+  if (Math.abs(offsetY) < 0.75) offsetY = 0;
+
+  // 6. Nivel de confianza
+  const bestAxisScore = Math.max(estX.score, estY.score);
+  const meanAxisScore = (estX.score + estY.score) * 0.5;
+  const avgCombSnr = (phaseX.combSnr + phaseY.combSnr) * 0.5;
+  const harmonicSupport =
+    Math.min(1, (estX.harmonicMatches + estY.harmonicMatches) / 6);
+
+  let confidenceScore =
+    Math.min(1, bestAxisScore / 0.45) * 0.45 +
+    Math.min(1, meanAxisScore / 0.35) * 0.25 +
+    Math.min(1, avgCombSnr / 1.4) * 0.15 +
+    harmonicSupport * 0.15;
+
+  if (axesAgree) {
+    confidenceScore = Math.min(1, confidenceScore + 0.15);
+  } else if (periodXOrig !== null && periodYOrig !== null) {
+    confidenceScore *= 0.75;
+  }
+  confidenceScore = Math.max(0, Math.min(1, round2(confidenceScore)));
+
+  let confidence: AutoGridConfidence = 'low';
+  if (confidenceScore >= 0.55 && (axesAgree || bestAxisScore >= 0.35)) {
+    confidence = 'high';
+  } else if (confidenceScore >= 0.3 && bestAxisScore >= 0.14) {
+    confidence = 'medium';
+  }
+
+  return {
+    pixelsPerGrid,
+    offsetX,
+    offsetY,
+    cols,
+    rows,
+    deltaOffsetX: round2(offsetX - curOffX),
+    deltaOffsetY: round2(offsetY - curOffY),
+    confidence,
+    confidenceScore,
+    periodX: periodXOrig !== null ? round2(periodXOrig) : null,
+    periodY: periodYOrig !== null ? round2(periodYOrig) : null,
+    axisScoreX: round2(estX.score),
+    axisScoreY: round2(estY.score),
+    snappedToInteger
+  };
+}
+
+/**
+ * Decodifica una imagen local (`Blob` o data URL) en un canvas temporal y ejecuta
+ * `detectGridFromImageRgba` de forma 100 % local en el navegador.
+ */
+export async function detectGridFromImageSource(
+  source: Blob | string,
+  options?: Omit<AutoGridDetectionOptions, 'analysisScale' | 'originalWidth' | 'originalHeight'>
+): Promise<AutoGridDetectionResult | null> {
+  if (typeof document === 'undefined') return null;
+
+  let objectUrl: string | null = null;
+  try {
+    const srcUrl =
+      typeof source === 'string'
+        ? source
+        : ((objectUrl = URL.createObjectURL(source)), objectUrl);
+
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Image load failed'));
+      el.src = srcUrl;
+    });
+
+    const origW = img.naturalWidth || img.width;
+    const origH = img.naturalHeight || img.height;
+    if (origW < 40 || origH < 40) return null;
+
+    // Mantener resolución nativa hasta 3072 px para no perder nitidez de líneas de 1 px
+    const maxDim = Math.max(origW, origH);
+    const scale = maxDim > 3072 ? 3072 / maxDim : 1;
+    const canvasW = Math.max(1, Math.round(origW * scale));
+    const canvasH = Math.max(1, Math.round(origH * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = canvasW;
+    canvas.height = canvasH;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, canvasW, canvasH);
+    const imgData = ctx.getImageData(0, 0, canvasW, canvasH);
+
+    return detectGridFromImageRgba(imgData.data, canvasW, canvasH, {
+      ...options,
+      analysisScale: scale,
+      originalWidth: origW,
+      originalHeight: origH
+    });
+  } catch {
+    return null;
+  } finally {
+    if (objectUrl) {
+      try {
+        URL.revokeObjectURL(objectUrl);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+/**
  * Ajuste fino con flechas del teclado (±dx, ±dy en píxeles) del desplazamiento de la imagen base.
  */
 export function nudgeBaseImageGridOffset(params: {

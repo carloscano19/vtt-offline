@@ -104,7 +104,10 @@ import {
 } from '../../modules/mapEditor/mapResizeEngine';
 import {
   applyCalibrationToEditorMap,
+  AutoGridDetectionResult,
+  computeGridCalibrationFromDimensions,
   DEFAULT_WALL_WAND_SETTINGS,
+  detectGridFromImageSource,
   GridCalibrationResult,
   nudgeBaseImageGridOffset,
   WallWandSettings
@@ -369,6 +372,8 @@ export const MapEditorApp: React.FC = () => {
 
   const historyRef = useRef<EditorHistoryStack>(new EditorHistoryStack(40));
   const [historyVersion, setHistoryVersion] = useState(0);
+  const [autoGridDetection, setAutoGridDetection] = useState<AutoGridDetectionResult | null>(null);
+  const [detectingBaseGrid, setDetectingBaseGrid] = useState(false);
   const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mapDocRef = useRef<EditorMapRecord | null>(null);
   mapDocRef.current = mapDoc;
@@ -739,6 +744,48 @@ export const MapEditorApp: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleUndo, handleRedo, handleSelectLevel]);
 
+  const handleAutoDetectBaseImageGrid = useCallback(async () => {
+    const curr = mapDocRef.current;
+    if (!curr || !curr.baseImage) return;
+    const source = curr.baseImage.blob ?? curr.baseImage.dataUrl;
+    if (!source) {
+      showNotice('No se pudo leer la imagen base para detectar la cuadrícula.');
+      return;
+    }
+    setDetectingBaseGrid(true);
+    try {
+      const res = await detectGridFromImageSource(source, {
+        currentOffsetX: curr.baseImage.offsetX || 0,
+        currentOffsetY: curr.baseImage.offsetY || 0
+      });
+      if (!res) {
+        showNotice('No se pudo analizar la imagen. Usa los campos de casillas de ancho y alto.');
+        return;
+      }
+      setAutoGridDetection(res);
+      if (res.confidence === 'high' || res.confidence === 'medium') {
+        pushUndoSnapshot();
+        const calibrated = applyCalibrationToEditorMap(curr, res);
+        setMapDoc(calibrated);
+        setTerrainRevision((r) => r + 1);
+        setFloorBrushRevision((r) => r + 1);
+        setLiquidRevision((r) => r + 1);
+        setCaveRevision((r) => r + 1);
+        scheduleAutosave(calibrated);
+        showNotice(
+          `Detectada: ${res.cols}×${res.rows} casillas (${String(res.pixelsPerGrid).replace('.', ',')} px). Pulsa Aceptar o Ajustar.`
+        );
+      } else {
+        setRightPanelCollapsed(false);
+        showNotice(
+          'Confianza baja al detectar la cuadrícula. Indica las casillas de ancho y alto en el panel derecho.'
+        );
+      }
+    } finally {
+      setDetectingBaseGrid(false);
+    }
+  }, [pushUndoSnapshot, scheduleAutosave, showNotice]);
+
   const handleCreateNewMap = async (opts: {
     name: string;
     cols: number;
@@ -746,6 +793,7 @@ export const MapEditorApp: React.FC = () => {
     pixelsPerGrid: number;
     voidBackground?: boolean;
     baseImage?: EditorBaseImage;
+    autoGridDetection?: AutoGridDetectionResult | null;
   }) => {
     await flushAutosaveNow();
     const created = await createAndSaveEditorMap(opts);
@@ -762,11 +810,28 @@ export const MapEditorApp: React.FC = () => {
     if (opts.baseImage) {
       setRoofModeActive(false);
       setActiveLevel(4);
-      setActiveTool('image_calibrate');
-      showNotice(
-        `Mapa desde imagen «${created.name}» creado. Arrastra sobre N×M casillas para calibrar la cuadrícula.`
-      );
+      setActiveTool('room_rect');
+      if (opts.autoGridDetection) {
+        setAutoGridDetection(opts.autoGridDetection);
+        if (opts.autoGridDetection.confidence === 'high' || opts.autoGridDetection.confidence === 'medium') {
+          showNotice(
+            `Detectada: ${opts.autoGridDetection.cols}×${opts.autoGridDetection.rows} casillas (${String(opts.autoGridDetection.pixelsPerGrid).replace('.', ',')} px) ✓`
+          );
+        } else {
+          setRightPanelCollapsed(false);
+          showNotice(
+            'Confianza baja al detectar la cuadrícula. Indica las casillas de ancho y alto en Capa base: Imagen.'
+          );
+        }
+      } else {
+        setAutoGridDetection(null);
+        // Si se creó sin detección previa, lanzarla automáticamente
+        setTimeout(() => {
+          void handleAutoDetectBaseImageGrid();
+        }, 50);
+      }
     } else {
+      setAutoGridDetection(null);
       showNotice(`Mapa «${created.name}» creado (${created.cols}×${created.rows}).`);
     }
   };
@@ -784,10 +849,28 @@ export const MapEditorApp: React.FC = () => {
       setCaveRevision((r) => r + 1);
       scheduleAutosave(calibrated);
       showNotice(
-        `Cuadrícula calibrada: ${result.pixelsPerGrid} px/casilla (${result.cols}×${result.rows}). Usa las flechas para ajuste fino.`
+        `Cuadrícula calibrada: ${String(result.pixelsPerGrid).replace('.', ',')} px/casilla (${result.cols}×${result.rows}).`
       );
     },
     [pushUndoSnapshot, scheduleAutosave, showNotice]
+  );
+
+  const handleApplyGridDimensions = useCallback(
+    (nextCols: number, nextRows: number) => {
+      const curr = mapDocRef.current;
+      if (!curr || !curr.baseImage) return;
+      const result = computeGridCalibrationFromDimensions({
+        cols: nextCols,
+        rows: nextRows,
+        imageWidth: curr.baseImage.naturalWidth,
+        imageHeight: curr.baseImage.naturalHeight,
+        currentOffsetX: curr.baseImage.offsetX || 0,
+        currentOffsetY: curr.baseImage.offsetY || 0
+      });
+      setAutoGridDetection(null);
+      handleApplyGridCalibration(result);
+    },
+    [handleApplyGridCalibration]
   );
 
   const handleNudgeImageGridOffset = useCallback(
@@ -2213,8 +2296,45 @@ export const MapEditorApp: React.FC = () => {
       {/* Área principal: Barra de niveles (1-7) + Biblioteca avanzada (plegada por defecto) + Lienzo + Panel contextual */}
       <div
         style={{ overflowX: 'clip', overscrollBehavior: 'none' }}
-        className="flex-1 min-h-0 min-w-0 w-full flex overflow-hidden"
+        className="relative flex-1 min-h-0 min-w-0 w-full flex overflow-hidden"
       >
+        {mapDoc?.baseImage &&
+          autoGridDetection &&
+          (autoGridDetection.confidence === 'high' || autoGridDetection.confidence === 'medium') && (
+            <div
+              role="status"
+              aria-label="Resultado de detección automática de cuadrícula"
+              className="absolute top-3 left-1/2 -translate-x-1/2 z-30 rounded-xl bg-slate-950/95 border border-emerald-500/80 px-3.5 py-2 shadow-2xl text-slate-100 text-xs flex items-center gap-2.5 max-w-[92%]"
+            >
+              <span className="font-semibold text-emerald-300">
+                Detectada: {autoGridDetection.cols}×{autoGridDetection.rows} casillas (
+                {String(autoGridDetection.pixelsPerGrid).replace('.', ',')} px) ✓
+              </span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-900/80 text-emerald-200">
+                {autoGridDetection.confidence === 'high' ? 'Confianza alta' : 'Confianza media'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setAutoGridDetection(null);
+                  showNotice('Cuadrícula confirmada.');
+                }}
+                className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer"
+              >
+                Aceptar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAutoGridDetection(null);
+                  setRightPanelCollapsed(false);
+                }}
+                className="px-2.5 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-200 font-semibold cursor-pointer"
+              >
+                Ajustar
+              </button>
+            </div>
+          )}
         <EditorLevelRail
           activeLevel={activeLevel}
           onSelectLevel={handleSelectLevel}
@@ -2480,6 +2600,21 @@ export const MapEditorApp: React.FC = () => {
             selectedLiquidBlobId={selectedLiquidBlobId}
             roomCreateRoof={roomCreateRoof}
             onToggleRoomCreateRoof={setRoomCreateRoof}
+            autoGridDetection={autoGridDetection}
+            detectingBaseGrid={detectingBaseGrid}
+            onAutoDetectBaseImageGrid={() => {
+              void handleAutoDetectBaseImageGrid();
+            }}
+            onAcceptAutoGridDetection={() => {
+              setAutoGridDetection(null);
+              showNotice('Cuadrícula confirmada.');
+            }}
+            onDismissAutoGridDetection={() => {
+              setAutoGridDetection(null);
+              setRightPanelCollapsed(false);
+            }}
+            onApplyGridDimensions={handleApplyGridDimensions}
+            onNudgeImageGridOffset={handleNudgeImageGridOffset}
             onDeleteSelectedUniversal={() => {
               const ref: UniversalElementRef | null = selectedRoofId
                 ? { kind: 'roof', id: selectedRoofId }

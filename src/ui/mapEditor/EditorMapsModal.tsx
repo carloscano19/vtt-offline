@@ -11,6 +11,12 @@ import {
   ResizeSidesDelta
 } from '../../modules/mapEditor/mapResizeEngine';
 
+import {
+  computeGridCalibrationFromDimensions,
+  detectGridFromImageSource,
+  type AutoGridDetectionResult
+} from '../../modules/mapEditor/imageMapEngine';
+
 export interface NewMapModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -21,6 +27,7 @@ export interface NewMapModalProps {
     pixelsPerGrid: number;
     voidBackground?: boolean;
     baseImage?: EditorBaseImage;
+    autoGridDetection?: AutoGridDetectionResult | null;
   }) => void;
 }
 
@@ -38,8 +45,12 @@ export const NewEditorMapModal: React.FC<NewMapModalProps> = ({ isOpen, onClose,
     previewUrl: string;
     naturalWidth: number;
     naturalHeight: number;
+    offsetX: number;
+    offsetY: number;
   } | null>(null);
   const [imageError, setImageError] = useState<string | null>(null);
+  const [detectingGrid, setDetectingGrid] = useState(false);
+  const [detectedGrid, setDetectedGrid] = useState<AutoGridDetectionResult | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -55,6 +66,8 @@ export const NewEditorMapModal: React.FC<NewMapModalProps> = ({ isOpen, onClose,
       return null;
     });
     setImageError(null);
+    setDetectingGrid(false);
+    setDetectedGrid(null);
   }, [isOpen]);
 
   useEffect(() => {
@@ -115,20 +128,42 @@ export const NewEditorMapModal: React.FC<NewMapModalProps> = ({ isOpen, onClose,
         setImageError('La imagen es demasiado pequeña.');
         return;
       }
-      // Estimar px/casilla inicial razonable (~24 casillas de ancho, acotado entre 48 y 256)
+      // Estimar valores iniciales mientras corre la detección automática
       const estPpg = Math.max(48, Math.min(256, Math.round(naturalWidth / 24)));
-      const estCols = Math.max(1, Math.ceil(naturalWidth / estPpg));
-      const estRows = Math.max(1, Math.ceil(naturalHeight / estPpg));
+      const estCols = Math.max(1, Math.round(naturalWidth / estPpg));
+      const estRows = Math.max(1, Math.round(naturalHeight / estPpg));
       setPickedImage((prev) => {
         if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
-        return { file, previewUrl, naturalWidth, naturalHeight };
+        return { file, previewUrl, naturalWidth, naturalHeight, offsetX: 0, offsetY: 0 };
       });
       setPixelsPerGrid(estPpg);
       setCols(estCols);
       setRows(estRows);
+      setDetectedGrid(null);
       const baseName = file.name.replace(/\.(png|jpe?g|webp)$/i, '').replace(/[_-]+/g, ' ').trim();
       if (baseName && (name === 'Nuevo mapa' || !name.trim())) {
         setName(baseName);
+      }
+
+      // Detección automática de cuadrícula 100 % local
+      setDetectingGrid(true);
+      try {
+        const autoRes = await detectGridFromImageSource(file);
+        if (autoRes) {
+          setDetectedGrid(autoRes);
+          if (autoRes.confidence === 'high' || autoRes.confidence === 'medium') {
+            setCols(autoRes.cols);
+            setRows(autoRes.rows);
+            setPixelsPerGrid(autoRes.pixelsPerGrid);
+            setPickedImage((prev) =>
+              prev && prev.file === file
+                ? { ...prev, offsetX: autoRes.offsetX, offsetY: autoRes.offsetY }
+                : prev
+            );
+          }
+        }
+      } finally {
+        setDetectingGrid(false);
       }
     } catch {
       URL.revokeObjectURL(previewUrl);
@@ -143,13 +178,16 @@ export const NewEditorMapModal: React.FC<NewMapModalProps> = ({ isOpen, onClose,
         setImageError('Selecciona primero una imagen local (PNG, JPG o WEBP).');
         return;
       }
-      const ppg = Math.max(16, Math.min(1024, Number(pixelsPerGrid) || 100));
-      const computedCols = Math.max(1, Math.ceil(pickedImage.naturalWidth / ppg));
-      const computedRows = Math.max(1, Math.ceil(pickedImage.naturalHeight / ppg));
+      const safeCols = Math.max(1, Math.round(Number(cols) || 24));
+      const safeRows = Math.max(1, Math.round(Number(rows) || 16));
+      const ppg = Math.max(
+        16,
+        Math.min(1024, Number(pixelsPerGrid) || Math.round((pickedImage.naturalWidth / safeCols) * 100) / 100)
+      );
       onCreate({
         name: name.trim() || 'Mapa desde imagen',
-        cols: computedCols,
-        rows: computedRows,
+        cols: safeCols,
+        rows: safeRows,
         pixelsPerGrid: ppg,
         voidBackground: false,
         baseImage: {
@@ -158,10 +196,11 @@ export const NewEditorMapModal: React.FC<NewMapModalProps> = ({ isOpen, onClose,
           mimeType: pickedImage.file.type || 'image/png',
           naturalWidth: pickedImage.naturalWidth,
           naturalHeight: pickedImage.naturalHeight,
-          offsetX: 0,
-          offsetY: 0,
+          offsetX: pickedImage.offsetX || 0,
+          offsetY: pickedImage.offsetY || 0,
           opacity: 1
-        }
+        },
+        autoGridDetection: detectedGrid
       });
       return;
     }
@@ -290,26 +329,94 @@ export const NewEditorMapModal: React.FC<NewMapModalProps> = ({ isOpen, onClose,
               )}
 
               {pickedImage && (
-                <div className="rounded-lg bg-slate-950/85 border border-slate-800 p-2.5 space-y-1.5">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-slate-300 font-semibold">Tamaño inicial por casilla</span>
-                    <span className="font-mono text-amber-300">
-                      {Math.max(1, Math.ceil(pickedImage.naturalWidth / Math.max(16, pixelsPerGrid)))} ×{' '}
-                      {Math.max(1, Math.ceil(pickedImage.naturalHeight / Math.max(16, pixelsPerGrid)))} casillas
-                    </span>
+                <div className="rounded-lg bg-slate-950/85 border border-slate-800 p-2.5 space-y-2">
+                  {detectingGrid ? (
+                    <div className="text-[11px] text-amber-300 font-semibold animate-pulse">
+                      Detectando cuadrícula automáticamente…
+                    </div>
+                  ) : detectedGrid && (detectedGrid.confidence === 'high' || detectedGrid.confidence === 'medium') ? (
+                    <div className="rounded-md bg-emerald-950/60 border border-emerald-500/60 px-2.5 py-1.5 text-[11px] text-emerald-200 flex items-center justify-between gap-2">
+                      <span>
+                        Detectada:{' '}
+                        <strong>
+                          {detectedGrid.cols}×{detectedGrid.rows} casillas (
+                          {String(detectedGrid.pixelsPerGrid).replace('.', ',')} px) ✓
+                        </strong>
+                      </span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-900/80 text-emerald-200 shrink-0">
+                        {detectedGrid.confidence === 'high' ? 'Confianza alta' : 'Confianza media'}
+                      </span>
+                    </div>
+                  ) : detectedGrid ? (
+                    <div className="rounded-md bg-amber-950/60 border border-amber-500/60 px-2.5 py-1.5 text-[11px] text-amber-200">
+                      Confianza baja al detectar la cuadrícula. Indica las casillas totales de la imagen:
+                    </div>
+                  ) : null}
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="space-y-0.5">
+                      <span className="block text-[10px] text-slate-300 font-semibold">
+                        Casillas de ancho
+                      </span>
+                      <input
+                        type="number"
+                        aria-label="Casillas de ancho de la imagen"
+                        min={1}
+                        max={200}
+                        value={cols}
+                        onChange={(e) => {
+                          const nextCols = Math.max(1, Math.round(Number(e.target.value) || 1));
+                          const estPpg = pickedImage.naturalWidth / nextCols;
+                          const nextRows = Math.max(1, Math.round(pickedImage.naturalHeight / estPpg));
+                          const res = computeGridCalibrationFromDimensions({
+                            cols: nextCols,
+                            rows: nextRows,
+                            imageWidth: pickedImage.naturalWidth,
+                            imageHeight: pickedImage.naturalHeight
+                          });
+                          setCols(res.cols);
+                          setRows(res.rows);
+                          setPixelsPerGrid(res.pixelsPerGrid);
+                          setPickedImage((prev) => (prev ? { ...prev, offsetX: 0, offsetY: 0 } : prev));
+                        }}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-md px-2 py-1 text-white font-mono"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="block text-[10px] text-slate-300 font-semibold">
+                        Casillas de alto
+                      </span>
+                      <input
+                        type="number"
+                        aria-label="Casillas de alto de la imagen"
+                        min={1}
+                        max={200}
+                        value={rows}
+                        onChange={(e) => {
+                          const nextRows = Math.max(1, Math.round(Number(e.target.value) || 1));
+                          const res = computeGridCalibrationFromDimensions({
+                            cols,
+                            rows: nextRows,
+                            imageWidth: pickedImage.naturalWidth,
+                            imageHeight: pickedImage.naturalHeight
+                          });
+                          setRows(res.rows);
+                          setPixelsPerGrid(res.pixelsPerGrid);
+                          setPickedImage((prev) => (prev ? { ...prev, offsetX: 0, offsetY: 0 } : prev));
+                        }}
+                        className="w-full bg-slate-900 border border-slate-700 rounded-md px-2 py-1 text-white font-mono"
+                      />
+                    </label>
                   </div>
-                  <input
-                    type="number"
-                    aria-label="Píxeles por casilla iniciales"
-                    min={16}
-                    max={1024}
-                    value={pixelsPerGrid}
-                    onChange={(e) => setPixelsPerGrid(Number(e.target.value) || 100)}
-                    className="w-full bg-slate-900 border border-slate-700 rounded-md px-2.5 py-1.5 text-white font-mono"
-                  />
-                  <p className="text-[10px] text-slate-400 leading-snug">
-                    Después podrás usar <strong>Calibrar cuadrícula</strong> arrastrando sobre N×M casillas de la imagen y <strong>Varita de paredes</strong> para cerrar salas con un clic.
-                  </p>
+                  <div className="flex items-center justify-between text-[10px] text-slate-400">
+                    <span>
+                      Tamaño de casilla:{' '}
+                      <strong className="font-mono text-amber-300">
+                        {String(Math.round(pixelsPerGrid * 100) / 100).replace('.', ',')} px
+                      </strong>
+                    </span>
+                    <span>Podrás aceptarlo o ajustarlo al abrir</span>
+                  </div>
                 </div>
               )}
             </div>
