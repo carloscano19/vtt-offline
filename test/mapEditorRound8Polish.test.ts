@@ -5,6 +5,15 @@ import {
   isRoofHiddenForEntities,
   RoofsLayer
 } from '../src/pixi/layers/RoofsLayer';
+import {
+  createEditorPortalShape,
+  createEditorWallShape,
+  findPortalEndpointHandleAt,
+  resizePortalByEndpointDrag,
+  resolvePortalWidthPxFromCells,
+  snapPortalToNearestWall,
+  updatePortalProperties
+} from '../src/modules/mapEditor/wallAndPortalEngine';
 
 function buildHouseWithDoorScenario(opts: {
   doorOpen: boolean;
@@ -202,5 +211,76 @@ describe('Ronda 8 — Punto 1: Tejados y polígono de visión (VTT)', () => {
 
     expect(getRoofSprite(masterLayer).visible).toBe(false);
     expect(getRoofSprite(playerLayer).visible).toBe(false);
+  });
+});
+
+describe('Ronda 8 — Punto 2: Puertas de 1 casilla y redimensionado por extremos (Editor)', () => {
+  it('calcula el ancho por defecto de puerta como exactamente 1 casilla según pixelsPerGrid', () => {
+    expect(resolvePortalWidthPxFromCells(80.5)).toBe(80.5);
+    expect(resolvePortalWidthPxFromCells(256)).toBe(256);
+    expect(resolvePortalWidthPxFromCells(80.5, 1.5)).toBe(120.75);
+    expect(resolvePortalWidthPxFromCells(80.5, 0.5)).toBe(40.25);
+  });
+
+  it('detecta el extremo de una puerta existente y redimensiona a lo largo de la pared con imán a media casilla', () => {
+    const ppg = 80;
+    const wall = createEditorWallShape({
+      points: [
+        { x: 0, y: 160 },
+        { x: 640, y: 160 }
+      ],
+      closed: false,
+      assetRef: { folderId: 'p1', relativePath: 'wall.png' }
+    });
+
+    const defaultW = resolvePortalWidthPxFromCells(ppg, 1); // 80 px = 1 casilla
+    const snap = snapPortalToNearestWall([wall], 240, 160, defaultW, 100);
+    expect(snap).not.toBeNull();
+    const portal = createEditorPortalShape({
+      snap: snap!,
+      assetRef: { folderId: 'p1', relativePath: 'door.png' },
+      widthPx: defaultW,
+      kind: 'door',
+      isOpen: false
+    });
+    expect(portal.widthPx).toBe(80);
+    expect(portal.bounds[0].x).toBeCloseTo(200, 1);
+    expect(portal.bounds[1].x).toBeCloseTo(280, 1);
+
+    // Hit-test del extremo derecho (bounds[1] en x=280, y=160)
+    const hit = findPortalEndpointHandleAt([portal], 283, 162, 20, portal.id);
+    expect(hit).not.toBeNull();
+    expect(hit!.portal.id).toBe(portal.id);
+    expect(hit!.endpointIndex).toBe(1);
+
+    // Arrastrar el extremo derecho hasta x=355 -> distancia desde ancla (200) = 155 px -> imán a 2,0 casillas (160 px)
+    const resized = resizePortalByEndpointDrag({
+      portal,
+      endpointIndex: 1,
+      targetWorld: { x: 355, y: 165 },
+      walls: [wall],
+      pixelsPerGrid: ppg,
+      snapToHalfCell: true
+    });
+    expect(resized.widthPx).toBe(160); // 2 casillas exactas
+    expect(resized.bounds[0].x).toBeCloseTo(200, 1); // extremo opuesto anclado
+    expect(resized.bounds[1].x).toBeCloseTo(360, 1);
+
+    // Arrastrar hasta x=318 -> distancia = 118 px -> imán a 1,5 casillas (120 px)
+    const resizedHalf = resizePortalByEndpointDrag({
+      portal,
+      endpointIndex: 1,
+      targetWorld: { x: 318, y: 160 },
+      walls: [wall],
+      pixelsPerGrid: ppg,
+      snapToHalfCell: true
+    });
+    expect(resizedHalf.widthPx).toBe(120); // 1,5 casillas
+
+    // Cambiar por campo "Ancho (casillas)" a 2,5 casillas -> 200 px
+    const byField = updatePortalProperties(portal, {
+      widthPx: resolvePortalWidthPxFromCells(ppg, 2.5)
+    });
+    expect(byField.widthPx).toBe(200);
   });
 });

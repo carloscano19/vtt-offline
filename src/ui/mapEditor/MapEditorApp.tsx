@@ -328,6 +328,7 @@ export const MapEditorApp: React.FC = () => {
     assetRef: null,
     kind: 'door',
     widthPx: DEFAULT_PORTAL_WIDTH_PX,
+    widthCells: 1,
     isOpen: false,
     flipped180: false,
     freestanding: false,

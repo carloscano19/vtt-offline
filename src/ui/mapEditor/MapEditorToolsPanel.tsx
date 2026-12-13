@@ -1915,22 +1915,65 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                     </button>
                   </div>
 
-                  <div className="space-y-1">
-                    <div className="flex justify-between text-[11px]">
-                      <span className="text-slate-300">Ancho</span>
-                      <span className="font-mono text-cyan-300">{Math.round(activePortalWidth)} px</span>
-                    </div>
-                    <input
-                      type="range"
-                      aria-label="Ancho del portal"
-                      min={64}
-                      max={768}
-                      step={16}
-                      value={activePortalWidth}
-                      onChange={(e) => updatePortalControl({ widthPx: Number(e.target.value) })}
-                      className="w-full accent-cyan-500"
-                    />
-                  </div>
+                  {(() => {
+                    const ppg = Math.max(16, mapDoc.pixelsPerGrid || 256);
+                    const activePortalWidthCells = selectedPortal
+                      ? Math.round((selectedPortal.widthPx / ppg) * 100) / 100
+                      : Math.round((portalSettings.widthCells ?? 1) * 100) / 100;
+                    const activePortalWidthPxEffective = Math.round(activePortalWidthCells * ppg * 100) / 100;
+                    const applyPortalWidthCells = (rawCells: number) => {
+                      const clampedCells = Math.max(0.5, Math.min(12, Math.round(rawCells * 2) / 2));
+                      const nextPx = Math.round(clampedCells * ppg * 100) / 100;
+                      if (selectedPortal) {
+                        onUpdateSelectedPortal({ widthPx: nextPx });
+                      } else {
+                        onChangePortalSettings({ widthCells: clampedCells, widthPx: nextPx });
+                      }
+                    };
+                    return (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <label htmlFor="portal-width-cells-input" className="text-slate-300">
+                            Ancho (casillas)
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              id="portal-width-cells-input"
+                              type="number"
+                              aria-label="Ancho (casillas)"
+                              min={0.5}
+                              max={12}
+                              step={0.5}
+                              value={activePortalWidthCells}
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                if (Number.isFinite(val) && val >= 0.5) {
+                                  applyPortalWidthCells(val);
+                                }
+                              }}
+                              className="w-16 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-right font-mono text-cyan-300"
+                            />
+                            <span className="font-mono text-[10px] text-slate-400">
+                              ({Math.round(activePortalWidthPxEffective)} px)
+                            </span>
+                          </div>
+                        </div>
+                        <input
+                          type="range"
+                          aria-label="Deslizador de ancho del portal en casillas"
+                          min={0.5}
+                          max={6}
+                          step={0.5}
+                          value={Math.min(6, Math.max(0.5, activePortalWidthCells))}
+                          onChange={(e) => applyPortalWidthCells(Number(e.target.value))}
+                          className="w-full accent-cyan-500"
+                        />
+                        <p className="text-[10px] text-slate-400 leading-snug">
+                          Por defecto 1 casilla · Arrastra los extremos de la puerta para cambiar el ancho (imán a ½ casilla).
+                        </p>
+                      </div>
+                    );
+                  })()}
 
                   {activePortalFreestanding && (
                     <div className="space-y-1.5 pt-1 border-t border-slate-800/80">

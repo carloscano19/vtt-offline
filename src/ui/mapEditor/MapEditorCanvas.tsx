@@ -79,12 +79,15 @@ import {
   createFreestandingPortalShape,
   DEFAULT_PORTAL_WIDTH_PX,
   DEFAULT_WALL_THICKNESS_PX,
+  findPortalEndpointHandleAt,
   findTopmostPortalAt,
   findTopmostWallAt,
   isFreestandingPortal,
   NO_WALL_FOR_PORTAL_MESSAGE,
   PortalPlacementPreview,
+  resizePortalByEndpointDrag,
   resolvePortalPlacementPreview,
+  resolvePortalWidthPxFromCells,
   snapPortalToNearestWall,
   translateEditorWall,
   updateEditorWallPoint,
@@ -324,6 +327,8 @@ export interface PortalDraftSettings {
   assetRef: EditorAssetRef | null;
   kind: EditorPortalKind;
   widthPx: number;
+  /** Ancho por defecto en casillas (por defecto 1 casilla). */
+  widthCells?: number;
   isOpen: boolean;
   flipped180: boolean;
   freestanding: boolean;
@@ -860,6 +865,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   } | null>(null);
 
   const portalDragRef = useRef<{
+    mode: 'move' | 'resize_endpoint';
+    endpointIndex?: 0 | 1;
     portalId: string;
     initialPortal: EditorPortalShape;
     pushedUndo: boolean;
@@ -2308,7 +2315,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     ) {
       const ps = portalSettingsRef.current;
       const col = ps.kind === 'window' ? 0x4ade80 : 0x38bdf8;
-      const widthPx = Math.max(32, ps.widthPx || DEFAULT_PORTAL_WIDTH_PX);
+      const widthPx = resolvePortalWidthPxFromCells(doc.pixelsPerGrid, ps.widthCells);
       const halfW = widthPx / 2;
       const hostWall =
         ghostPreview.mode === 'snapped_wall'
@@ -4559,7 +4566,10 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
               walls: mapDocRef.current.walls || [],
               rawWorld: { x: portalHoverPreviewRef.current.x, y: portalHoverPreviewRef.current.y },
               snappedWorld: { x: portalHoverPreviewRef.current.x, y: portalHoverPreviewRef.current.y },
-              widthPx: portalSettingsRef.current.widthPx,
+              widthPx: resolvePortalWidthPxFromCells(
+                mapDocRef.current.pixelsPerGrid,
+                portalSettingsRef.current.widthCells
+              ),
               freestanding: true,
               freestandingAngleRad: rad
             });
@@ -6055,13 +6065,39 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
     // ── PUERTAS Y VENTANAS (PORTALS) ──────────────────────────────────────────
     if (tool === 'portal_place') {
+      // Si el usuario hace clic sobre el extremo de una puerta existente, redimensionarla sin crear otra ni avisar
+      const handleHitRadius = Math.max(18, 18 / Math.max(0.05, cameraRef.current.zoom));
+      const endpointHit = findPortalEndpointHandleAt(
+        doc.portals || [],
+        rawWorld.x,
+        rawWorld.y,
+        handleHitRadius,
+        selectedPortalIdRef.current
+      );
+      if (endpointHit) {
+        setNoWallHint(null);
+        portalHoverPreviewRef.current = null;
+        onSelectPortal(endpointHit.portal.id);
+        e.currentTarget.setPointerCapture(e.pointerId);
+        portalDragRef.current = {
+          mode: 'resize_endpoint',
+          endpointIndex: endpointHit.endpointIndex,
+          portalId: endpointHit.portal.id,
+          initialPortal: endpointHit.portal,
+          pushedUndo: false
+        };
+        redrawOverlay();
+        return;
+      }
+
       const ps = portalSettingsRef.current;
+      const effectiveWidthPx = resolvePortalWidthPxFromCells(doc.pixelsPerGrid, ps.widthCells);
       const snappedWorld = resolveInteractivePoint(rawWorld);
       const preview = resolvePortalPlacementPreview({
         walls: doc.walls || [],
         rawWorld,
         snappedWorld,
-        widthPx: ps.widthPx,
+        widthPx: effectiveWidthPx,
         freestanding: ps.freestanding,
         freestandingAngleRad: ((ps.angleDeg || 0) * Math.PI) / 180,
         maxSnapDistancePx: 240
@@ -6089,7 +6125,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
               y: preview.y,
               angleRad: preview.angleRad,
               assetRef: portalAssetRef,
-              widthPx: ps.widthPx,
+              widthPx: effectiveWidthPx,
               kind: ps.kind,
               isOpen: ps.isOpen,
               flipped180: ps.flipped180,
@@ -6098,7 +6134,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           : createEditorPortalShape({
               snap: preview.snap,
               assetRef: portalAssetRef,
-              widthPx: ps.widthPx,
+              widthPx: effectiveWidthPx,
               kind: ps.kind,
               isOpen: ps.isOpen,
               flipped180: ps.flipped180,
@@ -6111,6 +6147,28 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     }
 
     if (tool === 'portal_select') {
+      const handleHitRadius = Math.max(18, 18 / Math.max(0.05, cameraRef.current.zoom));
+      const endpointHit = findPortalEndpointHandleAt(
+        doc.portals || [],
+        rawWorld.x,
+        rawWorld.y,
+        handleHitRadius,
+        selectedPortalIdRef.current
+      );
+      if (endpointHit) {
+        onSelectPortal(endpointHit.portal.id);
+        e.currentTarget.setPointerCapture(e.pointerId);
+        portalDragRef.current = {
+          mode: 'resize_endpoint',
+          endpointIndex: endpointHit.endpointIndex,
+          portalId: endpointHit.portal.id,
+          initialPortal: endpointHit.portal,
+          pushedUndo: false
+        };
+        redrawOverlay();
+        return;
+      }
+
       const hit = findTopmostPortalAt(
         doc.portals || [],
         rawWorld.x,
@@ -6121,6 +6179,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         onSelectPortal(hit.id);
         e.currentTarget.setPointerCapture(e.pointerId);
         portalDragRef.current = {
+          mode: 'move',
           portalId: hit.id,
           initialPortal: hit,
           pushedUndo: false
@@ -6609,6 +6668,27 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
     if (portalDragRef.current) {
       const drag = portalDragRef.current;
+      setNoWallHint(null);
+      if (drag.mode === 'resize_endpoint' && drag.endpointIndex !== undefined) {
+        if (!drag.pushedUndo) {
+          onBeforeMutate();
+          drag.pushedUndo = true;
+        }
+        const resized = resizePortalByEndpointDrag({
+          portal: drag.initialPortal,
+          endpointIndex: drag.endpointIndex,
+          targetWorld: rawWorld,
+          walls: doc.walls || [],
+          pixelsPerGrid: doc.pixelsPerGrid,
+          snapToHalfCell: true
+        });
+        const nextPortals = (doc.portals || []).map((p) =>
+          p.id === drag.portalId ? resized : p
+        );
+        onPortalsChange(nextPortals, false);
+        redrawOverlay();
+        return;
+      }
       if (isFreestandingPortal(drag.initialPortal)) {
         const freePt = resolveInteractivePoint(rawWorld);
         if (!drag.pushedUndo) {
@@ -6782,32 +6862,46 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     }
 
     if (tool === 'portal_place') {
-      const ps = portalSettingsRef.current;
-      const preview = resolvePortalPlacementPreview({
-        walls: doc.walls || [],
-        rawWorld,
-        snappedWorld: ps.freestanding ? resolveInteractivePoint(rawWorld) : rawWorld,
-        widthPx: ps.widthPx,
-        freestanding: ps.freestanding,
-        freestandingAngleRad: ((ps.angleDeg || 0) * Math.PI) / 180,
-        maxSnapDistancePx: 240
-      });
-      portalHoverPreviewRef.current = preview;
-
-      if (preview.mode === 'no_wall_nearby') {
-        const rect = wrapperRef.current?.getBoundingClientRect();
-        if (rect) {
-          setNoWallHint((prev) => {
-            if (prev?.pinned) return prev;
-            return {
-              x: Math.max(12, Math.min(rect.width - 290, e.clientX - rect.left + 18)),
-              y: Math.max(48, Math.min(rect.height - 120, e.clientY - rect.top + 18)),
-              pinned: false
-            };
-          });
-        }
-      } else {
+      const handleHitRadius = Math.max(18, 18 / Math.max(0.05, cameraRef.current.zoom));
+      const hoveringEndpoint = findPortalEndpointHandleAt(
+        doc.portals || [],
+        rawWorld.x,
+        rawWorld.y,
+        handleHitRadius,
+        selectedPortalIdRef.current
+      );
+      if (hoveringEndpoint) {
+        portalHoverPreviewRef.current = null;
         setNoWallHint(null);
+      } else {
+        const ps = portalSettingsRef.current;
+        const effectiveWidthPx = resolvePortalWidthPxFromCells(doc.pixelsPerGrid, ps.widthCells);
+        const preview = resolvePortalPlacementPreview({
+          walls: doc.walls || [],
+          rawWorld,
+          snappedWorld: ps.freestanding ? resolveInteractivePoint(rawWorld) : rawWorld,
+          widthPx: effectiveWidthPx,
+          freestanding: ps.freestanding,
+          freestandingAngleRad: ((ps.angleDeg || 0) * Math.PI) / 180,
+          maxSnapDistancePx: 240
+        });
+        portalHoverPreviewRef.current = preview;
+
+        if (preview.mode === 'no_wall_nearby') {
+          const rect = wrapperRef.current?.getBoundingClientRect();
+          if (rect) {
+            setNoWallHint((prev) => {
+              if (prev?.pinned) return prev;
+              return {
+                x: Math.max(12, Math.min(rect.width - 290, e.clientX - rect.left + 18)),
+                y: Math.max(48, Math.min(rect.height - 120, e.clientY - rect.top + 18)),
+                pinned: false
+              };
+            });
+          }
+        } else {
+          setNoWallHint(null);
+        }
       }
     } else {
       portalHoverPreviewRef.current = null;

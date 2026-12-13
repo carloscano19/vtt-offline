@@ -19,7 +19,17 @@ import type {
 import { expandShapeToPolyline } from './shapeEditingEngine';
 
 export const DEFAULT_WALL_THICKNESS_PX = 48;
+export const DEFAULT_PORTAL_WIDTH_CELLS = 1;
 export const DEFAULT_PORTAL_WIDTH_PX = 256;
+
+export function resolvePortalWidthPxFromCells(
+  pixelsPerGrid: number,
+  widthCells = DEFAULT_PORTAL_WIDTH_CELLS
+): number {
+  const ppg = Math.max(16, Number(pixelsPerGrid) || DEFAULT_PORTAL_WIDTH_PX);
+  const cells = Math.max(0.5, Math.min(12, Number(widthCells) || DEFAULT_PORTAL_WIDTH_CELLS));
+  return Math.round(cells * ppg * 100) / 100;
+}
 
 export interface WallArcPoint {
   x: number;
@@ -582,7 +592,7 @@ export interface CreatePortalOnWallOptions {
 }
 
 export function createEditorPortalShape(opts: CreatePortalOnWallOptions): EditorPortalShape {
-  const widthPx = Math.max(32, opts.widthPx || DEFAULT_PORTAL_WIDTH_PX);
+  const widthPx = Math.max(16, opts.widthPx || DEFAULT_PORTAL_WIDTH_PX);
   const kind: EditorPortalKind = opts.kind === 'window' ? 'window' : 'door';
   const isOpen = Boolean(opts.isOpen);
   return {
@@ -627,7 +637,7 @@ export interface CreateFreestandingPortalOptions {
 export function createFreestandingPortalShape(
   opts: CreateFreestandingPortalOptions
 ): EditorPortalShape {
-  const widthPx = Math.max(32, opts.widthPx || DEFAULT_PORTAL_WIDTH_PX);
+  const widthPx = Math.max(16, opts.widthPx || DEFAULT_PORTAL_WIDTH_PX);
   const kind: EditorPortalKind = opts.kind === 'window' ? 'window' : 'door';
   const isOpen = Boolean(opts.isOpen);
   const angleRad = Number.isFinite(opts.angleRad) ? opts.angleRad : 0;
@@ -697,7 +707,7 @@ export function resolvePortalPlacementPreview(options: {
   freestandingAngleRad: number;
   maxSnapDistancePx?: number;
 }): PortalPlacementPreview {
-  const widthPx = Math.max(32, options.widthPx || DEFAULT_PORTAL_WIDTH_PX);
+  const widthPx = Math.max(16, options.widthPx || DEFAULT_PORTAL_WIDTH_PX);
   if (options.freestanding) {
     const angleRad = Number.isFinite(options.freestandingAngleRad)
       ? options.freestandingAngleRad
@@ -789,6 +799,112 @@ export function findTopmostPortalAt(
     }
   }
   return null;
+}
+
+/**
+ * Busca si el cursor `(worldX, worldY)` está sobre uno de los dos extremos (`bounds[0]` o `bounds[1]`)
+ * de un portal existente (priorizando el portal actualmente seleccionado si existe).
+ */
+export function findPortalEndpointHandleAt(
+  portals: readonly EditorPortalShape[],
+  worldX: number,
+  worldY: number,
+  hitRadiusWorld = 20,
+  preferredPortalId?: string | null
+): { portal: EditorPortalShape; endpointIndex: 0 | 1 } | null {
+  const checkPortal = (p: EditorPortalShape): { portal: EditorPortalShape; endpointIndex: 0 | 1 } | null => {
+    const [b0, b1] = p.bounds;
+    const d0 = Math.hypot(worldX - b0.x, worldY - b0.y);
+    const d1 = Math.hypot(worldX - b1.x, worldY - b1.y);
+    if (d0 <= hitRadiusWorld || d1 <= hitRadiusWorld) {
+      return { portal: p, endpointIndex: d0 <= d1 ? 0 : 1 };
+    }
+    return null;
+  };
+
+  if (preferredPortalId) {
+    const pref = portals.find((p) => p.id === preferredPortalId);
+    if (pref) {
+      const hit = checkPortal(pref);
+      if (hit) return hit;
+    }
+  }
+
+  for (let i = portals.length - 1; i >= 0; i--) {
+    const p = portals[i];
+    if (p.id === preferredPortalId) continue;
+    const hit = checkPortal(p);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/**
+ * Redimensiona un portal arrastrando uno de sus extremos (`endpointIndex: 0 | 1`) a lo largo
+ * de su pared anfitriona (o de su propio eje si es una puerta suelta), con imán a media casilla.
+ * El extremo opuesto permanece anclado.
+ */
+export function resizePortalByEndpointDrag(params: {
+  portal: EditorPortalShape;
+  endpointIndex: 0 | 1;
+  targetWorld: EditorPoint2D;
+  walls: readonly EditorWallShape[];
+  pixelsPerGrid: number;
+  snapToHalfCell?: boolean;
+}): EditorPortalShape {
+  const { portal, endpointIndex, targetWorld, walls, pixelsPerGrid } = params;
+  const ppg = Math.max(16, Number(pixelsPerGrid) || DEFAULT_PORTAL_WIDTH_PX);
+  const halfStep = ppg * 0.5;
+  const minWidthPx = Math.max(16, halfStep);
+  const maxWidthPx = ppg * 12;
+
+  const anchor = portal.bounds[endpointIndex === 0 ? 1 : 0];
+  const ux = Math.cos(portal.angleRad);
+  const uy = Math.sin(portal.angleRad);
+  const dirX = endpointIndex === 1 ? ux : -ux;
+  const dirY = endpointIndex === 1 ? uy : -uy;
+
+  const rawSpan = (targetWorld.x - anchor.x) * dirX + (targetWorld.y - anchor.y) * dirY;
+  let nextWidthPx = Math.max(minWidthPx, Math.min(maxWidthPx, rawSpan));
+  if (params.snapToHalfCell !== false) {
+    nextWidthPx = Math.max(
+      minWidthPx,
+      Math.min(maxWidthPx, Math.round(nextWidthPx / halfStep) * halfStep)
+    );
+  }
+  nextWidthPx = Math.round(nextWidthPx * 100) / 100;
+
+  const nextCenterX = anchor.x + dirX * (nextWidthPx * 0.5);
+  const nextCenterY = anchor.y + dirY * (nextWidthPx * 0.5);
+
+  if (!isFreestandingPortal(portal) && portal.wallId) {
+    const snapped = snapPortalToNearestWall(
+      walls,
+      nextCenterX,
+      nextCenterY,
+      nextWidthPx,
+      Infinity,
+      portal.wallId
+    );
+    if (snapped) {
+      return {
+        ...portal,
+        x: snapped.x,
+        y: snapped.y,
+        angleRad: snapped.angleRad,
+        wallArcPos: snapped.wallArcPos,
+        widthPx: nextWidthPx,
+        bounds: computePortalBounds(snapped.x, snapped.y, snapped.angleRad, nextWidthPx),
+        blocksLight: portal.kind === 'door' && !portal.isOpen
+      };
+    }
+  }
+
+  return updatePortalProperties(portal, {
+    x: nextCenterX,
+    y: nextCenterY,
+    widthPx: nextWidthPx
+  });
 }
 
 /**
