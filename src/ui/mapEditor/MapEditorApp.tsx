@@ -12,6 +12,7 @@ import {
   Map as MapIcon,
   Maximize2,
   Redo2,
+  Search,
   Undo2
 } from 'lucide-react';
 import { useUIStore } from '../../stores/useUIStore';
@@ -152,6 +153,8 @@ import {
 } from './MapEditorCanvas';
 import { MapEditorToolsPanel } from './MapEditorToolsPanel';
 import { MapSizeModal, MyEditorMapsModal, NewEditorMapModal } from './EditorMapsModal';
+import { GlobalEditorSearchModal } from './GlobalEditorSearchModal';
+import type { GlobalSearchResultItem } from '../../modules/mapEditor/globalEditorSearch';
 
 /**
  * Modo Editor de Mapas a pantalla completa (Fases 1 y 2):
@@ -177,6 +180,7 @@ export const MapEditorApp: React.FC = () => {
   const [newMapModalOpen, setNewMapModalOpen] = useState(false);
   const [myMapsModalOpen, setMyMapsModalOpen] = useState(false);
   const [mapSizeModalOpen, setMapSizeModalOpen] = useState(false);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   // Biblioteca avanzada plegada por defecto (se abre desde la barra de niveles o el panel contextual)
   const [leftPanelCollapsed, setLeftPanelCollapsed] = useState(true);
   const [rightPanelCollapsed, setRightPanelCollapsed] = useState(false);
@@ -687,9 +691,16 @@ export const MapEditorApp: React.FC = () => {
     scheduleAutosave(nextDoc);
   }, [scheduleAutosave]);
 
-  // Atajos globales: niveles 1–7 y Ctrl+Z / Ctrl+Shift+Z (Cmd en macOS)
+  // Atajos globales: buscador global (Ctrl/Cmd+K), niveles 1–7 y Ctrl+Z / Ctrl+Shift+Z (Cmd en macOS)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const isMod = e.ctrlKey || e.metaKey;
+      if (isMod && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setGlobalSearchOpen((open) => !open);
+        return;
+      }
+
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) {
         return;
@@ -704,7 +715,6 @@ export const MapEditorApp: React.FC = () => {
         }
       }
 
-      const isMod = e.ctrlKey || e.metaKey;
       if (!isMod) return;
       const key = e.key.toLowerCase();
       if (key === 'z') {
@@ -1801,6 +1811,101 @@ export const MapEditorApp: React.FC = () => {
     ]
   );
 
+  const handleSelectGlobalSearchResult = useCallback(
+    (item: GlobalSearchResultItem) => {
+      clearSelections();
+      setRoofModeActive(false);
+      setActiveLevel(item.targetLevel);
+      setActiveTool(item.targetTool);
+      setExplorerSyncVersion((v) => v + 1);
+
+      if (item.group === 'liquid' && item.liquidType) {
+        setLiquidBrushSettings((prev) => ({ ...prev, liquidType: item.liquidType! }));
+        showNotice(`Pincel de líquido «${item.label}» activo (Nivel 6).`);
+        return;
+      }
+
+      if (item.group === 'light' && item.lightPreset) {
+        const lp = item.lightPreset;
+        setLightSettings({
+          color: lp.color,
+          brightRadiusCells: lp.brightRadiusCells,
+          dimRadiusCells: lp.dimRadiusCells,
+          intensity: lp.intensity,
+          flicker: lp.flicker,
+          shadows: lp.shadows
+        });
+        showNotice(`Preset de luz «${lp.label}» listo para colocar (Nivel 7).`);
+        return;
+      }
+
+      const asset = item.asset;
+      if (!asset) return;
+      const assetRef = {
+        folderId: asset.folderId,
+        relativePath: asset.relativePath,
+        name: asset.cleanName
+      };
+
+      if (item.group === 'terrain') {
+        const curr = mapDocRef.current;
+        const targetSlot =
+          curr && !curr.terrain.slots[0]?.assetRef ? 0 : brushSettings.activeSlotIndex;
+        handleAssignTerrainAssetToSlot(targetSlot, asset);
+        return;
+      }
+
+      if (item.group === 'floor') {
+        setPatternSettings((prev) => ({ ...prev, assetRef }));
+        localEditorTextureLoader.loadSeamlessTexture(assetRef, folderHandles).catch(() => {});
+        showNotice(`Suelo «${asset.cleanName}» activo (Nivel 3).`);
+        return;
+      }
+
+      if (item.group === 'path') {
+        const naturalWidth =
+          asset.height && asset.height > 0 ? asset.height : DEFAULT_PATH_WIDTH_PX;
+        setPathSettings((prev) => ({ ...prev, assetRef, widthPx: naturalWidth }));
+        localEditorTextureLoader.loadPathTexture(assetRef, folderHandles).catch(() => {});
+        showNotice(`Camino «${asset.cleanName}» listo para trazar (Nivel 6).`);
+        return;
+      }
+
+      if (item.group === 'object') {
+        setObjectBrushSettings((prev) => ({ ...prev, selectedAssetRefs: [assetRef] }));
+        localEditorTextureLoader.loadPortalTexture(assetRef, folderHandles).catch(() => {});
+        showNotice(
+          `Objeto «${asset.cleanName}» activo en Nivel ${item.targetLevel} (${
+            item.targetLevel === 5 ? 'Interior' : 'Exterior'
+          }).`
+        );
+        return;
+      }
+
+      if (item.group === 'wall_portal') {
+        if (item.targetTool === 'portal_place') {
+          const inferredKind = inferPortalKindFromAssetName(asset.cleanName, asset.relativePath);
+          setPortalSettings((prev) => ({ ...prev, assetRef, kind: inferredKind }));
+          localEditorTextureLoader.loadPortalTexture(assetRef, folderHandles).catch(() => {});
+          showNotice(
+            `${inferredKind === 'window' ? 'Ventana' : 'Puerta'} «${asset.cleanName}» lista (Nivel 4).`
+          );
+        } else {
+          setWallSettings((prev) => ({ ...prev, assetRef }));
+          localEditorTextureLoader.loadPathTexture(assetRef, folderHandles).catch(() => {});
+          showNotice(`Pared «${asset.cleanName}» lista para dibujar (Nivel 4).`);
+        }
+      }
+    },
+    [
+      brushSettings.activeSlotIndex,
+      clearSelections,
+      folderHandles,
+      handleAssignTerrainAssetToSlot,
+      showNotice
+    ]
+  );
+
   const handleFolderReconnected = useCallback(
     (folderId: string) => {
       localEditorTextureLoader.clearFolderCache(folderId);
@@ -1945,6 +2050,21 @@ export const MapEditorApp: React.FC = () => {
               <span className="hidden md:inline">Tamaño del mapa</span>
             </button>
           )}
+
+          {/* Buscador global (Ctrl/Cmd+K) */}
+          <button
+            type="button"
+            onClick={() => setGlobalSearchOpen(true)}
+            title="Buscador global: busca terrenos, suelos, caminos, paredes, puertas, objetos, líquidos y luces (Ctrl/Cmd+K)"
+            aria-label="Abrir buscador global (Ctrl+K)"
+            className="px-2.5 py-1 rounded-lg bg-slate-950/90 hover:bg-slate-800 border border-slate-700 hover:border-sky-500/70 text-slate-300 hover:text-white text-xs flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors"
+          >
+            <Search className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <span className="hidden md:inline">Buscar…</span>
+            <kbd className="hidden lg:inline-block px-1 py-0.2 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono text-slate-400">
+              ⌘K
+            </kbd>
+          </button>
         </div>
 
         {/* Imán + Líneas de visión + Deshacer/Rehacer + autoguardado + Volver al tablero */}
@@ -2378,6 +2498,12 @@ export const MapEditorApp: React.FC = () => {
           onCropToContent={handleCropMapToContent}
         />
       )}
+      <GlobalEditorSearchModal
+        isOpen={globalSearchOpen}
+        assets={indexedAssets}
+        onClose={() => setGlobalSearchOpen(false)}
+        onSelectResult={handleSelectGlobalSearchResult}
+      />
     </div>
   );
 };
