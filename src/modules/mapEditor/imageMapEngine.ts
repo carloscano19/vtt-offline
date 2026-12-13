@@ -391,32 +391,99 @@ function computeChamferDistanceToValue(
   return dist;
 }
 
+/**
+ * Dilatación morfológica separable en O(W*H) con elemento estructurante cuadrado de radio `radiusPx`:
+ * sella limpiamente huecos de puertas/ventanas de hasta `2 * radiusPx` sin adelgazar el puente en el centro.
+ */
 function dilateBinaryMask(
   src: Uint8Array,
   width: number,
   height: number,
   radiusPx: number
 ): Uint8Array {
-  if (radiusPx <= 0.4) return new Uint8Array(src);
-  const dist = computeChamferDistanceToValue(src, width, height, 1, false);
-  const out = new Uint8Array(width * height);
-  for (let i = 0; i < out.length; i++) {
-    if (dist[i] <= radiusPx) out[i] = 1;
+  const r = Math.max(0, Math.round(radiusPx));
+  if (r <= 0) return new Uint8Array(src);
+  const total = width * height;
+  const horiz = new Uint8Array(total);
+
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    let count = 0;
+    const initEnd = Math.min(width - 1, r);
+    for (let x = 0; x <= initEnd; x++) {
+      if (src[row + x] !== 0) count++;
+    }
+    for (let x = 0; x < width; x++) {
+      if (count > 0) horiz[row + x] = 1;
+      const outX = x - r;
+      if (outX >= 0 && src[row + outX] !== 0) count--;
+      const inX = x + r + 1;
+      if (inX < width && src[row + inX] !== 0) count++;
+    }
+  }
+
+  const out = new Uint8Array(total);
+  for (let x = 0; x < width; x++) {
+    let count = 0;
+    const initEnd = Math.min(height - 1, r);
+    for (let y = 0; y <= initEnd; y++) {
+      if (horiz[y * width + x] !== 0) count++;
+    }
+    for (let y = 0; y < height; y++) {
+      if (count > 0) out[y * width + x] = 1;
+      const outY = y - r;
+      if (outY >= 0 && horiz[outY * width + x] !== 0) count--;
+      const inY = y + r + 1;
+      if (inY < height && horiz[inY * width + x] !== 0) count++;
+    }
   }
   return out;
 }
 
+/**
+ * Erosión morfológica separable en O(W*H) con elemento estructurante cuadrado de radio `radiusPx`.
+ */
 function erodeBinaryMask(
   src: Uint8Array,
   width: number,
   height: number,
   radiusPx: number
 ): Uint8Array {
-  if (radiusPx <= 0.4) return new Uint8Array(src);
-  const dist = computeChamferDistanceToValue(src, width, height, 0, false);
-  const out = new Uint8Array(width * height);
-  for (let i = 0; i < out.length; i++) {
-    if (src[i] !== 0 && dist[i] > radiusPx) out[i] = 1;
+  const r = Math.max(0, Math.round(radiusPx));
+  if (r <= 0) return new Uint8Array(src);
+  const total = width * height;
+  const horiz = new Uint8Array(total);
+
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    let zeroCount = 0;
+    const initEnd = Math.min(width - 1, r);
+    for (let x = 0; x <= initEnd; x++) {
+      if (src[row + x] === 0) zeroCount++;
+    }
+    for (let x = 0; x < width; x++) {
+      if (zeroCount === 0) horiz[row + x] = 1;
+      const outX = x - r;
+      if (outX >= 0 && src[row + outX] === 0) zeroCount--;
+      const inX = x + r + 1;
+      if (inX < width && src[row + inX] === 0) zeroCount++;
+    }
+  }
+
+  const out = new Uint8Array(total);
+  for (let x = 0; x < width; x++) {
+    let zeroCount = 0;
+    const initEnd = Math.min(height - 1, r);
+    for (let y = 0; y <= initEnd; y++) {
+      if (horiz[y * width + x] === 0) zeroCount++;
+    }
+    for (let y = 0; y < height; y++) {
+      if (zeroCount === 0) out[y * width + x] = 1;
+      const outY = y - r;
+      if (outY >= 0 && horiz[outY * width + x] === 0) zeroCount--;
+      const inY = y + r + 1;
+      if (inY < height && horiz[inY * width + x] === 0) zeroCount++;
+    }
   }
   return out;
 }

@@ -9,9 +9,16 @@ import {
   buildWallsFromWandContours,
   computeGridCalibrationFromRect,
   extractWandWorldContours,
+  fillRoomUntilWalls,
   floodFillColorSimilarity,
-  nudgeBaseImageGridOffset
+  nudgeBaseImageGridOffset,
+  WAND_ESCAPED_WARNING_TEXT
 } from '../src/modules/mapEditor/imageMapEngine';
+import {
+  expandSearchTokenWithSynonyms,
+  searchGlobalEditorCatalog
+} from '../src/modules/mapEditor/globalEditorSearch';
+import type { EditorAssetRecord } from '../src/db/dexie';
 import {
   applyLiquidBrushStamp,
   createEmptyLiquidData,
@@ -751,13 +758,260 @@ describe('Editor de Mapas — Ronda 5 (Mapa desde imagen, Calibración, Varita, 
       'src/modules/mapEditor/imageMapEngine.ts',
       'src/modules/mapEditor/liquidEngine.ts',
       'src/modules/mapEditor/editorElementsEngine.ts',
+      'src/modules/mapEditor/globalEditorSearch.ts',
       'src/ui/mapEditor/EditorElementsListPanel.tsx',
-      'src/ui/mapEditor/EditorMapsModal.tsx'
+      'src/ui/mapEditor/EditorMapsModal.tsx',
+      'src/ui/mapEditor/GlobalEditorSearchModal.tsx'
     ];
     for (const rel of round5Files) {
       const content = fs.readFileSync(path.join(root, rel), 'utf8');
       expect(content).not.toMatch(/supabase|cloudSync|uploadAsset/i);
       expect(content).not.toContain('db.assets');
     }
+  });
+
+  it('7. Varita "rellenar hasta las paredes": ignora vetas de madera y muebles de colores, sella hueco de puerta de 0,5 casillas, avisa si escapa (>30 %) y soporta modo Casa entera', () => {
+    // Imagen sintética 320×200 (40 px/casilla -> 8×5 casillas):
+    // - Exterior hierba luminosa [135, 168, 105]
+    // - Casa de 2 salas contiguas con paredes oscuras gruesas de 6 px ([18, 16, 14]):
+    //   * Sala 1: exterior x = 40..160, y = 40..160 (interior suelo madera con vetas + muebles)
+    //   * Sala 2: contigua a la derecha x = 160..240, y = 40..160 (comparte tabique en x = 160)
+    // - Hueco de puerta abierta de 0,5 casillas (20 px: x = 90..109) en la pared inferior de Sala 1 (y = 154..160)
+    const width = 320;
+    const height = 200;
+    const ppg = 40;
+    const rgba = new Uint8ClampedArray(width * height * 4);
+
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const off = (y * width + x) * 4;
+        let r = 135;
+        let g = 168;
+        let b = 105;
+
+        const inHouse = x >= 40 && x <= 240 && y >= 40 && y <= 160;
+        const onTopWall = inHouse && y >= 40 && y < 46;
+        const onBottomWall = inHouse && y > 154 && y <= 160;
+        const onLeftWall = inHouse && x >= 40 && x < 46;
+        const onRightWall = inHouse && x > 234 && x <= 240;
+        const onMidWall = inHouse && x >= 157 && x <= 163;
+        const inDoorGap = onBottomWall && x >= 90 && x < 110; // hueco de puerta de 20 px = 0,5 casillas
+
+        if ((onTopWall || onBottomWall || onLeftWall || onRightWall || onMidWall) && !inDoorGap) {
+          // Pared oscura gruesa
+          r = 18;
+          g = 16;
+          b = 14;
+        } else if (inHouse) {
+          // Suelo de madera con vetas alternas (variación de color y rayas)
+          const plank = Math.floor(y / 8) % 2 === 0 ? 12 : -10;
+          const grain = (x + y * 3) % 7 === 0 ? -18 : 0;
+          r = 186 + plank + grain;
+          g = 142 + plank + grain;
+          b = 98 + plank + grain;
+
+          // Alfombra roja viva en el centro de Sala 1
+          if (x >= 72 && x <= 116 && y >= 78 && y <= 118) {
+            r = 196;
+            g = 46;
+            b = 52;
+          }
+          // Mesa azul brillante dentro de Sala 1
+          if (x >= 122 && x <= 146 && y >= 62 && y <= 92) {
+            r = 62;
+            g = 128;
+            b = 204;
+          }
+          // Cofre oscuro pequeño dentro de Sala 1 (agujero interno que debe rellenarse)
+          if (x >= 56 && x <= 68 && y >= 56 && y <= 66) {
+            r = 22;
+            g = 18;
+            b = 14;
+          }
+        }
+
+        rgba[off] = Math.max(0, Math.min(255, r));
+        rgba[off + 1] = Math.max(0, Math.min(255, g));
+        rgba[off + 2] = Math.max(0, Math.min(255, b));
+        rgba[off + 3] = 255;
+      }
+    }
+
+    // A) Con Cerrar huecos demasiado bajo (0,05 casillas), la zona escapa por la puerta abierta (> 30 %)
+    //    y devuelve el aviso exacto sin crear contornos
+    const escapedRes = fillRoomUntilWalls({
+      rgbaData: rgba,
+      width,
+      height,
+      seedX: 100,
+      seedY: 100,
+      imageNaturalWidth: width,
+      imageNaturalHeight: height,
+      pixelsPerGrid: ppg,
+      wallDarknessPercentile: 15,
+      closeGapsCells: 0.05,
+      straighten: true,
+      wholeHouse: false
+    });
+    expect(escapedRes.escaped).toBe(true);
+    expect(escapedRes.warning).toBe(WAND_ESCAPED_WARNING_TEXT);
+    expect(escapedRes.contours).toHaveLength(0);
+
+    // B) Con Cerrar huecos suficiente (0,30 casillas -> radio 12 px, sella puerta de 20 px = 0,5 casillas),
+    //    rellena toda la Sala 1 ignorando vetas, alfombra roja, mesa azul y cofre oscuro,
+    //    y devuelve 1 contorno cerrado enderezado sobre las paredes [40..160] × [40..160]
+    const roomRes = fillRoomUntilWalls({
+      rgbaData: rgba,
+      width,
+      height,
+      seedX: 100,
+      seedY: 100,
+      imageNaturalWidth: width,
+      imageNaturalHeight: height,
+      pixelsPerGrid: ppg,
+      wallDarknessPercentile: 15,
+      closeGapsCells: 0.3,
+      straighten: true,
+      wholeHouse: false
+    });
+    expect(roomRes.escaped).toBe(false);
+    expect(roomRes.warning).toBeNull();
+    expect(roomRes.contours).toHaveLength(1);
+
+    const loop = roomRes.contours[0];
+    expect(loop.length).toBeGreaterThanOrEqual(4);
+    expect(loop.length).toBeLessThanOrEqual(8);
+    // Todos los tramos tras "Enderezar" siguen ángulos de 0/45/90°
+    for (let i = 0; i < loop.length; i++) {
+      const a = loop[i];
+      const b = loop[(i + 1) % loop.length];
+      const deg = ((Math.atan2(b.y - a.y, b.x - a.x) * 180) / Math.PI + 360) % 45;
+      expect(Math.min(deg, 45 - deg)).toBeLessThan(6);
+    }
+    const xs = loop.map((p) => p.x);
+    const ys = loop.map((p) => p.y);
+    // Las paredes se colocan sobre la línea oscura (~40..160), no encogidas dentro del suelo
+    expect(Math.min(...xs)).toBeGreaterThanOrEqual(36);
+    expect(Math.min(...xs)).toBeLessThanOrEqual(46);
+    expect(Math.max(...xs)).toBeGreaterThanOrEqual(154);
+    expect(Math.max(...xs)).toBeLessThanOrEqual(164);
+    expect(Math.min(...ys)).toBeGreaterThanOrEqual(36);
+    expect(Math.min(...ys)).toBeLessThanOrEqual(46);
+    expect(Math.max(...ys)).toBeGreaterThanOrEqual(154);
+    expect(Math.max(...ys)).toBeLessThanOrEqual(164);
+
+    // C) Modo "Casa entera": une Sala 1 + Sala 2 y devuelve un único contorno exterior [40..240] × [40..160]
+    const houseRes = fillRoomUntilWalls({
+      rgbaData: rgba,
+      width,
+      height,
+      seedX: 100,
+      seedY: 100,
+      imageNaturalWidth: width,
+      imageNaturalHeight: height,
+      pixelsPerGrid: ppg,
+      wallDarknessPercentile: 15,
+      closeGapsCells: 0.3,
+      straighten: true,
+      wholeHouse: true
+    });
+    expect(houseRes.escaped).toBe(false);
+    expect(houseRes.contours).toHaveLength(1);
+    const hXs = houseRes.contours[0].map((p) => p.x);
+    expect(Math.min(...hXs)).toBeLessThanOrEqual(46);
+    expect(Math.max(...hXs)).toBeGreaterThanOrEqual(234);
+  });
+
+  it('8. Buscador global (Ctrl/Cmd+K): busca en todos los tipos con sinónimos español-inglés y agrupa resultados por cómo se usa', () => {
+    const makeAsset = (
+      id: string,
+      cleanName: string,
+      toolType: EditorAssetRecord['toolType'],
+      category: EditorAssetRecord['category'],
+      relativePath: string
+    ): EditorAssetRecord => ({
+      id,
+      folderId: 'f1',
+      relativePath,
+      fileName: path.basename(relativePath),
+      cleanName,
+      extension: 'png',
+      sizeBytes: 1024,
+      lastModified: 1700000000000,
+      category,
+      subcategory: 'General',
+      toolType,
+      tags: [],
+      isFavorite: false
+    });
+
+    const mockAssets: EditorAssetRecord[] = [
+      makeAsset('a1', 'River Water Moss', 'terrain', 'Terrain', 'textures/terrain/river_water.png'),
+      makeAsset('a2', 'Oak Tree Canopy', 'object', 'Nature', 'textures/objects/oak_tree.png'),
+      makeAsset('a3', 'Mossy Boulder', 'object', 'Nature', 'textures/objects/mossy_boulder.png'),
+      makeAsset('a4', 'Tavern Table Oak', 'object', 'Furniture', 'textures/objects/tavern_table.png'),
+      makeAsset('a5', 'Wooden Door Heavy', 'portal', 'Doors', 'textures/portals/wooden_door.png'),
+      makeAsset('a6', 'Stone Brick Wall', 'wall', 'Walls', 'textures/walls/stone_wall.png'),
+      makeAsset('a7', 'Cobble Floor Tiles', 'pattern', 'Floors', 'textures/patterns/cobble_floor.png'),
+      makeAsset('a8', 'Dirt Forest Path', 'path', 'Paths', 'textures/paths/dirt_path.png')
+    ];
+
+    // Sinónimos ES <-> EN
+    expect(expandSearchTokenWithSynonyms('agua')).toEqual(
+      expect.arrayContaining(['water', 'river', 'lake', 'pond', 'stream'])
+    );
+    expect(expandSearchTokenWithSynonyms('árbol')).toEqual(
+      expect.arrayContaining(['tree', 'oak', 'pine'])
+    );
+
+    // Buscar "agua" devuelve a la vez Pincel de líquido (Nivel 6) y Terreno (Nivel 1)
+    const waterGroups = searchGlobalEditorCatalog('agua', mockAssets);
+    const waterByKey = Object.fromEntries(waterGroups.map((g) => [g.key, g]));
+    expect(waterByKey.liquid?.label).toBe('Pincel de líquido');
+    expect(waterByKey.liquid?.items[0].liquidType).toBe('water');
+    expect(waterByKey.liquid?.items[0].targetLevel).toBe(6);
+    expect(waterByKey.liquid?.items[0].targetTool).toBe('liquid_brush');
+    expect(waterByKey.terrain?.items[0].asset?.id).toBe('a1');
+    expect(waterByKey.terrain?.items[0].targetLevel).toBe(1);
+
+    // Buscar "árbol" (con tilde) encuentra "Oak Tree Canopy" como Objeto exterior (Nivel 2)
+    const treeGroups = searchGlobalEditorCatalog('árbol', mockAssets);
+    expect(treeGroups[0].key).toBe('object');
+    expect(treeGroups[0].items[0].asset?.id).toBe('a2');
+    expect(treeGroups[0].items[0].targetLevel).toBe(2);
+    expect(treeGroups[0].items[0].targetTool).toBe('object_brush');
+
+    // Buscar "mesa" encuentra "Tavern Table Oak" como Objeto interior (Nivel 5, modo Colocar)
+    const tableGroups = searchGlobalEditorCatalog('mesa', mockAssets);
+    expect(tableGroups[0].key).toBe('object');
+    expect(tableGroups[0].items[0].asset?.id).toBe('a4');
+    expect(tableGroups[0].items[0].targetLevel).toBe(5);
+    expect(tableGroups[0].items[0].targetTool).toBe('object_place');
+
+    // Buscar "puerta" encuentra "Wooden Door Heavy" en Pared/Puerta (Nivel 4, portal_place)
+    const doorGroups = searchGlobalEditorCatalog('puerta', mockAssets);
+    expect(doorGroups[0].key).toBe('wall_portal');
+    expect(doorGroups[0].items[0].asset?.id).toBe('a5');
+    expect(doorGroups[0].items[0].targetLevel).toBe(4);
+    expect(doorGroups[0].items[0].targetTool).toBe('portal_place');
+
+    // Buscar "antorcha" encuentra el preset de Luz Antorcha (Nivel 7, light_place)
+    const torchGroups = searchGlobalEditorCatalog('antorcha', mockAssets);
+    expect(torchGroups[0].key).toBe('light');
+    expect(torchGroups[0].items[0].lightPreset?.id).toBe('light_torch');
+    expect(torchGroups[0].items[0].targetLevel).toBe(7);
+    expect(torchGroups[0].items[0].targetTool).toBe('light_place');
+
+    // Buscar "roca" encuentra "Mossy Boulder" vía sinónimo rock/boulder
+    const rockGroups = searchGlobalEditorCatalog('roca', mockAssets);
+    expect(rockGroups.some((g) => g.items.some((it) => it.asset?.id === 'a3'))).toBe(true);
+
+    // Verificar atajo Ctrl/Cmd+K en MapEditorApp.tsx
+    const appSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src/ui/mapEditor/MapEditorApp.tsx'),
+      'utf8'
+    );
+    expect(appSrc).toContain("e.key.toLowerCase() === 'k'");
+    expect(appSrc).toContain('GlobalEditorSearchModal');
   });
 });

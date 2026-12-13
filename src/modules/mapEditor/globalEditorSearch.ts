@@ -12,7 +12,7 @@
  * Incluye un diccionario ampliable de sinónimos español ↔ inglés y agrupa los
  * resultados por "cómo se usa" para saltar al nivel, herramienta y asset exactos.
  *
- * 100 % puro y local (sin red ni Supabase).
+ * 100 % puro y local (sin red ni servicios en la nube).
  */
 
 import type { EditorAssetRecord } from '../../db/dexie';
@@ -86,7 +86,7 @@ export const EDITOR_LIGHT_PRESETS: readonly EditorLightPreset[] = [
     id: 'light_candle',
     label: 'Vela',
     description: 'Luz íntima suave con parpadeo (1,5 / 3 casillas)',
-    keywords: ['vela', 'candle', 'candelabro', 'mesa', 'luz', 'light'],
+    keywords: ['vela', 'candle', 'candelabro', 'luz', 'light'],
     color: '#ffbe6b',
     brightRadiusCells: 1.5,
     dimRadiusCells: 3,
@@ -275,14 +275,15 @@ function scoreCandidateText(
         if (syn === rawTok) continue;
         if (normalizedTitle === syn) {
           bestForToken = Math.max(bestForToken, 78);
+        } else if (normalizedTitle.startsWith(syn)) {
+          bestForToken = Math.max(bestForToken, 68);
         } else if (
-          normalizedTitle.startsWith(syn) ||
           normalizedTitle.includes(` ${syn}`) ||
           normalizedTitle.includes(`_${syn}`)
         ) {
-          bestForToken = Math.max(bestForToken, 62);
+          bestForToken = Math.max(bestForToken, 58);
         } else if (normalizedTitle.includes(syn)) {
-          bestForToken = Math.max(bestForToken, 54);
+          bestForToken = Math.max(bestForToken, 50);
         } else if (normalizedHaystack.includes(syn)) {
           bestForToken = Math.max(bestForToken, 42);
         }
@@ -452,7 +453,7 @@ export function searchGlobalEditorCatalog(
     });
   }
 
-  return GLOBAL_SEARCH_GROUP_META.map((meta) => {
+  const resultGroups = GLOBAL_SEARCH_GROUP_META.map((meta) => {
     const sorted = buckets[meta.key]
       .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.label.localeCompare(b.label, 'es')))
       .slice(0, maxPerGroup);
@@ -462,4 +463,10 @@ export function searchGlobalEditorCatalog(
       items: sorted
     };
   }).filter((g) => g.items.length > 0);
+
+  if (queryTokens.length > 0) {
+    resultGroups.sort((a, b) => (b.items[0]?.score ?? 0) - (a.items[0]?.score ?? 0));
+  }
+
+  return resultGroups;
 }
