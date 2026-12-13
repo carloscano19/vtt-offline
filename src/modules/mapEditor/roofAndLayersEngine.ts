@@ -23,6 +23,12 @@ export interface EditorLayerDescriptor {
   description: string;
 }
 
+export const BASE_IMAGE_LAYER_DESCRIPTOR: EditorLayerDescriptor = {
+  key: 'image',
+  label: 'Imagen',
+  description: 'Imagen base local calibrada bajo todos los niveles'
+};
+
 export const EDITOR_LAYERS_LIST: readonly EditorLayerDescriptor[] = [
   { key: 'terrain', label: 'Terreno', description: 'Terreno base, mezclas y líquidos' },
   { key: 'floors', label: 'Suelos', description: 'Pincel de suelos, patrones y casillas' },
@@ -32,7 +38,12 @@ export const EDITOR_LAYERS_LIST: readonly EditorLayerDescriptor[] = [
   { key: 'lights', label: 'Luces', description: 'Fuentes de luz y previsualización de oscuridad' }
 ];
 
+export function getEditorLayersForMap(hasBaseImage: boolean): readonly EditorLayerDescriptor[] {
+  return hasBaseImage ? [BASE_IMAGE_LAYER_DESCRIPTOR, ...EDITOR_LAYERS_LIST] : EDITOR_LAYERS_LIST;
+}
+
 export const DEFAULT_LAYER_VISIBILITY: EditorLayerVisibility = {
+  image: true,
   terrain: true,
   floors: true,
   objects: true,
@@ -93,6 +104,7 @@ export function computeObjectRoofContour(
 export function createPolygonRoofZone(options: {
   points: readonly EditorPoint2D[];
   assetRef: EditorAssetRef;
+  fillColor?: string;
   name?: string;
   rotationDeg?: number;
   scale?: number;
@@ -112,6 +124,7 @@ export function createPolygonRoofZone(options: {
       relativePath: options.assetRef.relativePath,
       ...(options.assetRef.name ? { name: options.assetRef.name } : {})
     },
+    ...(options.fillColor?.trim() ? { fillColor: options.fillColor.trim() } : {}),
     rotationDeg: Number.isFinite(options.rotationDeg) ? options.rotationDeg! : 0,
     scale: Number.isFinite(options.scale) && options.scale! > 0 ? options.scale! : 1,
     opacity: Number.isFinite(options.opacity) ? Math.max(0.15, Math.min(1, options.opacity!)) : 1,

@@ -23,7 +23,8 @@ import {
   Square,
   Sun,
   Trash2,
-  Unlock
+  Unlock,
+  Wand2
 } from 'lucide-react';
 import type { EditorAssetRecord } from '../../db/dexie';
 import type {
@@ -453,6 +454,48 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
         style={{ overflowX: 'clip', overscrollBehavior: 'contain' }}
         className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain p-3 space-y-3.5"
       >
+        {/* Herramientas rápidas de Imagen Base (Calibrar cuadrícula + Varita de paredes y tejados) */}
+        {mapDoc.baseImage && (
+          <div className="rounded-xl bg-amber-950/35 border border-amber-500/50 p-2.5 space-y-2">
+            <div className="flex items-center justify-between text-[10px]">
+              <span className="font-bold text-amber-300 uppercase tracking-wide">
+                Capa base: Imagen
+              </span>
+              <span className="font-mono text-slate-400">
+                {Math.round(mapDoc.pixelsPerGrid * 100) / 100} px/cas.
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => onSelectTool('image_calibrate')}
+                className={`py-1.5 px-2 rounded-lg border text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                  activeTool === 'image_calibrate'
+                    ? 'bg-amber-600 border-amber-300 text-white shadow'
+                    : 'bg-slate-950/80 border-slate-700 text-amber-200 hover:border-amber-400'
+                }`}
+                title="Arrastra un rectángulo sobre N×M casillas de la imagen para encajar la cuadrícula"
+              >
+                <GridIcon className="w-3.5 h-3.5 shrink-0" />
+                <span>Calibrar cuadrícula</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectTool('wall_wand')}
+                className={`py-1.5 px-2 rounded-lg border text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                  activeTool === 'wall_wand'
+                    ? 'bg-cyan-600 border-cyan-300 text-white shadow'
+                    : 'bg-slate-950/80 border-slate-700 text-cyan-200 hover:border-cyan-400'
+                }`}
+                title="Clic dentro de una sala o casa para generar paredes cerradas o un tejado ocultable"
+              >
+                <Wand2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Varita paredes</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {roofModeActive && roofSettings && onChangeRoofSettings ? (
           <>
             <div className="space-y-1.5">
@@ -511,17 +554,91 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                 maxHeightClass="max-h-48"
               />
             ) : (
-              <ContextualAssetGrid
-                title="Texturas para zonas de tejado"
-                assets={patternAssets}
-                toolType="pattern"
-                folderHandles={folderHandles}
-                selectedRefs={roofSettings.assetRef ? [roofSettings.assetRef] : []}
-                onSelectAsset={(asset) => onPickRoofTextureAsset?.(asset)}
-                onOpenAdvancedLibrary={onOpenAdvancedLibrary}
-                emptyHint="Elige una textura de tejas/paja/madera o dibuja un tejado directamente."
-                maxHeightClass="max-h-48"
-              />
+              <>
+                <div className="rounded-lg bg-slate-950/75 border border-slate-800 p-2 space-y-2">
+                  <div className="grid grid-cols-2 gap-1 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => onChangeRoofSettings({ useFlatColor: false })}
+                      className={`py-1 px-2 rounded font-semibold cursor-pointer ${
+                        !roofSettings.useFlatColor
+                          ? 'bg-violet-600 text-white'
+                          : 'bg-slate-900 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Textura del pack
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeRoofSettings({ useFlatColor: true })}
+                      className={`py-1 px-2 rounded font-semibold cursor-pointer ${
+                        roofSettings.useFlatColor
+                          ? 'bg-violet-600 text-white'
+                          : 'bg-slate-900 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Color plano
+                    </button>
+                  </div>
+
+                  {roofSettings.useFlatColor && (
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <div className="flex items-center gap-1">
+                        {(['#6b3e2e', '#475569', '#6b4423', '#3f6212'] as const).map((hex) => (
+                          <button
+                            key={hex}
+                            type="button"
+                            onClick={() => {
+                              if (selectedRoof && onUpdateSelectedRoof) {
+                                onUpdateSelectedRoof({ fillColor: hex });
+                              }
+                              onChangeRoofSettings({ fillColor: hex, useFlatColor: true });
+                            }}
+                            style={{ backgroundColor: hex }}
+                            aria-label={`Color de tejado ${hex}`}
+                            className={`w-5 h-5 rounded-full border cursor-pointer ${
+                              (roofSettings.fillColor || '#6b3e2e') === hex
+                                ? 'border-white ring-2 ring-violet-400'
+                                : 'border-slate-600'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                      <input
+                        type="color"
+                        aria-label="Color plano del tejado"
+                        value={
+                          (selectedRoof?.fillColor || roofSettings.fillColor || '#6b3e2e').slice(
+                            0,
+                            7
+                          )
+                        }
+                        onChange={(e) => {
+                          if (selectedRoof && onUpdateSelectedRoof) {
+                            onUpdateSelectedRoof({ fillColor: e.target.value });
+                          }
+                          onChangeRoofSettings({ fillColor: e.target.value, useFlatColor: true });
+                        }}
+                        className="w-8 h-6 rounded border border-slate-700 bg-slate-900 cursor-pointer"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {!roofSettings.useFlatColor && (
+                  <ContextualAssetGrid
+                    title="Texturas para zonas de tejado"
+                    assets={patternAssets}
+                    toolType="pattern"
+                    folderHandles={folderHandles}
+                    selectedRefs={roofSettings.assetRef ? [roofSettings.assetRef] : []}
+                    onSelectAsset={(asset) => onPickRoofTextureAsset?.(asset)}
+                    onOpenAdvancedLibrary={onOpenAdvancedLibrary}
+                    emptyHint="Elige una textura de tejas/paja/madera o cambia arriba a Color plano."
+                    maxHeightClass="max-h-48"
+                  />
+                )}
+              </>
             )}
 
             <div className="space-y-2.5 rounded-lg bg-slate-950/75 border border-slate-800 p-2.5">
@@ -1184,11 +1301,14 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                 />
 
                 <div className="space-y-1.5">
-                  <div className="grid grid-cols-3 gap-1">
+                  <div className={`grid ${mapDoc.baseImage ? 'grid-cols-4' : 'grid-cols-3'} gap-1`}>
                     {(
                       [
                         { id: 'wall_draw', label: 'Puntos', icon: BrickWall },
                         { id: 'wall_rect', label: 'Sala', icon: Square },
+                        ...(mapDoc.baseImage
+                          ? ([{ id: 'wall_wand', label: 'Varita', icon: Wand2 }] as const)
+                          : []),
                         { id: 'wall_select', label: 'Editar', icon: MousePointer2 }
                       ] as const
                     ).map((item) => {

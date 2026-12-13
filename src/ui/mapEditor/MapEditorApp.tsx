@@ -17,6 +17,7 @@ import {
 import { useUIStore } from '../../stores/useUIStore';
 import type { EditorAssetRecord } from '../../db/dexie';
 import type {
+  EditorBaseImage,
   EditorFloorTileCell,
   EditorLayerVisibility,
   EditorLayerVisibilityKey,
@@ -99,6 +100,11 @@ import {
   resizeEditorMapBySides,
   ResizeSidesDelta
 } from '../../modules/mapEditor/mapResizeEngine';
+import {
+  applyCalibrationToEditorMap,
+  GridCalibrationResult,
+  nudgeBaseImageGridOffset
+} from '../../modules/mapEditor/imageMapEngine';
 import { EditorLevelRail } from './EditorLevelRail';
 import { LocalAssetExplorer } from './LocalAssetExplorer';
 import {
@@ -321,9 +327,12 @@ export const MapEditorApp: React.FC = () => {
   );
   const [layersPanelOpen, setLayersPanelOpen] = useState(false);
   const [roofModeActive, setRoofModeActive] = useState(false);
+  const [wandTolerance, setWandTolerance] = useState(32);
   const [roofSettings, setRoofSettings] = useState<RoofDraftSettings>({
     assetRef: null,
     objectAssetRef: null,
+    fillColor: '#6b3e2e',
+    useFlatColor: false,
     rotationDeg: 0,
     scale: 1,
     opacity: 1,
@@ -531,11 +540,13 @@ export const MapEditorApp: React.FC = () => {
     historyRef.current.push({
       cols: curr.cols,
       rows: curr.rows,
+      pixelsPerGrid: curr.pixelsPerGrid,
       voidBackground: Boolean(curr.voidBackground),
       cropToContentOnExport:
         curr.cropToContentOnExport !== undefined
           ? Boolean(curr.cropToContentOnExport)
           : Boolean(curr.voidBackground),
+      baseImage: curr.baseImage,
       terrain: curr.terrain,
       floorBrush: curr.floorBrush,
       liquid: curr.liquid,
@@ -558,11 +569,13 @@ export const MapEditorApp: React.FC = () => {
     const restored = historyRef.current.undo({
       cols: curr.cols,
       rows: curr.rows,
+      pixelsPerGrid: curr.pixelsPerGrid,
       voidBackground: Boolean(curr.voidBackground),
       cropToContentOnExport:
         curr.cropToContentOnExport !== undefined
           ? Boolean(curr.cropToContentOnExport)
           : Boolean(curr.voidBackground),
+      baseImage: curr.baseImage,
       terrain: curr.terrain,
       floorBrush: curr.floorBrush,
       liquid: curr.liquid,
@@ -581,8 +594,10 @@ export const MapEditorApp: React.FC = () => {
       ...curr,
       cols: restored.cols ?? curr.cols,
       rows: restored.rows ?? curr.rows,
+      pixelsPerGrid: restored.pixelsPerGrid ?? curr.pixelsPerGrid,
       voidBackground: restored.voidBackground ?? curr.voidBackground,
       cropToContentOnExport: restored.cropToContentOnExport ?? curr.cropToContentOnExport,
+      baseImage: restored.baseImage ?? curr.baseImage,
       terrain: restored.terrain,
       floorBrush: restored.floorBrush ?? createEmptyFloorBrushData(restored.cols ?? curr.cols, restored.rows ?? curr.rows),
       liquid: restored.liquid ?? createEmptyLiquidData(restored.cols ?? curr.cols, restored.rows ?? curr.rows),
@@ -611,11 +626,13 @@ export const MapEditorApp: React.FC = () => {
     const restored = historyRef.current.redo({
       cols: curr.cols,
       rows: curr.rows,
+      pixelsPerGrid: curr.pixelsPerGrid,
       voidBackground: Boolean(curr.voidBackground),
       cropToContentOnExport:
         curr.cropToContentOnExport !== undefined
           ? Boolean(curr.cropToContentOnExport)
           : Boolean(curr.voidBackground),
+      baseImage: curr.baseImage,
       terrain: curr.terrain,
       floorBrush: curr.floorBrush,
       liquid: curr.liquid,
@@ -634,8 +651,10 @@ export const MapEditorApp: React.FC = () => {
       ...curr,
       cols: restored.cols ?? curr.cols,
       rows: restored.rows ?? curr.rows,
+      pixelsPerGrid: restored.pixelsPerGrid ?? curr.pixelsPerGrid,
       voidBackground: restored.voidBackground ?? curr.voidBackground,
       cropToContentOnExport: restored.cropToContentOnExport ?? curr.cropToContentOnExport,
+      baseImage: restored.baseImage ?? curr.baseImage,
       terrain: restored.terrain,
       floorBrush: restored.floorBrush ?? createEmptyFloorBrushData(restored.cols ?? curr.cols, restored.rows ?? curr.rows),
       liquid: restored.liquid ?? createEmptyLiquidData(restored.cols ?? curr.cols, restored.rows ?? curr.rows),
@@ -700,6 +719,7 @@ export const MapEditorApp: React.FC = () => {
     rows: number;
     pixelsPerGrid: number;
     voidBackground?: boolean;
+    baseImage?: EditorBaseImage;
   }) => {
     await flushAutosaveNow();
     const created = await createAndSaveEditorMap(opts);
@@ -713,8 +733,59 @@ export const MapEditorApp: React.FC = () => {
     setCaveRevision((r) => r + 1);
     setNewMapModalOpen(false);
     await refreshSavedMapsList();
-    showNotice(`Mapa «${created.name}» creado (${created.cols}×${created.rows}).`);
+    if (opts.baseImage) {
+      setRoofModeActive(false);
+      setActiveLevel(4);
+      setActiveTool('image_calibrate');
+      showNotice(
+        `Mapa desde imagen «${created.name}» creado. Arrastra sobre N×M casillas para calibrar la cuadrícula.`
+      );
+    } else {
+      showNotice(`Mapa «${created.name}» creado (${created.cols}×${created.rows}).`);
+    }
   };
+
+  const handleApplyGridCalibration = useCallback(
+    (result: GridCalibrationResult) => {
+      const curr = mapDocRef.current;
+      if (!curr || !curr.baseImage) return;
+      pushUndoSnapshot();
+      const calibrated = applyCalibrationToEditorMap(curr, result);
+      setMapDoc(calibrated);
+      setTerrainRevision((r) => r + 1);
+      setFloorBrushRevision((r) => r + 1);
+      setLiquidRevision((r) => r + 1);
+      setCaveRevision((r) => r + 1);
+      scheduleAutosave(calibrated);
+      showNotice(
+        `Cuadrícula calibrada: ${result.pixelsPerGrid} px/casilla (${result.cols}×${result.rows}). Usa las flechas para ajuste fino.`
+      );
+    },
+    [pushUndoSnapshot, scheduleAutosave, showNotice]
+  );
+
+  const handleNudgeImageGridOffset = useCallback(
+    (dx: number, dy: number) => {
+      const curr = mapDocRef.current;
+      if (!curr || !curr.baseImage) return;
+      const nudged = nudgeBaseImageGridOffset({
+        offsetX: curr.baseImage.offsetX || 0,
+        offsetY: curr.baseImage.offsetY || 0,
+        dx,
+        dy,
+        imageWidth: curr.baseImage.naturalWidth,
+        imageHeight: curr.baseImage.naturalHeight,
+        pixelsPerGrid: curr.pixelsPerGrid
+      });
+      const updated = applyCalibrationToEditorMap(curr, {
+        pixelsPerGrid: curr.pixelsPerGrid,
+        ...nudged
+      });
+      setMapDoc(updated);
+      scheduleAutosave(updated);
+    },
+    [scheduleAutosave]
+  );
 
   const handleToggleVoidBackground = useCallback(
     (enabled: boolean) => {
@@ -2045,6 +2116,10 @@ export const MapEditorApp: React.FC = () => {
               setObjectBrushSettings((prev) => ({ ...prev, brushRadiusCells }))
             }
             indexedAssetDimensions={indexedAssetDimensions}
+            wandTolerance={wandTolerance}
+            onChangeWandTolerance={setWandTolerance}
+            onApplyGridCalibration={handleApplyGridCalibration}
+            onNudgeImageGridOffset={handleNudgeImageGridOffset}
             onSelectTool={handleSelectTool}
             onSelectLevel={handleSelectLevel}
             onChangePortalSettings={(patch) =>

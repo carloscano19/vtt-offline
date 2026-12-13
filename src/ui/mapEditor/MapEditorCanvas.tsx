@@ -9,7 +9,7 @@ import {
   Texture,
   TilingSprite
 } from 'pixi.js';
-import { AlertTriangle, Crosshair, Eye, EyeOff, FolderKey, Grid as GridIcon, Layers, Magnet, Moon, Sparkles, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Crosshair, Eye, EyeOff, FolderKey, Grid as GridIcon, Home, Layers, Magnet, Moon, Sparkles, Wand2, X, ZoomIn, ZoomOut } from 'lucide-react';
 import type {
   EditorAssetRef,
   EditorFloorTileCell,
@@ -125,11 +125,19 @@ import {
   createPolygonRoofZone,
   DEFAULT_LAYER_VISIBILITY,
   deleteRoofZoneById,
-  EDITOR_LAYERS_LIST,
   findTopmostRoofAt,
+  getEditorLayersForMap,
   translateRoofZone,
   updateRoofZoneProperties
 } from '../../modules/mapEditor/roofAndLayersEngine';
+import {
+  buildRoofsFromWandContours,
+  buildWallsFromWandContours,
+  computeGridCalibrationFromRect,
+  extractWandWorldContours,
+  floodFillColorSimilarity,
+  GridCalibrationResult
+} from '../../modules/mapEditor/imageMapEngine';
 import {
   collectLightBlockerSegments,
   computeLightFlickerFactor,
@@ -214,6 +222,8 @@ export type MapEditorToolId =
   | 'roof_poly'
   | 'roof_object_place'
   | 'roof_select'
+  | 'image_calibrate'
+  | 'wall_wand'
   | 'lights_placeholder';
 
 export interface TerrainBrushSettings {
@@ -248,6 +258,8 @@ export interface LightDraftSettings {
 export interface RoofDraftSettings {
   assetRef: EditorAssetRef | null;
   objectAssetRef: EditorAssetRef | null;
+  fillColor?: string;
+  useFlatColor?: boolean;
   rotationDeg: number;
   scale: number;
   opacity: number;
@@ -358,6 +370,10 @@ export interface MapEditorCanvasProps {
   onChangeLiquidBrushSize?: (nextSizeCells: number) => void;
   onChangeObjectBrushRadius?: (nextRadiusCells: number) => void;
   indexedAssetDimensions?: Readonly<Record<string, { width: number; height: number }>>;
+  wandTolerance?: number;
+  onChangeWandTolerance?: (tol: number) => void;
+  onApplyGridCalibration?: (result: GridCalibrationResult) => void;
+  onNudgeImageGridOffset?: (dx: number, dy: number) => void;
   onSelectTool?: (tool: MapEditorToolId) => void;
   onSelectLevel?: (level: EditorLevelId) => void;
   onChangePortalSettings?: (patch: Partial<PortalDraftSettings>) => void;
@@ -518,6 +534,10 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   onChangeLiquidBrushSize,
   onChangeObjectBrushRadius,
   indexedAssetDimensions,
+  wandTolerance = 32,
+  onChangeWandTolerance,
+  onApplyGridCalibration,
+  onNudgeImageGridOffset,
   onSelectTool,
   onSelectLevel,
   onChangePortalSettings,
@@ -542,6 +562,29 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const appRef = useRef<Application | null>(null);
   const worldRef = useRef<Container | null>(null);
   const mapBgRef = useRef<Graphics | null>(null);
+  const baseImageLayerRef = useRef<Container | null>(null);
+  const baseImageRuntimeRef = useRef<{
+    sprite: Sprite;
+    texture: Texture;
+    bitmap?: ImageBitmap;
+    objectUrl?: string;
+  } | null>(null);
+  const wandRgbaRef = useRef<{
+    rgba: Uint8ClampedArray;
+    width: number;
+    height: number;
+  } | null>(null);
+  const wandPreviewLayerRef = useRef<Container | null>(null);
+  const wandPreviewRuntimeRef = useRef<{
+    canvas: HTMLCanvasElement;
+    ctx: CanvasRenderingContext2D;
+    texture: Texture;
+    sprite: Sprite;
+    width: number;
+    height: number;
+  } | null>(null);
+  const wandSeedsRef = useRef<Array<{ ix: number; iy: number }>>([]);
+  const wandContoursRef = useRef<EditorPoint2D[][]>([]);
   const terrainLayerRef = useRef<Container | null>(null);
   const liquidLayerRef = useRef<Container | null>(null);
   const liquidRuntimeRef = useRef<{
@@ -605,6 +648,16 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const [spacePressed, setSpacePressed] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
   const [noWallHint, setNoWallHint] = useState<{ x: number; y: number; pinned: boolean } | null>(null);
+  const [calibRect, setCalibRect] = useState<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  const [calibCols, setCalibCols] = useState(3);
+  const [calibRows, setCalibRows] = useState(3);
+  const [wandContourCount, setWandContourCount] = useState(0);
+  const calibRectRef = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
+  calibRectRef.current = calibRect;
+  const calibGridCountsRef = useRef({ cols: 3, rows: 3 });
+  calibGridCountsRef.current = { cols: calibCols, rows: calibRows };
+  const wandToleranceRef = useRef(wandTolerance);
+  wandToleranceRef.current = wandTolerance;
 
   const cameraRef = useRef({ x: 0, y: 0, zoom: 0.15 });
   const spaceRef = useRef(false);
@@ -736,7 +789,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     dirty: boolean;
     mode: 'paint' | 'erase';
   } | null>(null);
-  const rectDraftRef = useRef<{ x0: number; y0: number; x1: number; y1: number; target: 'pattern' | 'wall' | 'room' | 'roof' } | null>(null);
+  const rectDraftRef = useRef<{ x0: number; y0: number; x1: number; y1: number; target: 'pattern' | 'wall' | 'room' | 'roof' | 'calibrate' } | null>(null);
   const polyDraftRef = useRef<EditorPoint2D[]>([]);
   const wallDraftRef = useRef<EditorPoint2D[]>([]);
   const roomPolyDraftRef = useRef<EditorPoint2D[]>([]);
@@ -903,6 +956,134 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     },
     []
   );
+
+  const disposeBaseImageRuntime = useCallback(() => {
+    const rt = baseImageRuntimeRef.current;
+    if (rt) {
+      try {
+        rt.sprite.destroy();
+        rt.texture.destroy(true);
+      } catch {
+        // ignore
+      }
+      try {
+        rt.bitmap?.close();
+      } catch {
+        // ignore
+      }
+      if (rt.objectUrl) {
+        try {
+          URL.revokeObjectURL(rt.objectUrl);
+        } catch {
+          // ignore
+        }
+      }
+      baseImageRuntimeRef.current = null;
+    }
+  }, []);
+
+  const disposeWandPreviewRuntime = useCallback(() => {
+    const rt = wandPreviewRuntimeRef.current;
+    if (rt) {
+      try {
+        rt.sprite.destroy();
+        rt.texture.destroy(true);
+      } catch {
+        // ignore
+      }
+      wandPreviewRuntimeRef.current = null;
+    }
+  }, []);
+
+  const clearWandSelection = useCallback(() => {
+    wandSeedsRef.current = [];
+    wandContoursRef.current = [];
+    setWandContourCount(0);
+    if (wandPreviewRuntimeRef.current) {
+      wandPreviewRuntimeRef.current.sprite.visible = false;
+    }
+  }, []);
+
+  const recomputeWandPreview = useCallback((toleranceOverride?: number) => {
+    const doc = mapDocRef.current;
+    const baseImg = doc.baseImage;
+    const buf = wandRgbaRef.current;
+    const seeds = wandSeedsRef.current;
+    const layer = wandPreviewLayerRef.current;
+
+    if (!baseImg || !buf || seeds.length === 0) {
+      wandContoursRef.current = [];
+      setWandContourCount(0);
+      if (wandPreviewRuntimeRef.current) {
+        wandPreviewRuntimeRef.current.sprite.visible = false;
+      }
+      return;
+    }
+
+    const tol = toleranceOverride ?? wandToleranceRef.current;
+    let combinedMask: Uint8Array | null = null;
+    for (const seed of seeds) {
+      const res = floodFillColorSimilarity({
+        rgbaData: buf.rgba,
+        width: buf.width,
+        height: buf.height,
+        seedX: seed.ix,
+        seedY: seed.iy,
+        tolerance: tol,
+        existingMask: combinedMask,
+        append: combinedMask !== null
+      });
+      combinedMask = res.mask;
+    }
+
+    if (!combinedMask) return;
+
+    const contours = extractWandWorldContours({
+      mask: combinedMask,
+      maskWidth: buf.width,
+      maskHeight: buf.height,
+      imageNaturalWidth: baseImg.naturalWidth,
+      imageNaturalHeight: baseImg.naturalHeight,
+      imageOffsetX: baseImg.offsetX || 0,
+      imageOffsetY: baseImg.offsetY || 0
+    });
+    wandContoursRef.current = contours;
+    setWandContourCount(contours.length);
+
+    if (!layer) return;
+    let rt = wandPreviewRuntimeRef.current;
+    if (!rt || rt.width !== buf.width || rt.height !== buf.height) {
+      disposeWandPreviewRuntime();
+      const canvas = document.createElement('canvas');
+      canvas.width = buf.width;
+      canvas.height = buf.height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      const texture = Texture.from(canvas);
+      const sprite = new Sprite(texture);
+      layer.addChild(sprite);
+      rt = { canvas, ctx, texture, sprite, width: buf.width, height: buf.height };
+      wandPreviewRuntimeRef.current = rt;
+    }
+
+    const imgData = rt.ctx.createImageData(buf.width, buf.height);
+    const out = imgData.data;
+    for (let i = 0; i < combinedMask.length; i++) {
+      if (combinedMask[i] >= 128) {
+        const off = i * 4;
+        out[off] = 34;
+        out[off + 1] = 211;
+        out[off + 2] = 238;
+        out[off + 3] = 115;
+      }
+    }
+    rt.ctx.putImageData(imgData, 0, 0);
+    rt.texture.source.update();
+    rt.sprite.position.set(baseImg.offsetX || 0, baseImg.offsetY || 0);
+    rt.sprite.width = baseImg.naturalWidth;
+    rt.sprite.height = baseImg.naturalHeight;
+    rt.sprite.visible = true;
+  }, [disposeWandPreviewRuntime]);
 
   const disposeSlotGrids = useCallback(() => {
     for (const grid of slotGridsRef.current.values()) {
@@ -2392,6 +2573,50 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       }
     }
 
+    // 5b. Rectángulo de calibración de cuadrícula sobre imagen (con subdivisiones N×M en vivo)
+    const activeCalibRect =
+      rectDraftRef.current?.target === 'calibrate'
+        ? rectDraftRef.current
+        : activeToolRef.current === 'image_calibrate'
+        ? calibRectRef.current
+        : null;
+    if (activeCalibRect) {
+      const rx = Math.min(activeCalibRect.x0, activeCalibRect.x1);
+      const ry = Math.min(activeCalibRect.y0, activeCalibRect.y1);
+      const rw = Math.abs(activeCalibRect.x1 - activeCalibRect.x0);
+      const rh = Math.abs(activeCalibRect.y1 - activeCalibRect.y0);
+      if (rw >= 4 && rh >= 4) {
+        g.rect(rx, ry, rw, rh);
+        g.fill({ color: 0xfbbf24, alpha: 0.12 });
+        g.stroke({ color: 0xfbbf24, width: invStroke * 1.8, alpha: 0.96 });
+        const nCols = Math.max(1, Math.min(50, calibGridCountsRef.current.cols || 1));
+        const nRows = Math.max(1, Math.min(50, calibGridCountsRef.current.rows || 1));
+        for (let c = 1; c < nCols; c++) {
+          const lx = rx + (rw * c) / nCols;
+          g.moveTo(lx, ry);
+          g.lineTo(lx, ry + rh);
+          g.stroke({ color: 0x38bdf8, width: invStroke, alpha: 0.85 });
+        }
+        for (let r = 1; r < nRows; r++) {
+          const ly = ry + (rh * r) / nRows;
+          g.moveTo(rx, ly);
+          g.lineTo(rx + rw, ly);
+          g.stroke({ color: 0x38bdf8, width: invStroke, alpha: 0.85 });
+        }
+      }
+    }
+
+    // 5c. Contornos previsualizados de la Varita de paredes/tejados
+    if (activeToolRef.current === 'wall_wand' && wandContoursRef.current.length > 0) {
+      for (const loop of wandContoursRef.current) {
+        if (loop.length < 3) continue;
+        g.moveTo(loop[0].x, loop[0].y);
+        for (let i = 1; i < loop.length; i++) g.lineTo(loop[i].x, loop[i].y);
+        g.closePath();
+        g.stroke({ color: 0x22d3ee, width: invStroke * 2, alpha: 0.96 });
+      }
+    }
+
     // 6. Indicador de imán activo
     if (snapIndicatorRef.current && doc.snapToGrid) {
       const sp = snapIndicatorRef.current;
@@ -2437,6 +2662,10 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         world.label = 'MapEditorWorld';
 
         const mapBg = new Graphics();
+        const baseImageLayer = new Container();
+        baseImageLayer.label = 'BaseImageLayer';
+        const wandPreviewLayer = new Container();
+        wandPreviewLayer.label = 'WandPreviewLayer';
         const terrainLayer = new Container();
         terrainLayer.label = 'TerrainLayer';
         terrainLayer.sortableChildren = true;
@@ -2507,8 +2736,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         const overlayGfx = new Graphics();
 
         // Orden de dibujado por nivel:
-        // terreno → atrezzo exterior → suelos → paredes y puertas → atrezzo interior → caminos
+        // imagen base → terreno → atrezzo exterior → suelos → paredes y puertas → atrezzo interior → caminos → tejados → luces
         world.addChild(mapBg);
+        world.addChild(baseImageLayer);
         world.addChild(terrainLayer);
         world.addChild(liquidLayer);
         world.addChild(exteriorObjectsLayer);
@@ -2526,6 +2756,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         world.addChild(roofsLayer);
         world.addChild(objectGhostLayer);
         world.addChild(lightingLayer);
+        world.addChild(wandPreviewLayer);
         world.addChild(gridGfx);
         world.addChild(losOverlayGfx);
         world.addChild(brushPreviewContainer);
@@ -2536,6 +2767,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         appRef.current = app;
         worldRef.current = world;
         mapBgRef.current = mapBg;
+        baseImageLayerRef.current = baseImageLayer;
+        wandPreviewLayerRef.current = wandPreviewLayer;
         terrainLayerRef.current = terrainLayer;
         liquidLayerRef.current = liquidLayer;
         exteriorObjectsLayerRef.current = exteriorObjectsLayer;
@@ -2598,6 +2831,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         resizeObserver = null;
       }
       disposeSlotGrids();
+      disposeBaseImageRuntime();
+      disposeWandPreviewRuntime();
       disposeLiquidRuntime();
       disposeVoidGridMaskRuntime();
       disposeLightingRuntime();
@@ -2621,6 +2856,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     };
   }, [
     disposeSlotGrids,
+    disposeBaseImageRuntime,
+    disposeWandPreviewRuntime,
     disposeLiquidRuntime,
     disposeVoidGridMaskRuntime,
     disposeLightingRuntime,
@@ -2743,9 +2980,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       // Sombra proyectada fuera del lienzo del mapa
       bg.rect(28, 28, mapW, mapH);
       bg.fill({ color: 0x020617, alpha: 0.72 });
-      // Superficie del mapa: gris neutro claro si no hay textura base, oscuro si hay textura base
+      // Superficie del mapa: oscura si hay imagen base o textura base, gris neutro claro si está vacío
       bg.rect(0, 0, mapW, mapH);
-      bg.fill({ color: hasBaseTexture ? 0x1e293b : 0xd1d5db, alpha: 1 });
+      bg.fill({ color: hasBaseTexture || Boolean(mapDoc.baseImage) ? 0x1e293b : 0xd1d5db, alpha: 1 });
       // Borde marcado alrededor del mapa para distinguir claramente dónde empieza y acaba
       const borderW = Math.max(12, Math.round(mapDoc.pixelsPerGrid * 0.08));
       bg.rect(-borderW / 2, -borderW / 2, mapW + borderW, mapH + borderW);
@@ -2760,7 +2997,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
     const grid = gridGfxRef.current;
     grid.clear();
-    const darkSurface = isVoid || hasBaseTexture;
+    const darkSurface = isVoid || hasBaseTexture || Boolean(mapDoc.baseImage);
     const majorColor = darkSurface ? 0xe2e8f0 : 0x334155;
     const minorColor = darkSurface ? 0x94a3b8 : 0x64748b;
     const majorAlpha = isVoid ? 0.32 : hasBaseTexture ? 0.36 : 0.42;
@@ -2813,10 +3050,132 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     caveRevision,
     baseSlotPath,
     baseSlotGranted,
+    mapDoc.baseImage,
     terrainRevision,
     textureReloadVersion,
     syncVoidGridMask
   ]);
+
+  // Sincronizar capa base "Imagen" (Mapa desde imagen local PNG/JPG/WEBP + buffer RGBA para la Varita)
+  useEffect(() => {
+    if (!pixiReady || !baseImageLayerRef.current) return;
+    let cancelled = false;
+    const baseImg = mapDoc.baseImage;
+
+    if (!baseImg || (!baseImg.blob && !baseImg.dataUrl)) {
+      disposeBaseImageRuntime();
+      wandRgbaRef.current = null;
+      clearWandSelection();
+      return;
+    }
+
+    // Si el sprite ya está cargado para este mapa, actualizar solo posición/tamaño/opacidad
+    const loadOrSyncBaseImage = async () => {
+      if (!baseImageRuntimeRef.current) {
+        try {
+          let tex: Texture | null = null;
+          let bitmap: ImageBitmap | undefined;
+          let objectUrl: string | undefined;
+          let drawSource: CanvasImageSource | null = null;
+
+          if (baseImg.blob && typeof createImageBitmap === 'function') {
+            bitmap = await createImageBitmap(baseImg.blob);
+            if (cancelled) {
+              bitmap.close();
+              return;
+            }
+            tex = Texture.from(bitmap);
+            drawSource = bitmap;
+          } else {
+            const srcUrl =
+              baseImg.dataUrl || (baseImg.blob ? URL.createObjectURL(baseImg.blob) : '');
+            if (!srcUrl) return;
+            if (!baseImg.dataUrl) objectUrl = srcUrl;
+            const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+              const el = new Image();
+              el.onload = () => resolve(el);
+              el.onerror = () => reject(new Error('Base image load failed'));
+              el.src = srcUrl;
+            });
+            if (cancelled) {
+              if (objectUrl) URL.revokeObjectURL(objectUrl);
+              return;
+            }
+            tex = Texture.from(img);
+            drawSource = img;
+          }
+
+          if (!tex || !baseImageLayerRef.current) return;
+          const sprite = new Sprite(tex);
+          baseImageLayerRef.current.addChild(sprite);
+          baseImageRuntimeRef.current = { sprite, texture: tex, bitmap, objectUrl };
+
+          // Precalcular buffer RGBA (máx. 1024 px de lado) para que la Varita de paredes sea instantánea
+          if (drawSource && typeof document !== 'undefined') {
+            const maxDim = 1024;
+            const scale = Math.min(
+              1,
+              maxDim / Math.max(baseImg.naturalWidth, baseImg.naturalHeight)
+            );
+            const bw = Math.max(8, Math.round(baseImg.naturalWidth * scale));
+            const bh = Math.max(8, Math.round(baseImg.naturalHeight * scale));
+            const c = document.createElement('canvas');
+            c.width = bw;
+            c.height = bh;
+            const ctx = c.getContext('2d', { willReadFrequently: true });
+            if (ctx) {
+              ctx.drawImage(drawSource, 0, 0, bw, bh);
+              wandRgbaRef.current = {
+                rgba: ctx.getImageData(0, 0, bw, bh).data,
+                width: bw,
+                height: bh
+              };
+            }
+          }
+        } catch (err) {
+          console.warn('[MapEditorCanvas] No se pudo cargar la imagen base:', err);
+          return;
+        }
+      }
+
+      const rt = baseImageRuntimeRef.current;
+      if (!rt) return;
+      rt.sprite.position.set(baseImg.offsetX || 0, baseImg.offsetY || 0);
+      rt.sprite.width = baseImg.naturalWidth;
+      rt.sprite.height = baseImg.naturalHeight;
+      rt.sprite.alpha = baseImg.opacity ?? 1;
+    };
+
+    loadOrSyncBaseImage();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    pixiReady,
+    mapDoc.id,
+    mapDoc.baseImage,
+    disposeBaseImageRuntime,
+    clearWandSelection
+  ]);
+
+  // Limpiar selección de la varita al cambiar de mapa o salir de `wall_wand`, y recalcular al cambiar tolerancia
+  useEffect(() => {
+    disposeBaseImageRuntime();
+    wandRgbaRef.current = null;
+    clearWandSelection();
+    setCalibRect(null);
+  }, [mapDoc.id, disposeBaseImageRuntime, clearWandSelection]);
+
+  useEffect(() => {
+    if (activeTool !== 'wall_wand') {
+      if (wandPreviewRuntimeRef.current) {
+        wandPreviewRuntimeRef.current.sprite.visible = false;
+      }
+    } else if (wandSeedsRef.current.length > 0) {
+      recomputeWandPreview(wandTolerance);
+      redrawOverlay();
+    }
+  }, [activeTool, wandTolerance, recomputeWandPreview, redrawOverlay]);
 
   // Sincronizar Terreno (sin dibujar suelo oscuro en silencio si falla la carga)
   useEffect(() => {
@@ -3628,6 +3987,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   useEffect(() => {
     if (!pixiReady) return;
     const isVoid = Boolean(mapDoc.voidBackground);
+    if (baseImageLayerRef.current) {
+      baseImageLayerRef.current.visible = layerVisibility.image !== false;
+    }
     if (terrainLayerRef.current) terrainLayerRef.current.visible = !isVoid && layerVisibility.terrain;
     if (liquidLayerRef.current) liquidLayerRef.current.visible = layerVisibility.terrain;
     if (floorBrushLayerRef.current) floorBrushLayerRef.current.visible = layerVisibility.floors;
@@ -3725,7 +4087,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             holder.addChild(shadowGfx);
           }
 
-          if (tex) {
+          if (tex && !roof.fillColor) {
             const tiling = new TilingSprite({
               texture: tex,
               width: bounds.width,
@@ -3748,14 +4110,18 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             holder.addChild(maskGfx);
             tiling.mask = maskGfx;
           } else {
+            const parsedFill = roof.fillColor
+              ? Number.parseInt(roof.fillColor.replace('#', ''), 16)
+              : NaN;
+            const flatColor = Number.isFinite(parsedFill) ? parsedFill : 0x6b3e2e;
             const fillGfx = new Graphics();
             fillGfx.moveTo(roof.contour[0].x, roof.contour[0].y);
             for (let i = 1; i < roof.contour.length; i++) {
               fillGfx.lineTo(roof.contour[i].x, roof.contour[i].y);
             }
             fillGfx.closePath();
-            fillGfx.fill({ color: 0x4c1d95, alpha: 0.72 * roof.opacity });
-            fillGfx.stroke({ color: 0xa78bfa, width: 4, alpha: 0.9 });
+            fillGfx.fill({ color: flatColor, alpha: roof.opacity });
+            fillGfx.stroke({ color: 0x1e293b, width: 3, alpha: 0.75 });
             holder.addChild(fillGfx);
           }
 
@@ -3987,8 +4353,33 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         return;
       }
 
+      // Flechas del teclado para ajuste fino de la cuadrícula sobre la imagen base (±1 px, Shift = ±5 px)
+      if (
+        activeToolRef.current === 'image_calibrate' &&
+        mapDocRef.current.baseImage &&
+        (e.key === 'ArrowLeft' ||
+          e.key === 'ArrowRight' ||
+          e.key === 'ArrowUp' ||
+          e.key === 'ArrowDown')
+      ) {
+        e.preventDefault();
+        const step = e.shiftKey ? 5 : e.altKey ? 0.5 : 1;
+        const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+        const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+        onNudgeImageGridOffset?.(dx, dy);
+        return;
+      }
+
       if (e.key === 'Escape') {
         let cancelledSomething = false;
+        if (wandSeedsRef.current.length > 0) {
+          clearWandSelection();
+          cancelledSomething = true;
+        }
+        if (calibRectRef.current) {
+          setCalibRect(null);
+          cancelledSomething = true;
+        }
         if (polyDraftRef.current.length > 0) {
           polyDraftRef.current = [];
           cancelledSomething = true;
@@ -4099,9 +4490,11 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         }
         if (roofPolyDraftRef.current.length >= 3) {
           const rs = roofSettingsRef.current;
+          const useFlat = Boolean(rs.useFlatColor || !hasExpectedTextureAsset(rs.assetRef));
           const created = createPolygonRoofZone({
             points: roofPolyDraftRef.current,
-            assetRef: rs.assetRef || { folderId: '', relativePath: '' },
+            assetRef: !useFlat && rs.assetRef ? rs.assetRef : { folderId: '', relativePath: '' },
+            fillColor: useFlat ? rs.fillColor || '#6b3e2e' : undefined,
             rotationDeg: rs.rotationDeg,
             scale: rs.scale,
             opacity: rs.opacity,
@@ -4294,6 +4687,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     onChangeLiquidBrushSize,
     onChangeObjectBrushRadius,
     onChangePortalSettings,
+    onNudgeImageGridOffset,
+    clearWandSelection,
     triggerFitMapToView,
     redrawLivePathPreview,
     redrawOverlay
@@ -4815,6 +5210,55 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
     if (e.button !== 0) return;
 
+    // ── CALIBRAR CUADRÍCULA SOBRE IMAGEN BASE (arrastrar rectángulo sobre N×M casillas) ──
+    if (tool === 'image_calibrate') {
+      if (!doc.baseImage) {
+        onNotice?.('Este mapa no tiene imagen base para calibrar.');
+        return;
+      }
+      e.currentTarget.setPointerCapture(e.pointerId);
+      rectDraftRef.current = {
+        x0: rawWorld.x,
+        y0: rawWorld.y,
+        x1: rawWorld.x,
+        y1: rawWorld.y,
+        target: 'calibrate'
+      };
+      redrawOverlay();
+      return;
+    }
+
+    // ── VARITA DE PAREDES / TEJADO SOBRE IMAGEN BASE (clic o Shift+clic para sumar zonas) ──
+    if (tool === 'wall_wand') {
+      const baseImg = doc.baseImage;
+      const buf = wandRgbaRef.current;
+      if (!baseImg || !buf) {
+        onNotice?.('La Varita de paredes requiere un mapa creado «Desde imagen».');
+        return;
+      }
+      const relX = rawWorld.x - (baseImg.offsetX || 0);
+      const relY = rawWorld.y - (baseImg.offsetY || 0);
+      if (
+        relX < 0 ||
+        relY < 0 ||
+        relX >= baseImg.naturalWidth ||
+        relY >= baseImg.naturalHeight
+      ) {
+        onNotice?.('Haz clic dentro de la imagen para seleccionar una sala o edificio con la varita.');
+        return;
+      }
+      const ix = Math.floor((relX / baseImg.naturalWidth) * buf.width);
+      const iy = Math.floor((relY / baseImg.naturalHeight) * buf.height);
+      if (e.shiftKey) {
+        wandSeedsRef.current = [...wandSeedsRef.current, { ix, iy }];
+      } else {
+        wandSeedsRef.current = [{ ix, iy }];
+      }
+      recomputeWandPreview();
+      redrawOverlay();
+      return;
+    }
+
     // ── TEJADOS (Capa ocultable con contorno cerrado: rectángulo, polígono, objeto o editar) ──
     if (tool === 'roof_rect') {
       const world = resolveInteractivePoint(rawWorld);
@@ -4835,9 +5279,11 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         const closeR = Math.max(18, 18 / Math.max(0.05, cameraRef.current.zoom));
         if (Math.hypot(world.x - pts[0].x, world.y - pts[0].y) <= closeR) {
           const rs = roofSettingsRef.current;
+          const useFlat = Boolean(rs.useFlatColor || !hasExpectedTextureAsset(rs.assetRef));
           const created = createPolygonRoofZone({
             points: pts,
-            assetRef: rs.assetRef || { folderId: '', relativePath: '' },
+            assetRef: !useFlat && rs.assetRef ? rs.assetRef : { folderId: '', relativePath: '' },
+            fillColor: useFlat ? rs.fillColor || '#6b3e2e' : undefined,
             rotationDeg: rs.rotationDeg,
             scale: rs.scale,
             opacity: rs.opacity,
@@ -6133,9 +6579,11 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           }
         } else if (target === 'roof') {
           const rs = roofSettingsRef.current;
+          const useFlat = Boolean(rs.useFlatColor || !hasExpectedTextureAsset(rs.assetRef));
           const created = createPolygonRoofZone({
             points: createRectanglePoints(x0, y0, x1, y1),
-            assetRef: rs.assetRef || { folderId: '', relativePath: '' },
+            assetRef: !useFlat && rs.assetRef ? rs.assetRef : { folderId: '', relativePath: '' },
+            fillColor: useFlat ? rs.fillColor || '#6b3e2e' : undefined,
             rotationDeg: rs.rotationDeg,
             scale: rs.scale,
             opacity: rs.opacity,
@@ -6146,6 +6594,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             onRoofsChange?.([...(mapDocRef.current.roofs || []), created], true);
             onSelectRoof?.(created.id);
           }
+        } else if (target === 'calibrate') {
+          setCalibRect({ x0, y0, x1, y1 });
         }
       }
       redrawOverlay();
@@ -6229,9 +6679,11 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         pts.pop();
       }
       const rs = roofSettingsRef.current;
+      const useFlat = Boolean(rs.useFlatColor || !hasExpectedTextureAsset(rs.assetRef));
       const created = createPolygonRoofZone({
         points: pts,
-        assetRef: rs.assetRef || { folderId: '', relativePath: '' },
+        assetRef: !useFlat && rs.assetRef ? rs.assetRef : { folderId: '', relativePath: '' },
+        fillColor: useFlat ? rs.fillColor || '#6b3e2e' : undefined,
         rotationDeg: rs.rotationDeg,
         scale: rs.scale,
         opacity: rs.opacity,
@@ -6424,7 +6876,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       activeTool === 'light_place' ||
       activeTool === 'roof_rect' ||
       activeTool === 'roof_poly' ||
-      activeTool === 'roof_object_place'
+      activeTool === 'roof_object_place' ||
+      activeTool === 'image_calibrate' ||
+      activeTool === 'wall_wand'
     ? 'cursor-crosshair'
     : activeTool === 'terrain_eyedropper' || activeTool === 'terrain_fill'
     ? 'cursor-copy'
@@ -6660,8 +7114,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             )}
           </div>
           <div className="space-y-1">
-            {EDITOR_LAYERS_LIST.map((layerDef) => {
-              const visible = layerVisibility[layerDef.key];
+            {getEditorLayersForMap(Boolean(mapDoc.baseImage)).map((layerDef) => {
+              const visible = layerVisibility[layerDef.key] !== false;
               return (
                 <div
                   key={layerDef.key}
@@ -6701,6 +7155,225 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
               );
             })}
           </div>
+        </div>
+      )}
+
+      {/* Barra flotante de Calibrar cuadrícula sobre imagen base */}
+      {activeTool === 'image_calibrate' && mapDoc.baseImage && (
+        <div
+          role="region"
+          aria-label="Calibrar cuadrícula de imagen"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute top-12 left-1/2 -translate-x-1/2 z-25 rounded-xl bg-slate-950/95 border border-amber-500/75 px-3 py-2 shadow-2xl text-slate-100 text-[11px] flex flex-wrap items-center gap-2 max-w-[95%]"
+        >
+          <span className="font-bold text-amber-300">Calibrar cuadrícula:</span>
+          {calibRect ? (
+            <>
+              <label className="flex items-center gap-1">
+                <span className="text-slate-300">Ancho</span>
+                <input
+                  type="number"
+                  aria-label="Casillas de ancho seleccionadas"
+                  min={1}
+                  max={100}
+                  value={calibCols}
+                  onChange={(e) => {
+                    setCalibCols(Math.max(1, Number(e.target.value) || 1));
+                    requestAnimationFrame(() => redrawOverlay());
+                  }}
+                  className="w-12 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 font-mono text-white"
+                />
+              </label>
+              <span>×</span>
+              <label className="flex items-center gap-1">
+                <span className="text-slate-300">Alto</span>
+                <input
+                  type="number"
+                  aria-label="Casillas de alto seleccionadas"
+                  min={1}
+                  max={100}
+                  value={calibRows}
+                  onChange={(e) => {
+                    setCalibRows(Math.max(1, Number(e.target.value) || 1));
+                    requestAnimationFrame(() => redrawOverlay());
+                  }}
+                  className="w-12 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 font-mono text-white"
+                />
+              </label>
+              <span className="text-slate-400">casillas</span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!mapDoc.baseImage || !calibRect) return;
+                  const result = computeGridCalibrationFromRect({
+                    rect: calibRect,
+                    cellCols: calibCols,
+                    cellRows: calibRows,
+                    imageWidth: mapDoc.baseImage.naturalWidth,
+                    imageHeight: mapDoc.baseImage.naturalHeight,
+                    currentOffsetX: mapDoc.baseImage.offsetX || 0,
+                    currentOffsetY: mapDoc.baseImage.offsetY || 0
+                  });
+                  onApplyGridCalibration?.(result);
+                  setCalibRect(null);
+                  redrawOverlay();
+                }}
+                className="px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-500 text-white font-bold cursor-pointer"
+              >
+                Aplicar calibración
+              </button>
+            </>
+          ) : (
+            <span className="text-slate-300">
+              Arrastra un rectángulo sobre N×M casillas de la imagen
+            </span>
+          )}
+
+          <div className="flex items-center gap-0.5 pl-1 border-l border-slate-700">
+            <span className="text-[10px] text-slate-400 mr-1">Ajuste fino (flechas):</span>
+            <button
+              type="button"
+              onClick={() => onNudgeImageGridOffset?.(-1, 0)}
+              aria-label="Mover imagen 1 px a la izquierda"
+              className="p-1 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer"
+            >
+              <ArrowLeft className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onNudgeImageGridOffset?.(0, -1)}
+              aria-label="Mover imagen 1 px arriba"
+              className="p-1 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer"
+            >
+              <ArrowUp className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onNudgeImageGridOffset?.(0, 1)}
+              aria-label="Mover imagen 1 px abajo"
+              className="p-1 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer"
+            >
+              <ArrowDown className="w-3 h-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onNudgeImageGridOffset?.(1, 0)}
+              aria-label="Mover imagen 1 px a la derecha"
+              className="p-1 rounded bg-slate-800 hover:bg-slate-700 cursor-pointer"
+            >
+              <ArrowRight className="w-3 h-3" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Barra flotante de la Varita de paredes y tejados sobre imagen */}
+      {activeTool === 'wall_wand' && mapDoc.baseImage && (
+        <div
+          role="region"
+          aria-label="Varita de paredes y tejados"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute top-12 left-1/2 -translate-x-1/2 z-25 rounded-xl bg-slate-950/95 border border-cyan-500/75 px-3 py-2 shadow-2xl text-slate-100 text-[11px] flex flex-wrap items-center gap-2 max-w-[95%]"
+        >
+          <div className="flex items-center gap-1.5 font-bold text-cyan-300">
+            <Wand2 className="w-3.5 h-3.5" />
+            <span>Varita:</span>
+          </div>
+          <label className="flex items-center gap-1.5">
+            <span className="text-slate-300">Tolerancia</span>
+            <input
+              type="range"
+              aria-label="Tolerancia de color de la varita"
+              min={4}
+              max={110}
+              step={2}
+              value={wandTolerance}
+              onChange={(e) => onChangeWandTolerance?.(Number(e.target.value))}
+              className="w-24 accent-cyan-400"
+            />
+            <span className="font-mono text-cyan-200 w-6">{wandTolerance}</span>
+          </label>
+
+          {wandContourCount > 0 ? (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const contours = wandContoursRef.current;
+                  if (contours.length === 0) return;
+                  const ws = wallSettingsRef.current;
+                  const existingWalls = mapDocRef.current.walls || [];
+                  const createdWalls = buildWallsFromWandContours(contours, {
+                    wallAssetRef: ws.assetRef,
+                    thicknessPx: ws.thicknessPx,
+                    castShadow: ws.castShadow,
+                    opacity: ws.opacity,
+                    existingWallsCount: existingWalls.length
+                  });
+                  if (createdWalls.length > 0) {
+                    onWallsChange([...existingWalls, ...createdWalls], true);
+                    onNotice?.(
+                      createdWalls.length === 1
+                        ? 'Pared de visión cerrada creada con la varita (puedes poner puertas encima).'
+                        : `${createdWalls.length} paredes cerradas creadas con la varita.`
+                    );
+                  }
+                  clearWandSelection();
+                  redrawOverlay();
+                }}
+                className="px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-500 text-white font-bold cursor-pointer"
+              >
+                Crear paredes de visión
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const contours = wandContoursRef.current;
+                  if (contours.length === 0) return;
+                  const rs = roofSettingsRef.current;
+                  const useFlat = Boolean(rs.useFlatColor || !hasExpectedTextureAsset(rs.assetRef));
+                  const existingRoofs = mapDocRef.current.roofs || [];
+                  const createdRoofs = buildRoofsFromWandContours(contours, {
+                    assetRef: !useFlat ? rs.assetRef : null,
+                    fillColor: rs.fillColor || '#6b3e2e',
+                    rotationDeg: rs.rotationDeg,
+                    scale: rs.scale,
+                    opacity: rs.opacity,
+                    castShadow: rs.castShadow,
+                    existingRoofsCount: existingRoofs.length
+                  });
+                  if (createdRoofs.length > 0) {
+                    onRoofsChange?.([...existingRoofs, ...createdRoofs], true);
+                    onNotice?.(
+                      createdRoofs.length === 1
+                        ? 'Tejado creado sobre la zona seleccionada.'
+                        : `${createdRoofs.length} tejados creados sobre la zona seleccionada.`
+                    );
+                  }
+                  clearWandSelection();
+                  redrawOverlay();
+                }}
+                className="px-2.5 py-1 rounded-md bg-violet-600 hover:bg-violet-500 text-white font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <Home className="w-3 h-3" />
+                <span>Crear tejado de esta zona</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  clearWandSelection();
+                  redrawOverlay();
+                }}
+                className="px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+              >
+                Limpiar
+              </button>
+            </>
+          ) : (
+            <span className="text-slate-300">
+              Clic dentro de una sala o casa (Shift+clic suma zonas)
+            </span>
+          )}
         </div>
       )}
 

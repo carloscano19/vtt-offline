@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Copy, Crop, FilePlus2, FolderOpen, Map as MapIcon, Maximize2, Trash2, X } from 'lucide-react';
-import type { EditorMapRecord } from '../../types/mapEditor';
+import { Copy, Crop, FilePlus2, FolderOpen, Image as ImageIcon, Map as MapIcon, Maximize2, Trash2, Upload, X } from 'lucide-react';
+import type { EditorBaseImage, EditorMapRecord } from '../../types/mapEditor';
 import {
   DEFAULT_MAP_COLS,
   DEFAULT_MAP_ROWS,
@@ -20,10 +20,12 @@ export interface NewMapModalProps {
     rows: number;
     pixelsPerGrid: number;
     voidBackground?: boolean;
+    baseImage?: EditorBaseImage;
   }) => void;
 }
 
 export const NewEditorMapModal: React.FC<NewMapModalProps> = ({ isOpen, onClose, onCreate }) => {
+  const [creationMode, setCreationMode] = useState<'blank' | 'from_image'>('blank');
   const [name, setName] = useState('Nuevo mapa');
   const [presetId, setPresetId] = useState<'casa' | 'mazmorra' | 'exterior' | 'custom'>('exterior');
   const [cols, setCols] = useState(DEFAULT_MAP_COLS);
@@ -31,15 +33,41 @@ export const NewEditorMapModal: React.FC<NewMapModalProps> = ({ isOpen, onClose,
   const [pixelsPerGrid, setPixelsPerGrid] = useState(DEFAULT_PIXELS_PER_GRID);
   const [voidBackground, setVoidBackground] = useState(false);
 
+  const [pickedImage, setPickedImage] = useState<{
+    file: File;
+    previewUrl: string;
+    naturalWidth: number;
+    naturalHeight: number;
+  } | null>(null);
+  const [imageError, setImageError] = useState<string | null>(null);
+
   useEffect(() => {
     if (!isOpen) return;
+    setCreationMode('blank');
     setName('Nuevo mapa');
     setPresetId('exterior');
     setCols(DEFAULT_MAP_COLS);
     setRows(DEFAULT_MAP_ROWS);
     setPixelsPerGrid(DEFAULT_PIXELS_PER_GRID);
     setVoidBackground(false);
+    setPickedImage((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+      return null;
+    });
+    setImageError(null);
   }, [isOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (pickedImage?.previewUrl) {
+        try {
+          URL.revokeObjectURL(pickedImage.previewUrl);
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [pickedImage]);
 
   if (!isOpen) return null;
 
@@ -53,8 +81,91 @@ export const NewEditorMapModal: React.FC<NewMapModalProps> = ({ isOpen, onClose,
     setVoidBackground(found.voidBackground);
   };
 
+  const handleImageFileSelect = async (file: File | null | undefined) => {
+    if (!file) return;
+    const mime = (file.type || '').toLowerCase();
+    if (!/^image\/(png|jpeg|jpg|webp)$/i.test(mime) && !/\.(png|jpe?g|webp)$/i.test(file.name)) {
+      setImageError('Elige una imagen PNG, JPG o WEBP local.');
+      return;
+    }
+    setImageError(null);
+    const previewUrl = URL.createObjectURL(file);
+    try {
+      let naturalWidth = 0;
+      let naturalHeight = 0;
+      if (typeof createImageBitmap === 'function') {
+        const bmp = await createImageBitmap(file);
+        naturalWidth = bmp.width;
+        naturalHeight = bmp.height;
+        bmp.close();
+      } else {
+        await new Promise<void>((resolve, reject) => {
+          const img = new Image();
+          img.onload = () => {
+            naturalWidth = img.naturalWidth || img.width;
+            naturalHeight = img.naturalHeight || img.height;
+            resolve();
+          };
+          img.onerror = () => reject(new Error('Image load failed'));
+          img.src = previewUrl;
+        });
+      }
+      if (naturalWidth < 16 || naturalHeight < 16) {
+        URL.revokeObjectURL(previewUrl);
+        setImageError('La imagen es demasiado pequeña.');
+        return;
+      }
+      // Estimar px/casilla inicial razonable (~24 casillas de ancho, acotado entre 48 y 256)
+      const estPpg = Math.max(48, Math.min(256, Math.round(naturalWidth / 24)));
+      const estCols = Math.max(1, Math.ceil(naturalWidth / estPpg));
+      const estRows = Math.max(1, Math.ceil(naturalHeight / estPpg));
+      setPickedImage((prev) => {
+        if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+        return { file, previewUrl, naturalWidth, naturalHeight };
+      });
+      setPixelsPerGrid(estPpg);
+      setCols(estCols);
+      setRows(estRows);
+      const baseName = file.name.replace(/\.(png|jpe?g|webp)$/i, '').replace(/[_-]+/g, ' ').trim();
+      if (baseName && (name === 'Nuevo mapa' || !name.trim())) {
+        setName(baseName);
+      }
+    } catch {
+      URL.revokeObjectURL(previewUrl);
+      setImageError('No se pudo decodificar la imagen seleccionada.');
+    }
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (creationMode === 'from_image') {
+      if (!pickedImage) {
+        setImageError('Selecciona primero una imagen local (PNG, JPG o WEBP).');
+        return;
+      }
+      const ppg = Math.max(16, Math.min(1024, Number(pixelsPerGrid) || 100));
+      const computedCols = Math.max(1, Math.ceil(pickedImage.naturalWidth / ppg));
+      const computedRows = Math.max(1, Math.ceil(pickedImage.naturalHeight / ppg));
+      onCreate({
+        name: name.trim() || 'Mapa desde imagen',
+        cols: computedCols,
+        rows: computedRows,
+        pixelsPerGrid: ppg,
+        voidBackground: false,
+        baseImage: {
+          blob: pickedImage.file,
+          fileName: pickedImage.file.name,
+          mimeType: pickedImage.file.type || 'image/png',
+          naturalWidth: pickedImage.naturalWidth,
+          naturalHeight: pickedImage.naturalHeight,
+          offsetX: 0,
+          offsetY: 0,
+          opacity: 1
+        }
+      });
+      return;
+    }
+
     onCreate({
       name: name.trim() || 'Mapa sin título',
       cols: Math.max(4, Math.min(200, Number(cols) || DEFAULT_MAP_COLS)),
@@ -93,6 +204,34 @@ export const NewEditorMapModal: React.FC<NewMapModalProps> = ({ isOpen, onClose,
         </div>
 
         <div className="p-4 space-y-3 text-xs">
+          {/* Selector de origen: En blanco / Plantilla vs Desde imagen local */}
+          <div className="grid grid-cols-2 gap-1.5 bg-slate-950 p-1 rounded-lg border border-slate-800">
+            <button
+              type="button"
+              onClick={() => setCreationMode('blank')}
+              className={`py-1.5 px-2 rounded-md font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                creationMode === 'blank'
+                  ? 'bg-sky-600 text-white'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <MapIcon className="w-3.5 h-3.5" />
+              <span>En blanco / Plantilla</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCreationMode('from_image')}
+              className={`py-1.5 px-2 rounded-md font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                creationMode === 'from_image'
+                  ? 'bg-amber-600 text-white'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <ImageIcon className="w-3.5 h-3.5" />
+              <span>Desde imagen</span>
+            </button>
+          </div>
+
           <div className="space-y-1">
             <label htmlFor="new-map-name" className="block font-semibold text-slate-300">
               Nombre del mapa
@@ -108,6 +247,74 @@ export const NewEditorMapModal: React.FC<NewMapModalProps> = ({ isOpen, onClose,
             />
           </div>
 
+          {creationMode === 'from_image' ? (
+            <div className="space-y-2.5">
+              <label className="flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-700 hover:border-amber-400 bg-slate-950/75 p-4 cursor-pointer transition-colors text-center">
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+                  className="hidden"
+                  onChange={(e) => handleImageFileSelect(e.target.files?.[0])}
+                />
+                {pickedImage ? (
+                  <div className="space-y-1.5 w-full">
+                    <img
+                      src={pickedImage.previewUrl}
+                      alt="Vista previa del mapa"
+                      className="max-h-36 mx-auto rounded border border-slate-700 object-contain"
+                    />
+                    <div className="text-[11px] font-semibold text-amber-200 truncate">
+                      {pickedImage.file.name}
+                    </div>
+                    <div className="text-[10px] font-mono text-slate-400">
+                      {pickedImage.naturalWidth} × {pickedImage.naturalHeight} px · clic para cambiar
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <Upload className="w-6 h-6 text-amber-400" />
+                    <div className="font-semibold text-slate-200">
+                      Seleccionar imagen local (PNG, JPG o WEBP)
+                    </div>
+                    <div className="text-[10px] text-slate-400">
+                      Solo se guarda en tu navegador como capa base «Imagen» (no se sube a ningún servidor).
+                    </div>
+                  </>
+                )}
+              </label>
+
+              {imageError && (
+                <div className="rounded-lg bg-rose-950/80 border border-rose-500/70 px-2.5 py-1.5 text-[11px] text-rose-200">
+                  {imageError}
+                </div>
+              )}
+
+              {pickedImage && (
+                <div className="rounded-lg bg-slate-950/85 border border-slate-800 p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-slate-300 font-semibold">Tamaño inicial por casilla</span>
+                    <span className="font-mono text-amber-300">
+                      {Math.max(1, Math.ceil(pickedImage.naturalWidth / Math.max(16, pixelsPerGrid)))} ×{' '}
+                      {Math.max(1, Math.ceil(pickedImage.naturalHeight / Math.max(16, pixelsPerGrid)))} casillas
+                    </span>
+                  </div>
+                  <input
+                    type="number"
+                    aria-label="Píxeles por casilla iniciales"
+                    min={16}
+                    max={1024}
+                    value={pixelsPerGrid}
+                    onChange={(e) => setPixelsPerGrid(Number(e.target.value) || 100)}
+                    className="w-full bg-slate-900 border border-slate-700 rounded-md px-2.5 py-1.5 text-white font-mono"
+                  />
+                  <p className="text-[10px] text-slate-400 leading-snug">
+                    Después podrás usar <strong>Calibrar cuadrícula</strong> arrastrando sobre N×M casillas de la imagen y <strong>Varita de paredes</strong> para cerrar salas con un clic.
+                  </p>
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
           {/* Presets rápidos de tamaño */}
           <div className="space-y-1.5">
             <span className="block font-semibold text-slate-300">Plantilla de tamaño</span>
@@ -216,6 +423,8 @@ export const NewEditorMapModal: React.FC<NewMapModalProps> = ({ isOpen, onClose,
               {(rows || 20) * (pixelsPerGrid || 256)} px. Se guarda solo en este ordenador.
             </p>
           </div>
+            </>
+          )}
         </div>
 
         <div className="px-4 py-3 bg-slate-950/90 border-t border-slate-800 flex items-center justify-end gap-2">

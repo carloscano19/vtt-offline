@@ -235,6 +235,7 @@ export interface Dd2vttLightEntry {
 }
 
 export type EditorLayerVisibilityKey =
+  | 'image'
   | 'terrain'
   | 'floors'
   | 'objects'
@@ -243,6 +244,21 @@ export type EditorLayerVisibilityKey =
   | 'lights';
 
 export type EditorLayerVisibility = Record<EditorLayerVisibilityKey, boolean>;
+
+export interface EditorBaseImage {
+  /** Archivo local guardado en IndexedDB junto al documento del mapa (nunca se sube a servicios externos). */
+  blob?: Blob;
+  /** Data URL opcional de respaldo para serialización o tests sin File API. */
+  dataUrl?: string;
+  fileName: string;
+  mimeType: string;
+  naturalWidth: number;
+  naturalHeight: number;
+  /** Desplazamiento en píxeles de mundo del origen (0,0) de la imagen para alinear su cuadrícula con la del editor. */
+  offsetX: number;
+  offsetY: number;
+  opacity: number;
+}
 
 export type EditorRoofKind = 'polygon' | 'object';
 
@@ -253,6 +269,8 @@ export interface EditorRoofZone {
   /** Contorno cerrado en coordenadas del mundo (px) para ocultar el tejado en el VTT al entrar una ficha o pulsar botón. */
   contour: EditorPoint2D[];
   assetRef: EditorAssetRef;
+  /** Color plano opcional (p. ej. `#6b3e2e`) cuando no se usa textura del pack o sobre mapas desde imagen. */
+  fillColor?: string;
   /** Propiedades cuando `kind === 'object'`. */
   x?: number;
   y?: number;
@@ -273,7 +291,7 @@ export interface EditorMapRecord {
   name: string;
   cols: number;
   rows: number;
-  pixelsPerGrid: number; // Estándar 256 px/casilla (Dungeondraft / .dd2vtt)
+  pixelsPerGrid: number; // Estándar 256 px/casilla (Dungeondraft / .dd2vtt) o calibrado desde imagen
   showGrid: boolean;
   snapToGrid?: boolean;
   showLineOfSight?: boolean;
@@ -281,6 +299,8 @@ export interface EditorMapRecord {
   voidBackground?: boolean;
   /** Recortar al contenido al exportar (activa por defecto en mazmorras con fondo vacío). */
   cropToContentOnExport?: boolean;
+  /** Capa base "Imagen" opcional cuando el mapa se crea "Desde imagen" local (PNG/JPG/WEBP). */
+  baseImage?: EditorBaseImage;
   terrain: EditorMapTerrainData;
   /** Capas pintadas a mano alzada con el Pincel de Suelos del Nivel 3 (bordes suaves encima del terreno). */
   floorBrush?: EditorFloorBrushData;

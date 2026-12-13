@@ -19,6 +19,7 @@ import {
 import { sanitizeLightHexColor } from './lightEngine';
 import type {
   EditorAssetRef,
+  EditorBaseImage,
   EditorCaveData,
   EditorFloorTileCell,
   EditorLightSource,
@@ -282,6 +283,25 @@ export function cloneEditorObjects(
   }));
 }
 
+export function cloneEditorBaseImage(
+  baseImage: EditorBaseImage | undefined
+): EditorBaseImage | undefined {
+  if (!baseImage) return undefined;
+  return {
+    ...(baseImage.blob ? { blob: baseImage.blob } : {}),
+    ...(baseImage.dataUrl ? { dataUrl: baseImage.dataUrl } : {}),
+    fileName: baseImage.fileName || 'mapa.png',
+    mimeType: baseImage.mimeType || 'image/png',
+    naturalWidth: Math.max(1, Number(baseImage.naturalWidth) || 256),
+    naturalHeight: Math.max(1, Number(baseImage.naturalHeight) || 256),
+    offsetX: Number(baseImage.offsetX) || 0,
+    offsetY: Number(baseImage.offsetY) || 0,
+    opacity: Number.isFinite(baseImage.opacity)
+      ? Math.max(0.05, Math.min(1, baseImage.opacity))
+      : 1
+  };
+}
+
 export function cloneEditorRoofs(
   roofs: readonly EditorRoofZone[] | undefined
 ): EditorRoofZone[] {
@@ -291,6 +311,7 @@ export function cloneEditorRoofs(
     kind: r.kind === 'object' ? 'object' : 'polygon',
     contour: (r.contour || []).map((pt) => ({ x: Number(pt.x) || 0, y: Number(pt.y) || 0 })),
     assetRef: sanitizeAssetRef(r.assetRef) || { folderId: '', relativePath: '' },
+    ...(r.fillColor ? { fillColor: r.fillColor } : {}),
     ...(r.x !== undefined ? { x: Number(r.x) || 0 } : {}),
     ...(r.y !== undefined ? { y: Number(r.y) || 0 } : {}),
     ...(r.baseWidthPx !== undefined ? { baseWidthPx: Number(r.baseWidthPx) || DEFAULT_PIXELS_PER_GRID } : {}),
@@ -341,6 +362,7 @@ export function cloneEditorMapDocument(doc: EditorMapRecord): EditorMapRecord {
       doc.cropToContentOnExport !== undefined
         ? Boolean(doc.cropToContentOnExport)
         : Boolean(doc.voidBackground),
+    ...(doc.baseImage ? { baseImage: cloneEditorBaseImage(doc.baseImage) } : {}),
     terrain: cloneTerrainData(doc.terrain),
     floorBrush: cloneFloorBrushData(doc.floorBrush, doc.cols, doc.rows),
     liquid: cloneLiquidData(doc.liquid, doc.cols, doc.rows),
@@ -365,15 +387,16 @@ export interface CreateEditorMapOptions {
   pixelsPerGrid?: number;
   voidBackground?: boolean;
   cropToContentOnExport?: boolean;
+  baseImage?: EditorBaseImage;
 }
 
 export function createEditorMapDocument(options: CreateEditorMapOptions = {}): EditorMapRecord {
   const now = Date.now();
-  const cols = Math.max(4, Math.min(200, Math.round(options.cols ?? DEFAULT_MAP_COLS)));
-  const rows = Math.max(4, Math.min(200, Math.round(options.rows ?? DEFAULT_MAP_ROWS)));
+  const cols = Math.max(1, Math.min(300, Math.round(options.cols ?? DEFAULT_MAP_COLS)));
+  const rows = Math.max(1, Math.min(300, Math.round(options.rows ?? DEFAULT_MAP_ROWS)));
   const pixelsPerGrid = Math.max(
-    64,
-    Math.min(512, Math.round(options.pixelsPerGrid ?? DEFAULT_PIXELS_PER_GRID))
+    16,
+    Math.min(1024, Math.round((options.pixelsPerGrid ?? DEFAULT_PIXELS_PER_GRID) * 100) / 100)
   );
   const { maskWidth, maskHeight } = computeTerrainMaskDimensions(cols, rows);
   const name = (options.name || '').trim() || 'Mapa sin título';
@@ -392,6 +415,7 @@ export function createEditorMapDocument(options: CreateEditorMapOptions = {}): E
       options.cropToContentOnExport !== undefined
         ? Boolean(options.cropToContentOnExport)
         : Boolean(options.voidBackground),
+    ...(options.baseImage ? { baseImage: cloneEditorBaseImage(options.baseImage) } : {}),
     terrain: {
       slots: createEmptyTerrainSlots(),
       maskWidth,

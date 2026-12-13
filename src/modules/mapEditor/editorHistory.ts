@@ -4,6 +4,7 @@
  */
 
 import type {
+  EditorBaseImage,
   EditorCaveData,
   EditorFloorBrushData,
   EditorFloorTileCell,
@@ -18,6 +19,7 @@ import type {
   FloorPatternShape
 } from '../../types/mapEditor';
 import {
+  cloneEditorBaseImage,
   cloneEditorCaveData,
   cloneEditorFloorTiles,
   cloneEditorLights,
@@ -35,8 +37,10 @@ import { cloneLiquidData } from './liquidEngine';
 export interface EditorDocumentSnapshot {
   cols?: number;
   rows?: number;
+  pixelsPerGrid?: number;
   voidBackground?: boolean;
   cropToContentOnExport?: boolean;
+  baseImage?: EditorBaseImage;
   terrain: EditorMapTerrainData;
   floorBrush?: EditorFloorBrushData;
   liquid?: EditorLiquidData;
@@ -57,10 +61,12 @@ export function cloneEditorSnapshot(snap: EditorDocumentSnapshot): EditorDocumen
   return {
     ...(snap.cols !== undefined ? { cols: snap.cols } : {}),
     ...(snap.rows !== undefined ? { rows: snap.rows } : {}),
+    ...(snap.pixelsPerGrid !== undefined ? { pixelsPerGrid: snap.pixelsPerGrid } : {}),
     ...(snap.voidBackground !== undefined ? { voidBackground: snap.voidBackground } : {}),
     ...(snap.cropToContentOnExport !== undefined
       ? { cropToContentOnExport: snap.cropToContentOnExport }
       : {}),
+    ...(snap.baseImage ? { baseImage: cloneEditorBaseImage(snap.baseImage) } : {}),
     terrain: cloneTerrainData(snap.terrain),
     ...(snap.floorBrush ? { floorBrush: cloneFloorBrushData(snap.floorBrush, cols, rows) } : {}),
     ...(snap.liquid ? { liquid: cloneLiquidData(snap.liquid, cols, rows) } : {}),
