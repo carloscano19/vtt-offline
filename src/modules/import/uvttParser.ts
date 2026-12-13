@@ -1,5 +1,5 @@
 import { UVTTData } from '../../types/uvtt';
-import { MapData, MapWall, MapPortal, MapLight } from '../../types/entity';
+import { MapData, MapWall, MapPortal, MapLight, MapRoof } from '../../types/entity';
 import { parseColor, colorToHex } from '../../utils/color';
 
 export interface ParsedUVTTResult {
@@ -158,7 +158,38 @@ export function parseUVTT(jsonString: string): ParsedUVTTResult {
     }
   }
 
+  // Campo de extensión opcional "roofs": tejados ocultables recortados en PNG base64
+  const roofs: MapRoof[] = [];
+  if (Array.isArray(data.roofs)) {
+    for (let rIdx = 0; rIdx < data.roofs.length; rIdx++) {
+      const roof = data.roofs[rIdx];
+      if (!roof || !Array.isArray(roof.contour) || roof.contour.length < 3 || !roof.image) {
+        continue;
+      }
+      roofs.push({
+        id: roof.id || `roof_${rIdx}`,
+        name: roof.name || `Tejado ${rIdx + 1}`,
+        contour: roof.contour.map((pt) => ({
+          x: (pt.x - originX) * ppg,
+          y: (pt.y - originY) * ppg
+        })),
+        image: roof.image,
+        manualHidden: false
+      });
+    }
+  }
+
   const { blob: imageBlob, mimeType } = base64ToBlob(data.image, 'image/webp');
+
+  const mapData: MapData = {
+    pixelsPerGrid: ppg,
+    gridWidth,
+    gridHeight,
+    walls,
+    portals,
+    lights,
+    ...(roofs.length > 0 ? { roofs } : {})
+  };
 
   return {
     imageBlob,
@@ -168,13 +199,6 @@ export function parseUVTT(jsonString: string): ParsedUVTTResult {
     gridHeight,
     widthPx,
     heightPx,
-    mapData: {
-      pixelsPerGrid: ppg,
-      gridWidth,
-      gridHeight,
-      walls,
-      portals,
-      lights
-    }
+    mapData
   };
 }

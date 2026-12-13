@@ -22,6 +22,15 @@ export interface UVTTResolution {
   pixels_per_grid: number;
 }
 
+export interface UVTTRoof {
+  id?: string;
+  name?: string;
+  /** Contorno cerrado del tejado en coordenadas de casillas UVTT. */
+  contour: Point2D[];
+  /** PNG en base64 (o data URL) del tejado recortado a su bounding box. */
+  image: string;
+}
+
 export interface UVTTData {
   format: number;
   resolution: UVTTResolution;
@@ -30,4 +39,6 @@ export interface UVTTData {
   objects_line_of_sight?: Point2D[][];
   portals?: UVTTPortal[];
   lights?: UVTTLight[];
+  /** Campo de extensión opcional para tejados ocultables (ignorado por otros VTT). */
+  roofs?: UVTTRoof[];
 }

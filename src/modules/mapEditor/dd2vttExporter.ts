@@ -1,0 +1,854 @@
+/**
+ * dd2vttExporter.ts — Exportador Universal VTT (`.dd2vtt`) 100 % compatible con `uvttParser.ts`:
+ * - Renderiza todas las capas visibles del mapa EXCEPTO tejados (imagen base o terreno,
+ *   líquidos, objetos exteriores, suelos, cuevas, paredes con textura, portales, objetos interiores y caminos).
+ * - Respeta "Recortar al contenido" (activo por defecto en mazmorras).
+ * - Genera `line_of_sight`, `portals`, `lights` (mediante `toDd2vttLights`) y el campo de extensión
+ *   opcional `roofs: [{ id, name, contour (en casillas), image (PNG base64 recortado) }]`.
+ *
+ * 100 % local (sin red ni servicios en la nube).
+ */
+
+import type {
+  EditorAssetRef,
+  EditorLayerVisibility,
+  EditorMapRecord,
+  EditorPoint2D,
+  EditorRoofZone,
+  SolidSegment
+} from '../../types/mapEditor';
+import type { UVTTData, UVTTPortal, UVTTRoof } from '../../types/uvtt';
+import type { EditorDirectoryHandleLike } from './localAssetIndexer';
+import { localThumbnailService } from './localThumbnailService';
+import { computeMapLineOfSightOverlay, computePortalSpriteLayout, DEFAULT_WALL_THICKNESS_PX, isFreestandingPortal } from './wallAndPortalEngine';
+import { toDd2vttLights } from './lightEngine';
+import { cropEditorMapToContent } from './mapResizeEngine';
+import { hasPaintedLiquidPixels, renderLiquidToRgba } from './liquidEngine';
+import { DEFAULT_LAYER_VISIBILITY } from './roofAndLayersEngine';
+import { expandShapeToPolyline } from './shapeEditingEngine';
+import { getPolygonBounds } from './floorPatternHelpers';
+import { samplePathSpline } from './pathSplineEngine';
+
+export const DD2VTT_MAX_RECOMMENDED_BYTES = 40 * 1024 * 1024; // 40 MB
+
+export type ExportQualityPreset = 'original' | 256 | 128 | 100;
+
+export interface Dd2vttSizeEstimate {
+  cols: number;
+  rows: number;
+  pixelsPerGrid: number;
+  widthPx: number;
+  heightPx: number;
+  estimatedBytes: number;
+  estimatedMb: number;
+  exceeds40Mb: boolean;
+}
+
+export interface BuildDd2vttDocumentOptions {
+  /** Base64 de la imagen principal ya renderizada (sin cabecera data:... o con ella). */
+  imageBase64: string;
+  /** Resolución objetivo en px/casilla para `resolution.pixels_per_grid`. */
+  exportPixelsPerGrid?: number;
+  /** Imágenes PNG base64 de cada tejado indexadas por `roof.id` (opcional). */
+  roofImagesById?: Readonly<Record<string, string>>;
+  /** Aplicar recorte al contenido (por defecto respeta `doc.cropToContentOnExport ?? doc.voidBackground`). */
+  cropToContent?: boolean;
+  /** Visibilidad de capas (si `roofs === false`, no incluye tejados). */
+  layerVisibility?: EditorLayerVisibility;
+}
+
+export interface RenderDd2vttExportOptions {
+  exportPixelsPerGrid: number;
+  folderHandles: Record<string, EditorDirectoryHandleLike | undefined>;
+  layerVisibility?: EditorLayerVisibility;
+  cropToContent?: boolean;
+}
+
+export interface RenderedDd2vttExportResult {
+  uvttData: UVTTData;
+  jsonString: string;
+  actualBytes: number;
+  cols: number;
+  rows: number;
+  pixelsPerGrid: number;
+  widthPx: number;
+  heightPx: number;
+  wallSegmentCount: number;
+  portalCount: number;
+  lightCount: number;
+  roofCount: number;
+}
+
+function round4(n: number): number {
+  return Math.round(n * 10000) / 10000;
+}
+
+function hasValidAssetRef(ref: EditorAssetRef | null | undefined): ref is EditorAssetRef {
+  return Boolean(ref && ref.folderId?.trim() && ref.relativePath?.trim());
+}
+
+/**
+ * Devuelve la resolución por defecto para exportar:
+ * - Si hay imagen base, usa su resolución calibrada original (`doc.pixelsPerGrid`).
+ * - Si es un mapa dibujado desde cero, usa `128` px/casilla.
+ */
+export function getDefaultExportPixelsPerGrid(doc: EditorMapRecord): number {
+  if (doc.baseImage) {
+    return Math.max(16, Math.round(doc.pixelsPerGrid * 100) / 100);
+  }
+  return 128;
+}
+
+/**
+ * Aplica el recorte al contenido si está activado en el documento o en las opciones.
+ */
+export function prepareMapDocForExport(
+  doc: EditorMapRecord,
+  cropToContent?: boolean
+): EditorMapRecord {
+  const shouldCrop =
+    cropToContent !== undefined
+      ? cropToContent
+      : Boolean(doc.cropToContentOnExport ?? doc.voidBackground);
+  if (!shouldCrop || doc.baseImage) return doc;
+  return cropEditorMapToContent(doc, 1) ?? doc;
+}
+
+/**
+ * Estima el tamaño del archivo `.dd2vtt` resultante para el selector de calidad (avisando si > 40 MB).
+ */
+export function estimateDd2vttExportBytes(
+  doc: EditorMapRecord,
+  targetPixelsPerGrid: number,
+  cropToContent?: boolean
+): Dd2vttSizeEstimate {
+  const effective = prepareMapDocForExport(doc, cropToContent);
+  const ppg = Math.max(16, targetPixelsPerGrid || 128);
+  const widthPx = Math.max(16, Math.round(effective.cols * ppg));
+  const heightPx = Math.max(16, Math.round(effective.rows * ppg));
+  const pixels = widthPx * heightPx;
+
+  // WebP calidad 0.88 suele ocupar ~0.28–0.42 bytes/px en mapas detallados; +33 % de sobrecoste Base64
+  const bytesPerPx = effective.voidBackground ? 0.22 : 0.36;
+  const mainImageBytes = Math.round(pixels * bytesPerPx * 1.34);
+
+  // Estimación de tejados PNG base64 (si existen)
+  let roofsBytes = 0;
+  for (const roof of effective.roofs || []) {
+    if (!roof.contour || roof.contour.length < 3) continue;
+    const b = getPolygonBounds(roof.contour);
+    const scale = ppg / Math.max(1, effective.pixelsPerGrid);
+    const rw = Math.max(8, Math.round(b.width * scale));
+    const rh = Math.max(8, Math.round(b.height * scale));
+    roofsBytes += Math.round(rw * rh * 0.45 * 1.34);
+  }
+
+  const vectorJsonBytes =
+    2048 +
+    (effective.walls?.length || 0) * 600 +
+    (effective.portals?.length || 0) * 260 +
+    (effective.lights?.length || 0) * 180;
+
+  const estimatedBytes = mainImageBytes + roofsBytes + vectorJsonBytes;
+  const estimatedMb = Math.round((estimatedBytes / (1024 * 1024)) * 10) / 10;
+
+  return {
+    cols: effective.cols,
+    rows: effective.rows,
+    pixelsPerGrid: ppg,
+    widthPx,
+    heightPx,
+    estimatedBytes,
+    estimatedMb,
+    exceeds40Mb: estimatedBytes > DD2VTT_MAX_RECOMMENDED_BYTES
+  };
+}
+
+/**
+ * Agrupa segmentos sólidos contiguos en polilíneas compactas en coordenadas de casillas UVTT.
+ */
+function chainSolidSegmentsToUvttPolylines(
+  segments: readonly SolidSegment[],
+  docPixelsPerGrid: number
+): EditorPoint2D[][] {
+  const ppg = Math.max(1, docPixelsPerGrid);
+  const polylines: EditorPoint2D[][] = [];
+  const eps = 1e-2;
+
+  for (const seg of segments) {
+    const a: EditorPoint2D = { x: round4(seg.p1.x / ppg), y: round4(seg.p1.y / ppg) };
+    const b: EditorPoint2D = { x: round4(seg.p2.x / ppg), y: round4(seg.p2.y / ppg) };
+    if (Math.hypot(b.x - a.x, b.y - a.y) < 1e-4) continue;
+
+    const lastPoly = polylines[polylines.length - 1];
+    if (lastPoly && lastPoly.length >= 2) {
+      const tail = lastPoly[lastPoly.length - 1];
+      if (Math.hypot(tail.x - a.x, tail.y - a.y) <= eps / ppg + 1e-3) {
+        lastPoly.push(b);
+        continue;
+      }
+    }
+    polylines.push([a, b]);
+  }
+  return polylines;
+}
+
+/**
+ * Construye el objeto `UVTTData` (`.dd2vtt` v0.3) puro a partir de un `EditorMapRecord`
+ * y las imágenes base64 ya renderizadas. 100 % compatible con `parseUVTT`.
+ */
+export function buildDd2vttDocument(
+  doc: EditorMapRecord,
+  options: BuildDd2vttDocumentOptions
+): UVTTData {
+  const effective = prepareMapDocForExport(doc, options.cropToContent);
+  const docPpg = Math.max(1, effective.pixelsPerGrid);
+  const exportPpg = Math.max(16, options.exportPixelsPerGrid ?? getDefaultExportPixelsPerGrid(effective));
+  const vis = options.layerVisibility ?? DEFAULT_LAYER_VISIBILITY;
+
+  // 1. line_of_sight (todas las paredes, Sala, varita, cuevas, ya recortadas en los huecos de puertas)
+  const losOverlay = computeMapLineOfSightOverlay({
+    walls: vis.walls !== false ? effective.walls || [] : [],
+    caves: vis.walls !== false ? effective.caves : undefined,
+    portals: vis.walls !== false ? effective.portals || [] : []
+  });
+  const lineOfSight = chainSolidSegmentsToUvttPolylines(losOverlay.solidSegments, docPpg);
+
+  // 2. portals (puertas y ventanas: cerradas por defecto, bounds y rotation en coordenadas UVTT)
+  const portals: UVTTPortal[] = (vis.walls !== false ? effective.portals || [] : []).map((p) => ({
+    position: {
+      x: round4(p.x / docPpg),
+      y: round4(p.y / docPpg)
+    },
+    bounds: [
+      { x: round4(p.bounds[0].x / docPpg), y: round4(p.bounds[0].y / docPpg) },
+      { x: round4(p.bounds[1].x / docPpg), y: round4(p.bounds[1].y / docPpg) }
+    ],
+    rotation: round4(p.angleRad),
+    closed: !p.isOpen,
+    ...(isFreestandingPortal(p) ? { freestanding: true } : {})
+  }));
+
+  // 3. lights (reutilizando `toDd2vttLights`)
+  const lights =
+    vis.lights !== false ? toDd2vttLights(effective.lights || [], docPpg) : [];
+
+  // 4. roofs (campo de extensión opcional, omitido si no hay tejados visibles)
+  const roofs: UVTTRoof[] = [];
+  if (vis.roofs !== false && Array.isArray(effective.roofs) && effective.roofs.length > 0) {
+    for (let i = 0; i < effective.roofs.length; i++) {
+      const roof = effective.roofs[i];
+      if (!roof.contour || roof.contour.length < 3) continue;
+      const img = options.roofImagesById?.[roof.id];
+      if (!img) continue;
+      roofs.push({
+        id: roof.id,
+        name: roof.name || `Tejado ${i + 1}`,
+        contour: roof.contour.map((pt) => ({
+          x: round4(pt.x / docPpg),
+          y: round4(pt.y / docPpg)
+        })),
+        image: stripDataUrlPrefix(img)
+      });
+    }
+  }
+
+  return {
+    format: 0.3,
+    resolution: {
+      map_origin: { x: 0, y: 0 },
+      map_size: { x: effective.cols, y: effective.rows },
+      pixels_per_grid: exportPpg
+    },
+    image: stripDataUrlPrefix(options.imageBase64),
+    line_of_sight: lineOfSight,
+    objects_line_of_sight: [],
+    portals,
+    lights,
+    ...(roofs.length > 0 ? { roofs } : {})
+  };
+}
+
+function stripDataUrlPrefix(b64: string): string {
+  const idx = b64.indexOf(',');
+  return b64.startsWith('data:') && idx >= 0 ? b64.slice(idx + 1) : b64;
+}
+
+async function blobToCanvasImage(blob: Blob): Promise<HTMLImageElement | ImageBitmap | null> {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      return await createImageBitmap(blob);
+    } catch {
+      // fallback a HTMLImageElement
+    }
+  }
+  if (typeof Image === 'undefined' || typeof URL === 'undefined') return null;
+  const url = URL.createObjectURL(blob);
+  try {
+    return await new Promise<HTMLImageElement | null>((resolve) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = url;
+    });
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function loadLocalAssetImage(
+  ref: EditorAssetRef | null | undefined,
+  folderHandles: Record<string, EditorDirectoryHandleLike | undefined>,
+  cache: Map<string, HTMLImageElement | ImageBitmap | null>
+): Promise<HTMLImageElement | ImageBitmap | null> {
+  if (!hasValidAssetRef(ref)) return null;
+  const key = `${ref.folderId}::${ref.relativePath}`;
+  if (cache.has(key)) return cache.get(key) ?? null;
+
+  const handle = folderHandles[ref.folderId];
+  if (!handle) {
+    cache.set(key, null);
+    return null;
+  }
+  try {
+    const file = await localThumbnailService.resolveFileBlob(
+      ref.folderId,
+      handle,
+      ref.relativePath
+    );
+    if (!file) {
+      cache.set(key, null);
+      return null;
+    }
+    const img = await blobToCanvasImage(file);
+    cache.set(key, img);
+    return img;
+  } catch {
+    cache.set(key, null);
+    return null;
+  }
+}
+
+function fillTiledPattern(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement | ImageBitmap,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  tileScale: number,
+  rotationDeg = 0
+): void {
+  const pat = ctx.createPattern(img as CanvasImageSource, 'repeat');
+  if (!pat) return;
+  if (typeof DOMMatrix !== 'undefined' && typeof pat.setTransform === 'function') {
+    const mat = new DOMMatrix()
+      .rotate(rotationDeg)
+      .scale(Math.max(0.05, tileScale), Math.max(0.05, tileScale));
+    pat.setTransform(mat);
+  }
+  ctx.fillStyle = pat;
+  ctx.fillRect(x, y, w, h);
+}
+
+function drawMaskedTiledLayer(
+  mainCtx: CanvasRenderingContext2D,
+  img: HTMLImageElement | ImageBitmap,
+  mask: Uint8Array,
+  maskW: number,
+  maskH: number,
+  outW: number,
+  outH: number,
+  tileScale: number
+): void {
+  const maskCanvas = document.createElement('canvas');
+  maskCanvas.width = maskW;
+  maskCanvas.height = maskH;
+  const mCtx = maskCanvas.getContext('2d');
+  if (!mCtx) return;
+  const mData = mCtx.createImageData(maskW, maskH);
+  for (let i = 0; i < mask.length; i++) {
+    const off = i * 4;
+    mData.data[off] = 255;
+    mData.data[off + 1] = 255;
+    mData.data[off + 2] = 255;
+    mData.data[off + 3] = mask[i];
+  }
+  mCtx.putImageData(mData, 0, 0);
+
+  const layerCanvas = document.createElement('canvas');
+  layerCanvas.width = outW;
+  layerCanvas.height = outH;
+  const lCtx = layerCanvas.getContext('2d');
+  if (!lCtx) return;
+  fillTiledPattern(lCtx, img, 0, 0, outW, outH, tileScale, 0);
+  lCtx.globalCompositeOperation = 'destination-in';
+  lCtx.imageSmoothingEnabled = true;
+  lCtx.drawImage(maskCanvas, 0, 0, outW, outH);
+
+  mainCtx.drawImage(layerCanvas, 0, 0);
+}
+
+function drawTexturedPolylineStroke(
+  ctx: CanvasRenderingContext2D,
+  points: readonly EditorPoint2D[],
+  closed: boolean,
+  img: HTMLImageElement | ImageBitmap,
+  widthPx: number,
+  scale: number,
+  opacity: number
+): void {
+  if (points.length < 2) return;
+  ctx.save();
+  ctx.globalAlpha = opacity;
+  ctx.lineWidth = Math.max(2, widthPx * scale);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  const pat = ctx.createPattern(img as CanvasImageSource, 'repeat');
+  if (pat && typeof DOMMatrix !== 'undefined' && typeof pat.setTransform === 'function') {
+    pat.setTransform(new DOMMatrix().scale(scale, scale));
+  }
+  ctx.strokeStyle = pat || '#64748b';
+  ctx.beginPath();
+  ctx.moveTo(points[0].x * scale, points[0].y * scale);
+  for (let i = 1; i < points.length; i++) {
+    ctx.lineTo(points[i].x * scale, points[i].y * scale);
+  }
+  if (closed) ctx.closePath();
+  ctx.stroke();
+  ctx.restore();
+}
+
+async function renderSingleRoofCroppedPngBase64(
+  roof: EditorRoofZone,
+  scale: number,
+  folderHandles: Record<string, EditorDirectoryHandleLike | undefined>,
+  imageCache: Map<string, HTMLImageElement | ImageBitmap | null>
+): Promise<string | null> {
+  if (!roof.contour || roof.contour.length < 3) return null;
+  const bounds = getPolygonBounds(roof.contour);
+  const wPx = Math.max(8, Math.ceil(bounds.width * scale));
+  const hPx = Math.max(8, Math.ceil(bounds.height * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = wPx;
+  canvas.height = hPx;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.clearRect(0, 0, wPx, hPx);
+  ctx.save();
+  ctx.globalAlpha = roof.opacity ?? 1;
+
+  if (roof.kind === 'object' && hasValidAssetRef(roof.assetRef)) {
+    const img = await loadLocalAssetImage(roof.assetRef, folderHandles, imageCache);
+    if (img) {
+      const cx = ((roof.x ?? bounds.minX + bounds.width * 0.5) - bounds.minX) * scale;
+      const cy = ((roof.y ?? bounds.minY + bounds.height * 0.5) - bounds.minY) * scale;
+      const dw = (roof.baseWidthPx || bounds.width) * (roof.scale || 1) * scale;
+      const dh = (roof.baseHeightPx || bounds.height) * (roof.scale || 1) * scale;
+      ctx.translate(cx, cy);
+      ctx.rotate(roof.rotationRad || 0);
+      ctx.drawImage(img as CanvasImageSource, -dw * 0.5, -dh * 0.5, dw, dh);
+      ctx.restore();
+      return stripDataUrlPrefix(canvas.toDataURL('image/png'));
+    }
+  }
+
+  // Recortar al contorno poligonal exacto
+  ctx.beginPath();
+  roof.contour.forEach((pt, idx) => {
+    const lx = (pt.x - bounds.minX) * scale;
+    const ly = (pt.y - bounds.minY) * scale;
+    if (idx === 0) ctx.moveTo(lx, ly);
+    else ctx.lineTo(lx, ly);
+  });
+  ctx.closePath();
+  ctx.clip();
+
+  const texImg = hasValidAssetRef(roof.assetRef)
+    ? await loadLocalAssetImage(roof.assetRef, folderHandles, imageCache)
+    : null;
+  if (texImg) {
+    fillTiledPattern(
+      ctx,
+      texImg,
+      0,
+      0,
+      wPx,
+      hPx,
+      (roof.scale || 1) * scale,
+      roof.rotationDeg || 0
+    );
+  } else {
+    ctx.fillStyle = roof.fillColor || '#6b3e2e';
+    ctx.fillRect(0, 0, wPx, hPx);
+  }
+
+  // Borde sutil para dar relieve al tejado recortado
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.45)';
+  ctx.lineWidth = Math.max(1.5, 3 * scale);
+  ctx.stroke();
+  ctx.restore();
+
+  return stripDataUrlPrefix(canvas.toDataURL('image/png'));
+}
+
+function encodeCanvasBestFormatBase64(canvas: HTMLCanvasElement): string {
+  const webp = canvas.toDataURL('image/webp', 0.88);
+  if (webp.startsWith('data:image/webp')) {
+    return stripDataUrlPrefix(webp);
+  }
+  return stripDataUrlPrefix(canvas.toDataURL('image/png'));
+}
+
+/**
+ * Renderiza el mapa completo (todas las capas visibles menos tejados) y cada tejado recortado
+ * en PNG base64, y devuelve el `.dd2vtt` listo para descargar o añadir a la Biblioteca del VTT.
+ */
+export async function renderEditorMapForDd2vttExport(
+  doc: EditorMapRecord,
+  options: RenderDd2vttExportOptions
+): Promise<RenderedDd2vttExportResult> {
+  const effective = prepareMapDocForExport(doc, options.cropToContent);
+  const vis = options.layerVisibility ?? DEFAULT_LAYER_VISIBILITY;
+  const exportPpg = Math.max(16, options.exportPixelsPerGrid || getDefaultExportPixelsPerGrid(effective));
+  const scale = exportPpg / Math.max(1, effective.pixelsPerGrid);
+  const outW = Math.max(16, Math.round(effective.cols * exportPpg));
+  const outH = Math.max(16, Math.round(effective.rows * exportPpg));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('No se pudo crear el lienzo 2D para exportar el mapa.');
+  }
+
+  const imageCache = new Map<string, HTMLImageElement | ImageBitmap | null>();
+
+  // 0. Fondo base
+  ctx.fillStyle = effective.voidBackground ? '#05070d' : '#1e293b';
+  ctx.fillRect(0, 0, outW, outH);
+
+  // 1. Imagen base (si existe y su capa está visible)
+  if (effective.baseImage?.blob && vis.image !== false) {
+    const baseImg = await blobToCanvasImage(effective.baseImage.blob);
+    if (baseImg) {
+      ctx.drawImage(
+        baseImg as CanvasImageSource,
+        (effective.baseImage.offsetX || 0) * scale,
+        (effective.baseImage.offsetY || 0) * scale,
+        effective.baseImage.naturalWidth * scale,
+        effective.baseImage.naturalHeight * scale
+      );
+    }
+  }
+
+  // 2. Terreno (ranura base + ranuras de mezcla 1..7)
+  if (!effective.voidBackground && vis.terrain !== false) {
+    const baseSlot = effective.terrain.slots[0];
+    if (hasValidAssetRef(baseSlot?.assetRef)) {
+      const baseTex = await loadLocalAssetImage(baseSlot.assetRef, options.folderHandles, imageCache);
+      if (baseTex) {
+        fillTiledPattern(ctx, baseTex, 0, 0, outW, outH, (baseSlot.scale || 1) * scale, 0);
+      }
+    }
+    for (let s = 1; s < effective.terrain.slots.length; s++) {
+      const slot = effective.terrain.slots[s];
+      const blend = effective.terrain.blendMaps[s];
+      if (!blend || !hasValidAssetRef(slot?.assetRef)) continue;
+      const slotTex = await loadLocalAssetImage(slot.assetRef, options.folderHandles, imageCache);
+      if (slotTex) {
+        drawMaskedTiledLayer(
+          ctx,
+          slotTex,
+          blend,
+          effective.terrain.maskWidth,
+          effective.terrain.maskHeight,
+          outW,
+          outH,
+          (slot.scale || 1) * scale
+        );
+      }
+    }
+  }
+
+  // 3. Líquidos (imagen estática phase = 0)
+  if (vis.terrain !== false && effective.liquid && hasPaintedLiquidPixels(effective.liquid)) {
+    const liq = effective.liquid;
+    const rgba = renderLiquidToRgba(liq, undefined, 0, {
+      maskPxPerCell: liq.maskWidth / Math.max(1, effective.cols)
+    });
+    const lCanvas = document.createElement('canvas');
+    lCanvas.width = liq.maskWidth;
+    lCanvas.height = liq.maskHeight;
+    const lCtx = lCanvas.getContext('2d');
+    if (lCtx) {
+      const imgData = lCtx.createImageData(liq.maskWidth, liq.maskHeight);
+      imgData.data.set(rgba);
+      lCtx.putImageData(imgData, 0, 0);
+      ctx.drawImage(lCanvas, 0, 0, outW, outH);
+    }
+  }
+
+  // 4. Objetos exteriores (Nivel 2, debajo de paredes)
+  if (vis.objects !== false) {
+    const extObjs = (effective.objects || []).filter((o) => o.layer === 'exterior');
+    for (const obj of extObjs) {
+      const img = await loadLocalAssetImage(obj.assetRef, options.folderHandles, imageCache);
+      if (!img) continue;
+      ctx.save();
+      ctx.globalAlpha = obj.opacity ?? 1;
+      ctx.translate(obj.x * scale, obj.y * scale);
+      ctx.rotate(obj.rotationRad || 0);
+      ctx.scale(obj.flipX ? -1 : 1, obj.flipY ? -1 : 1);
+      const dw = obj.baseWidthPx * obj.scale * scale;
+      const dh = obj.baseHeightPx * obj.scale * scale;
+      ctx.drawImage(img as CanvasImageSource, -dw * 0.5, -dh * 0.5, dw, dh);
+      ctx.restore();
+    }
+  }
+
+  // 5. Suelos (pincel de suelos, casillas y patrones poligonales)
+  if (vis.floors !== false) {
+    if (effective.floorBrush?.layers?.length) {
+      for (const layerItem of effective.floorBrush.layers) {
+        const tex = await loadLocalAssetImage(layerItem.assetRef, options.folderHandles, imageCache);
+        if (tex) {
+          drawMaskedTiledLayer(
+            ctx,
+            tex,
+            layerItem.mask,
+            effective.floorBrush.maskWidth,
+            effective.floorBrush.maskHeight,
+            outW,
+            outH,
+            (layerItem.scale || 1) * scale
+          );
+        }
+      }
+    }
+
+    for (const tile of effective.floorTiles || []) {
+      const tex = await loadLocalAssetImage(tile.assetRef, options.folderHandles, imageCache);
+      if (!tex) continue;
+      ctx.save();
+      ctx.globalAlpha = tile.opacity ?? 1;
+      const tx = tile.col * effective.pixelsPerGrid * scale;
+      const ty = tile.row * effective.pixelsPerGrid * scale;
+      const ts = effective.pixelsPerGrid * scale;
+      ctx.beginPath();
+      ctx.rect(tx, ty, ts, ts);
+      ctx.clip();
+      fillTiledPattern(ctx, tex, tx, ty, ts, ts, (tile.scale || 1) * scale, tile.rotationDeg || 0);
+      ctx.restore();
+    }
+
+    for (const pat of effective.floorPatterns || []) {
+      if (!pat.points || pat.points.length < 3) continue;
+      const tex = await loadLocalAssetImage(pat.assetRef, options.folderHandles, imageCache);
+      if (!tex) continue;
+      const poly = expandShapeToPolyline(pat.points, true, pat.segmentCurves, 12);
+      const b = getPolygonBounds(poly);
+      ctx.save();
+      ctx.globalAlpha = pat.opacity ?? 1;
+      ctx.beginPath();
+      poly.forEach((pt, i) => {
+        if (i === 0) ctx.moveTo(pt.x * scale, pt.y * scale);
+        else ctx.lineTo(pt.x * scale, pt.y * scale);
+      });
+      ctx.closePath();
+      ctx.clip();
+      fillTiledPattern(
+        ctx,
+        tex,
+        b.minX * scale,
+        b.minY * scale,
+        b.width * scale,
+        b.height * scale,
+        (pat.scale || 1) * scale,
+        pat.rotationDeg || 0
+      );
+      ctx.restore();
+    }
+  }
+
+  // 6. Cuevas
+  if (vis.walls !== false && effective.caves?.contours?.length) {
+    const cave = effective.caves;
+    const slotRef = effective.terrain.slots[cave.floorSlotIndex]?.assetRef || null;
+    const floorTex = await loadLocalAssetImage(
+      cave.floorAssetRef || slotRef,
+      options.folderHandles,
+      imageCache
+    );
+    for (const loop of cave.contours) {
+      if (loop.length < 3) continue;
+      ctx.save();
+      ctx.beginPath();
+      loop.forEach((pt, i) => {
+        if (i === 0) ctx.moveTo(pt.x * scale, pt.y * scale);
+        else ctx.lineTo(pt.x * scale, pt.y * scale);
+      });
+      ctx.closePath();
+      ctx.strokeStyle = '#1c1917';
+      ctx.lineWidth = Math.max(4, effective.pixelsPerGrid * 0.24 * scale);
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+      ctx.clip();
+      if (floorTex) {
+        fillTiledPattern(ctx, floorTex, 0, 0, outW, outH, scale, 0);
+      } else {
+        ctx.fillStyle = '#44403c';
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  // 7. Paredes con textura (las paredes puras de visión sobre imagen no se pintan encima del arte)
+  if (vis.walls !== false) {
+    for (const wall of effective.walls || []) {
+      if (!wall.points || wall.points.length < 2 || !hasValidAssetRef(wall.assetRef)) continue;
+      const tex = await loadLocalAssetImage(wall.assetRef, options.folderHandles, imageCache);
+      if (!tex) continue;
+      const poly = expandShapeToPolyline(wall.points, wall.closed, wall.segmentCurves, 10);
+      drawTexturedPolylineStroke(
+        ctx,
+        poly,
+        wall.closed,
+        tex,
+        wall.thicknessPx || DEFAULT_WALL_THICKNESS_PX,
+        scale,
+        wall.opacity ?? 1
+      );
+    }
+
+    // 8. Portales con textura
+    for (const portal of effective.portals || []) {
+      if (!hasValidAssetRef(portal.assetRef)) continue;
+      const tex = await loadLocalAssetImage(portal.assetRef, options.folderHandles, imageCache);
+      if (!tex) continue;
+      const hostWall = (effective.walls || []).find((w) => w.id === portal.wallId);
+      const texW = 'naturalWidth' in tex ? tex.naturalWidth : tex.width;
+      const texH = 'naturalHeight' in tex ? tex.naturalHeight : tex.height;
+      const layout = computePortalSpriteLayout(
+        portal,
+        texW,
+        texH,
+        hostWall?.thicknessPx || DEFAULT_WALL_THICKNESS_PX
+      );
+      ctx.save();
+      ctx.translate(portal.x * scale, portal.y * scale);
+      ctx.rotate(layout.rotationRad);
+      ctx.drawImage(
+        tex as CanvasImageSource,
+        (-layout.width * scale) / 2,
+        (-layout.height * scale) / 2,
+        layout.width * scale,
+        layout.height * scale
+      );
+      ctx.restore();
+    }
+  }
+
+  // 9. Objetos interiores (Nivel 5)
+  if (vis.objects !== false) {
+    const intObjs = (effective.objects || []).filter((o) => o.layer === 'interior');
+    for (const obj of intObjs) {
+      const img = await loadLocalAssetImage(obj.assetRef, options.folderHandles, imageCache);
+      if (!img) continue;
+      ctx.save();
+      ctx.globalAlpha = obj.opacity ?? 1;
+      ctx.translate(obj.x * scale, obj.y * scale);
+      ctx.rotate(obj.rotationRad || 0);
+      ctx.scale(obj.flipX ? -1 : 1, obj.flipY ? -1 : 1);
+      const dw = obj.baseWidthPx * obj.scale * scale;
+      const dh = obj.baseHeightPx * obj.scale * scale;
+      ctx.drawImage(img as CanvasImageSource, -dw * 0.5, -dh * 0.5, dw, dh);
+      ctx.restore();
+    }
+  }
+
+  // 10. Caminos (Nivel 6)
+  for (const pathItem of effective.paths || []) {
+    if (!pathItem.points || pathItem.points.length < 2) continue;
+    const tex = await loadLocalAssetImage(pathItem.assetRef, options.folderHandles, imageCache);
+    if (!tex) continue;
+    const sampled = pathItem.segmentCurves
+      ? expandShapeToPolyline(pathItem.points, pathItem.closed, pathItem.segmentCurves, 12)
+      : samplePathSpline(pathItem.points, 10, pathItem.closed);
+    drawTexturedPolylineStroke(
+      ctx,
+      sampled,
+      pathItem.closed,
+      tex,
+      (pathItem.widthPx || 128) * (pathItem.scale || 1),
+      scale,
+      pathItem.opacity ?? 1
+    );
+  }
+
+  // 11. Renderizar tejados recortados en PNG base64 por separado (NO van en la imagen principal)
+  const roofImagesById: Record<string, string> = {};
+  if (vis.roofs !== false) {
+    for (const roof of effective.roofs || []) {
+      const pngB64 = await renderSingleRoofCroppedPngBase64(
+        roof,
+        scale,
+        options.folderHandles,
+        imageCache
+      );
+      if (pngB64) {
+        roofImagesById[roof.id] = pngB64;
+      }
+    }
+  }
+
+  const mainImageBase64 = encodeCanvasBestFormatBase64(canvas);
+  const uvttData = buildDd2vttDocument(effective, {
+    imageBase64: mainImageBase64,
+    exportPixelsPerGrid: exportPpg,
+    roofImagesById,
+    cropToContent: false, // ya se recortó en `effective`
+    layerVisibility: vis
+  });
+
+  const jsonString = JSON.stringify(uvttData);
+  const actualBytes = new Blob([jsonString]).size;
+
+  return {
+    uvttData,
+    jsonString,
+    actualBytes,
+    cols: effective.cols,
+    rows: effective.rows,
+    pixelsPerGrid: exportPpg,
+    widthPx: outW,
+    heightPx: outH,
+    wallSegmentCount: (uvttData.line_of_sight || []).reduce((acc, p) => acc + Math.max(0, p.length - 1), 0),
+    portalCount: uvttData.portals?.length || 0,
+    lightCount: uvttData.lights?.length || 0,
+    roofCount: uvttData.roofs?.length || 0
+  };
+}
+
+/**
+ * Descarga un archivo `.dd2vtt` en local en el navegador.
+ */
+export function downloadDd2vttFile(jsonString: string, mapName: string): void {
+  const safeName = (mapName || 'mapa')
+    .trim()
+    .replace(/[^a-zA-Z0-9áéíóúÁÉÍÓÚñÑ_\-\s]/g, '')
+    .replace(/\s+/g, '_') || 'mapa';
+  const blob = new Blob([jsonString], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${safeName}.dd2vtt`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

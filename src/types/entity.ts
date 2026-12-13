@@ -160,6 +160,17 @@ export interface MapLight {
   rotation?: number;
 }
 
+export interface MapRoof {
+  id: string;
+  name?: string;
+  /** Contorno cerrado del tejado en píxeles locales del mapa. */
+  contour: Point2D[];
+  /** Imagen PNG en base64 o data URL del tejado recortado a su bounding box. */
+  image: string;
+  /** Si el máster ocultó manualmente este tejado (sincronizado con jugadores/TV). */
+  manualHidden?: boolean;
+}
+
 export interface MapData {
   pixelsPerGrid: number;
   gridWidth: number;
@@ -167,6 +178,7 @@ export interface MapData {
   walls: MapWall[];
   portals: MapPortal[];
   lights: MapLight[];
+  roofs?: MapRoof[];
 }
 
 export interface EntityFilters {
