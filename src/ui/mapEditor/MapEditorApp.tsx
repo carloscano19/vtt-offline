@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Check,
+  Download,
   Eye,
   FilePlus2,
   FolderOpen,
@@ -154,6 +155,9 @@ import {
 import { MapEditorToolsPanel } from './MapEditorToolsPanel';
 import { MapSizeModal, MyEditorMapsModal, NewEditorMapModal } from './EditorMapsModal';
 import { GlobalEditorSearchModal } from './GlobalEditorSearchModal';
+import { ExportDd2vttModal } from './ExportDd2vttModal';
+import { importEditorDd2vttToLibrary } from '../../modules/import/mapEditorToLibraryBridge';
+import type { RenderedDd2vttExportResult } from '../../modules/mapEditor/dd2vttExporter';
 import type { GlobalSearchResultItem } from '../../modules/mapEditor/globalEditorSearch';
 
 /**
@@ -181,6 +185,7 @@ export const MapEditorApp: React.FC = () => {
   const [myMapsModalOpen, setMyMapsModalOpen] = useState(false);
   const [mapSizeModalOpen, setMapSizeModalOpen] = useState(false);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
   // Biblioteca avanzada plegada por defecto (se abre desde la barra de niveles o el panel contextual)
   const [leftPanelCollapsed, setLeftPanelCollapsed] = useState(true);
   const [rightPanelCollapsed, setRightPanelCollapsed] = useState(false);
@@ -2168,6 +2173,18 @@ export const MapEditorApp: React.FC = () => {
             )}
           </span>
 
+          {mapDoc && (
+            <button
+              type="button"
+              onClick={() => setExportModalOpen(true)}
+              title="Exportar a .dd2vtt o añadir a la Biblioteca del VTT para jugar este mapa"
+              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden md:inline">Exportar / Jugar</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={async () => {
@@ -2520,6 +2537,36 @@ export const MapEditorApp: React.FC = () => {
         onClose={() => setGlobalSearchOpen(false)}
         onSelectResult={handleSelectGlobalSearchResult}
       />
+      {mapDoc && (
+        <ExportDd2vttModal
+          isOpen={exportModalOpen}
+          mapDoc={mapDoc}
+          folderHandles={folderHandles}
+          layerVisibility={layerVisibility}
+          onClose={() => setExportModalOpen(false)}
+          onPlayMapExported={async (
+            exported: RenderedDd2vttExportResult,
+            mode: 'check' | 'replace' | 'copy'
+          ) => {
+            const res = await importEditorDd2vttToLibrary({
+              editorMapId: mapDoc.id,
+              mapName: mapDoc.name,
+              dd2vttJson: exported.jsonString,
+              mode
+            });
+            if (res.status === 'conflict') {
+              return { status: 'conflict' as const, existingName: res.existingName };
+            }
+            showNotice(
+              res.replaced
+                ? `Mapa «${res.name}» actualizado en la Biblioteca del VTT. Pulsa Volver para jugarlo.`
+                : `Mapa «${res.name}» añadido a la Biblioteca del VTT. Pulsa Volver para ponerlo en partida.`
+            );
+            return { status: 'ok' as const, assetId: res.assetId };
+          }}
+          onNotice={showNotice}
+        />
+      )}
     </div>
   );
 };
