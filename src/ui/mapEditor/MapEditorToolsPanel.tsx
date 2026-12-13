@@ -30,6 +30,8 @@ import type { EditorAssetRecord } from '../../db/dexie';
 import type {
   EditorLevelId,
   EditorLightSource,
+  EditorLiquidFillMode,
+  EditorLiquidType,
   EditorMapRecord,
   EditorPathShape,
   EditorPortalKind,
@@ -141,6 +143,8 @@ export interface MapEditorToolsPanelProps {
   // Nivel 6: Agua, líquidos y Caminos
   liquidBrushSettings: LiquidBrushSettings;
   onChangeLiquidBrushSettings: (patch: Partial<LiquidBrushSettings>) => void;
+  onChangeLiquidFillMode?: (liquidType: EditorLiquidType, fillMode: EditorLiquidFillMode) => void;
+  onPickLiquidTextureAsset?: (liquidType: EditorLiquidType, asset: EditorAssetRecord) => void;
   onToggleLiquidAnimate: (animate: boolean) => void;
   onClearLiquid: () => void;
   pathSettings: PathDraftSettings;
@@ -253,6 +257,8 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
   onDeletePortal,
   liquidBrushSettings,
   onChangeLiquidBrushSettings,
+  onChangeLiquidFillMode,
+  onPickLiquidTextureAsset,
   onToggleLiquidAnimate,
   onClearLiquid,
   pathSettings,
@@ -2206,10 +2212,10 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
 
             {activeTool === 'liquid_brush' ? (
               <>
-                {/* Selector de tipo de líquido procedural (sin assets) */}
+                {/* Selector de tipo de líquido */}
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-bold text-cyan-300 uppercase tracking-wide">
-                    Tipo de líquido (sin assets)
+                    Tipo de líquido
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
                     {LIQUID_TYPES.map((lt) => {
@@ -2241,9 +2247,67 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                     })}
                   </div>
                   <p className="text-[10px] text-slate-400 leading-snug">
-                    Arrastra para pintar ríos, lagos o fosos en tiempo real · Clic derecho o Alt borra · [ y ] tamaño.
+                    Arrastra para pintar ríos, lagos o fosos en tiempo real · Tecla E alterna Goma · [ y ] tamaño.
                   </p>
                 </div>
+
+                {/* Opción Relleno: Color / Textura (terreno o patrón manteniendo borde nítido, orilla y franja clara) */}
+                {(() => {
+                  const activeLt = liquidBrushSettings.liquidType;
+                  const activeFillMode: EditorLiquidFillMode =
+                    mapDoc.liquid?.fillModes?.[activeLt] ?? 'color';
+                  const activeTexRef = mapDoc.liquid?.textureRefs?.[activeLt] ?? null;
+                  const liquidTextureCandidates = [...terrainAssets, ...patternAssets];
+                  return (
+                    <div className="space-y-2 rounded-lg bg-slate-950/75 border border-slate-800 p-2.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="font-semibold text-slate-300">Relleno</span>
+                        <div className="grid grid-cols-2 gap-1 bg-slate-900 p-0.5 rounded-md border border-slate-700">
+                          <button
+                            type="button"
+                            onClick={() => onChangeLiquidFillMode?.(activeLt, 'color')}
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer transition-colors ${
+                              activeFillMode === 'color'
+                                ? 'bg-cyan-600 text-white'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            Color
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onChangeLiquidFillMode?.(activeLt, 'texture')}
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold cursor-pointer transition-colors ${
+                              activeFillMode === 'texture'
+                                ? 'bg-cyan-600 text-white'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            Textura
+                          </button>
+                        </div>
+                      </div>
+                      {activeFillMode === 'texture' && (
+                        <div className="space-y-1.5">
+                          <p className="text-[10px] text-slate-400 leading-snug">
+                            Elige cualquier textura de terreno o patrón; conserva el borde nítido, la orilla oscura y la franja clara.
+                          </p>
+                          <ContextualAssetGrid
+                            title="Textura de relleno (Terreno / Patrón)"
+                            assets={liquidTextureCandidates}
+                            toolType="terrain"
+                            folderHandles={folderHandles}
+                            selectedRefs={activeTexRef ? [activeTexRef] : []}
+                            onSelectAsset={(asset) => onPickLiquidTextureAsset?.(activeLt, asset)}
+                            onOpenAdvancedLibrary={onOpenAdvancedLibrary}
+                            emptyHint="Conecta un pack con texturas de Terreno o Patrones en Biblioteca avanzada."
+                            maxHeightClass="max-h-44"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Controles del pincel de líquidos */}
                 <div className="space-y-2.5 rounded-lg bg-slate-950/75 border border-slate-800 p-2.5">

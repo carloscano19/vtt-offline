@@ -23,7 +23,12 @@ import { localThumbnailService } from './localThumbnailService';
 import { computeMapLineOfSightOverlay, computePortalSpriteLayout, DEFAULT_WALL_THICKNESS_PX, isFreestandingPortal } from './wallAndPortalEngine';
 import { toDd2vttLights } from './lightEngine';
 import { cropEditorMapToContent } from './mapResizeEngine';
-import { hasPaintedLiquidPixels, renderLiquidToRgba } from './liquidEngine';
+import {
+  hasPaintedLiquidPixels,
+  LIQUID_TYPES,
+  LiquidTextureSampler,
+  renderLiquidToRgba
+} from './liquidEngine';
 import { DEFAULT_LAYER_VISIBILITY } from './roofAndLayersEngine';
 import { expandShapeToPolyline } from './shapeEditingEngine';
 import { getPolygonBounds } from './floorPatternHelpers';
@@ -574,11 +579,37 @@ export async function renderEditorMapForDd2vttExport(
     }
   }
 
-  // 3. Líquidos (imagen estática phase = 0)
+  // 3. Líquidos (imagen estática phase = 0, soportando relleno por color o por textura)
   if (vis.terrain !== false && effective.liquid && hasPaintedLiquidPixels(effective.liquid)) {
     const liq = effective.liquid;
+    const liquidTextures: Partial<Record<import('../../types/mapEditor').EditorLiquidType, LiquidTextureSampler>> = {};
+    if (liq.fillModes && liq.textureRefs) {
+      for (const lt of LIQUID_TYPES) {
+        if (liq.fillModes[lt] !== 'texture') continue;
+        const ref = liq.textureRefs[lt];
+        if (!ref) continue;
+        const img = await loadLocalAssetImage(ref, options.folderHandles, imageCache);
+        if (!img) continue;
+        const nw = img.naturalWidth || img.width;
+        const nh = img.naturalHeight || img.height;
+        if (nw <= 0 || nh <= 0) continue;
+        const tScale = Math.min(1, 256 / Math.max(nw, nh));
+        const tw = Math.max(8, Math.round(nw * tScale));
+        const th = Math.max(8, Math.round(nh * tScale));
+        const tCanvas = document.createElement('canvas');
+        tCanvas.width = tw;
+        tCanvas.height = th;
+        const tCtx = tCanvas.getContext('2d', { willReadFrequently: true });
+        if (tCtx) {
+          tCtx.drawImage(img, 0, 0, tw, th);
+          const tData = tCtx.getImageData(0, 0, tw, th);
+          liquidTextures[lt] = { rgba: tData.data, width: tw, height: th };
+        }
+      }
+    }
     const rgba = renderLiquidToRgba(liq, undefined, 0, {
-      maskPxPerCell: liq.maskWidth / Math.max(1, effective.cols)
+      maskPxPerCell: liq.maskWidth / Math.max(1, effective.cols),
+      textures: liquidTextures
     });
     const lCanvas = document.createElement('canvas');
     lCanvas.width = liq.maskWidth;

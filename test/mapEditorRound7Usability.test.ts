@@ -5,6 +5,11 @@ import {
 } from '../src/modules/mapEditor/imageMapEngine';
 import { resolveBrushEraserToggle } from '../src/modules/mapEditor/editorLevels';
 import { eraseObjectsInRadius } from '../src/modules/mapEditor/objectBrushEngine';
+import {
+  applyLiquidBrushStamp,
+  createEmptyLiquidData,
+  renderLiquidToRgba
+} from '../src/modules/mapEditor/liquidEngine';
 import type { EditorObjectInstance } from '../src/types/mapEditor';
 
 /** Generador pseudoaleatorio determinista (LCG) para ruido y texturas reproducibles. */
@@ -273,5 +278,73 @@ describe('Editor de Mapas Ronda 7 — Pincel / Goma y tecla E en todos los pince
     const res = eraseObjectsInRadius(objs, 105, 105, 80, 'exterior');
     expect(res.removedCount).toBe(1);
     expect(res.objects.map((o) => o.id)).toEqual(['tree-far', 'table-interior']);
+  });
+});
+
+describe('Editor de Mapas Ronda 7 — Líquidos con relleno de Textura', () => {
+  it('usa la textura elegida como relleno manteniendo borde nítido, orilla oscura y franja clara', () => {
+    const liq = createEmptyLiquidData(6, 6);
+    liq.fillModes = { water: 'texture' };
+    liq.textureRefs = {
+      water: { folderId: 'pack1', relativePath: 'textures/terrain/water_tiles.png' }
+    };
+    const cx = Math.floor(liq.maskWidth / 2);
+    const cy = Math.floor(liq.maskHeight / 2);
+    const radius = 48;
+    applyLiquidBrushStamp(liq, {
+      cx,
+      cy,
+      radiusMaskPx: radius,
+      liquidType: 'water',
+      hardness: 1,
+      opacity: 1,
+      mode: 'paint'
+    });
+
+    // Textura sintética morada/magenta bien distinguible del azul plano (#3a8fc4)
+    const texW = 16;
+    const texH = 16;
+    const texRgba = new Uint8ClampedArray(texW * texH * 4);
+    for (let i = 0; i < texW * texH; i++) {
+      texRgba[i * 4] = 180;
+      texRgba[i * 4 + 1] = 40;
+      texRgba[i * 4 + 2] = 160;
+      texRgba[i * 4 + 3] = 255;
+    }
+
+    const rgba = renderLiquidToRgba(liq, undefined, 0, {
+      maskPxPerCell: liq.maskWidth / 6,
+      textures: {
+        water: { rgba: texRgba, width: texW, height: texH }
+      }
+    });
+
+    const getPx = (x: number, y: number) => {
+      const o = (y * liq.maskWidth + x) * 4;
+      return { r: rgba[o], g: rgba[o + 1], b: rgba[o + 2], a: rgba[o + 3] };
+    };
+
+    // 1. Fuera del círculo -> transparente (borde nítido)
+    expect(getPx(2, 2).a).toBe(0);
+
+    // 2. Centro profundo -> muestra el color de la textura (R ~180, G ~40, B ~160), no el azul plano (58, 143, 196)
+    const center = getPx(cx, cy);
+    expect(center.a).toBeGreaterThan(200);
+    expect(center.r).toBeGreaterThan(150);
+    expect(center.g).toBeLessThan(95);
+    expect(center.b).toBeGreaterThan(140);
+
+    // 3. Orilla oscura justo en el borde exterior del disco
+    const edgePx = getPx(cx + radius - 1, cy);
+    expect(edgePx.a).toBeGreaterThan(100);
+    expect(edgePx.r).toBeLessThan(110);
+
+    // 4. Franja interior más clara (~5 px hacia dentro desde el borde) más luminosa que la orilla y que el relleno base
+    const shallowPx = getPx(cx + radius - 5, cy);
+    const centerLum = center.r + center.g + center.b;
+    const shallowLum = shallowPx.r + shallowPx.g + shallowPx.b;
+    const edgeLum = edgePx.r + edgePx.g + edgePx.b;
+    expect(shallowLum).toBeGreaterThan(edgeLum + 80);
+    expect(shallowLum).toBeGreaterThan(centerLum + 20);
   });
 });

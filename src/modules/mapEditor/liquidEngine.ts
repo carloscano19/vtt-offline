@@ -11,7 +11,9 @@
  */
 
 import type {
+  EditorAssetRef,
   EditorLiquidData,
+  EditorLiquidFillMode,
   EditorLiquidType
 } from '../../types/mapEditor';
 import type { DirtyMaskRect } from './terrainBrushEngine';
@@ -157,10 +159,20 @@ export function cloneLiquidData(
       masks[t] = new Uint8Array(buf);
     }
   }
+  const fillModes: Partial<Record<EditorLiquidType, EditorLiquidFillMode>> | undefined =
+    data.fillModes ? { ...data.fillModes } : undefined;
+  const textureRefs: Partial<Record<EditorLiquidType, EditorAssetRef | null>> | undefined =
+    data.textureRefs
+      ? Object.fromEntries(
+          Object.entries(data.textureRefs).map(([k, v]) => [k, v ? { ...v } : null])
+        )
+      : undefined;
   return {
     maskWidth: data.maskWidth,
     maskHeight: data.maskHeight,
     masks,
+    ...(fillModes ? { fillModes } : {}),
+    ...(textureRefs ? { textureRefs } : {}),
     animateInEditor: data.animateInEditor !== false
   };
 }
@@ -484,18 +496,30 @@ function subtleSurfaceTextureNoise(x: number, y: number): number {
   return lerp(lerp(n00, n10, sx), lerp(n01, n11, sx), sy);
 }
 
+export interface LiquidTextureSampler {
+  rgba: Uint8ClampedArray | Uint8Array;
+  width: number;
+  height: number;
+  /** Tamaño en píxeles de máscara de una repetición completa de la textura (por defecto ~2 casillas). */
+  tileMaskPx?: number;
+}
+
 /**
  * Rasteriza los líquidos al estilo Dungeondraft / Forgotten Adventures:
  * 1. Borde exterior nítido con antialiasing de ~1 px (sin difuminado).
  * 2. Línea oscura de orilla (`~1.6` px de máscara ≈ 2-4 px en pantalla).
  * 3. Franja interior más clara de `~0.3` casillas (`~9.6` px de máscara) pegada a la orilla.
- * 4. Relleno interior de color plano (`#3a8fc4` en agua) + ondas sutiles + textura ligera (~85 % opacidad).
+ * 4. Relleno interior de color plano (`#3a8fc4` en agua) o textura en mosaico (si fillMode === 'texture'),
+ *    manteniendo siempre borde nítido, orilla oscura y franja clara.
  */
 export function renderLiquidToRgba(
   data: EditorLiquidData,
   outRgba?: Uint8ClampedArray,
   phaseRad = 0,
-  options?: { maskPxPerCell?: number }
+  options?: {
+    maskPxPerCell?: number;
+    textures?: Partial<Record<EditorLiquidType, LiquidTextureSampler>>;
+  }
 ): Uint8ClampedArray {
   const { maskWidth, maskHeight } = data;
   const total = maskWidth * maskHeight;
@@ -558,25 +582,56 @@ export function renderLiquidToRgba(
       const dPx = bestItem.distPx[idx];
       const { outlineRgb, shallowRgb, fillRgb, waveRgb, bodyOpacity } = bestItem.preset;
 
-      // 1. Selección nítida de banda: línea oscura de orilla -> franja clara (~0.3 casillas) -> relleno plano
+      // Si el líquido está en modo 'texture' y hay sampler disponible, muestrear mosaico sin costuras
+      const useTexture =
+        data.fillModes?.[bestItem.type] === 'texture' &&
+        Boolean(options?.textures?.[bestItem.type]) &&
+        (options?.textures?.[bestItem.type]?.width ?? 0) > 0 &&
+        (options?.textures?.[bestItem.type]?.height ?? 0) > 0;
+
+      let baseFillR = fillRgb[0];
+      let baseFillG = fillRgb[1];
+      let baseFillB = fillRgb[2];
+      let baseShallowR = shallowRgb[0];
+      let baseShallowG = shallowRgb[1];
+      let baseShallowB = shallowRgb[2];
+
+      if (useTexture) {
+        const tex = options!.textures![bestItem.type]!;
+        const tileMaskPx = Math.max(8, tex.tileMaskPx ?? pxPerCell * 2);
+        const u = ((x / tileMaskPx) % 1 + 1) % 1;
+        const v = ((y / tileMaskPx) % 1 + 1) % 1;
+        const tx = Math.min(tex.width - 1, Math.floor(u * tex.width));
+        const ty = Math.min(tex.height - 1, Math.floor(v * tex.height));
+        const tOff = (ty * tex.width + tx) * 4;
+        baseFillR = tex.rgba[tOff];
+        baseFillG = tex.rgba[tOff + 1];
+        baseFillB = tex.rgba[tOff + 2];
+        // Franja clara de aguas poco profundas aclarando la textura hacia el tono shallow del líquido
+        baseShallowR = lerp(baseFillR, Math.max(shallowRgb[0], Math.min(255, baseFillR + 55)), 0.48);
+        baseShallowG = lerp(baseFillG, Math.max(shallowRgb[1], Math.min(255, baseFillG + 55)), 0.48);
+        baseShallowB = lerp(baseFillB, Math.max(shallowRgb[2], Math.min(255, baseFillB + 55)), 0.48);
+      }
+
+      // 1. Selección nítida de banda: línea oscura de orilla -> franja clara (~0.3 casillas) -> relleno
       let r: number;
       let g: number;
       let b: number;
 
       if (dPx <= outlineWidthPx + 0.45) {
         const tToShallow = smoothstep(outlineWidthPx - 0.35, outlineWidthPx + 0.45, dPx);
-        r = lerp(outlineRgb[0], shallowRgb[0], tToShallow);
-        g = lerp(outlineRgb[1], shallowRgb[1], tToShallow);
-        b = lerp(outlineRgb[2], shallowRgb[2], tToShallow);
+        r = lerp(outlineRgb[0], baseShallowR, tToShallow);
+        g = lerp(outlineRgb[1], baseShallowG, tToShallow);
+        b = lerp(outlineRgb[2], baseShallowB, tToShallow);
       } else if (dPx <= shallowInnerEndPx + 0.8) {
         const tToFill = smoothstep(shallowInnerEndPx - 0.8, shallowInnerEndPx + 0.8, dPx);
-        r = lerp(shallowRgb[0], fillRgb[0], tToFill);
-        g = lerp(shallowRgb[1], fillRgb[1], tToFill);
-        b = lerp(shallowRgb[2], fillRgb[2], tToFill);
+        r = lerp(baseShallowR, baseFillR, tToFill);
+        g = lerp(baseShallowG, baseFillG, tToFill);
+        b = lerp(baseShallowB, baseFillB, tToFill);
       } else {
-        r = fillRgb[0];
-        g = fillRgb[1];
-        b = fillRgb[2];
+        r = baseFillR;
+        g = baseFillG;
+        b = baseFillB;
       }
 
       // 2. Solo dentro del agua (fuera de la línea oscura de orilla): patrón sutil de ondas + textura ligera
@@ -593,18 +648,21 @@ export function renderLiquidToRgba(
           Math.cos(y * 0.17 - Math.cos(x * 0.1) * 1.2 - p2);
         const crestLine = wavePhase > 0.72 ? ((wavePhase - 0.72) / 0.28) * 0.2 : 0;
 
-        const waveAmt = Math.min(0.28, shoreLine + crestLine);
+        const waveScale = useTexture ? 0.45 : 1;
+        const waveAmt = Math.min(0.28, shoreLine + crestLine) * waveScale;
         if (waveAmt > 0) {
           r = lerp(r, waveRgb[0], waveAmt);
           g = lerp(g, waveRgb[1], waveAmt);
           b = lerp(b, waveRgb[2], waveAmt);
         }
 
-        // Textura ligera orgánica (±4 niveles RGB) para evitar apariencia plástica
-        const grain = subtleSurfaceTextureNoise(x, y) * 4.2;
-        r += grain;
-        g += grain;
-        b += grain;
+        if (!useTexture) {
+          // Textura ligera orgánica (±4 niveles RGB) para evitar apariencia plástica en color plano
+          const grain = subtleSurfaceTextureNoise(x, y) * 4.2;
+          r += grain;
+          g += grain;
+          b += grain;
+        }
       }
 
       const outOff = idx * 4;

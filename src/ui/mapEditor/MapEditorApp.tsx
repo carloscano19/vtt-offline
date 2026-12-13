@@ -1126,6 +1126,43 @@ export const MapEditorApp: React.FC = () => {
     scheduleAutosave(nextDoc);
   };
 
+  const handleChangeLiquidFillMode = (
+    liquidType: import('../../types/mapEditor').EditorLiquidType,
+    fillMode: import('../../types/mapEditor').EditorLiquidFillMode
+  ) => {
+    if (!mapDoc) return;
+    pushUndoSnapshot();
+    const nextLiq = cloneLiquidData(mapDoc.liquid, mapDoc.cols, mapDoc.rows);
+    nextLiq.fillModes = { ...(nextLiq.fillModes || {}), [liquidType]: fillMode };
+    const nextDoc: EditorMapRecord = { ...mapDoc, liquid: nextLiq };
+    setMapDoc(nextDoc);
+    setLiquidRevision((r) => r + 1);
+    scheduleAutosave(nextDoc);
+  };
+
+  const handlePickLiquidTextureAsset = (
+    liquidType: import('../../types/mapEditor').EditorLiquidType,
+    asset: EditorAssetRecord
+  ) => {
+    if (!mapDoc) return;
+    pushUndoSnapshot();
+    const nextLiq = cloneLiquidData(mapDoc.liquid, mapDoc.cols, mapDoc.rows);
+    nextLiq.fillModes = { ...(nextLiq.fillModes || {}), [liquidType]: 'texture' };
+    nextLiq.textureRefs = {
+      ...(nextLiq.textureRefs || {}),
+      [liquidType]: {
+        folderId: asset.folderId,
+        relativePath: asset.relativePath,
+        name: asset.cleanName
+      }
+    };
+    const nextDoc: EditorMapRecord = { ...mapDoc, liquid: nextLiq };
+    setMapDoc(nextDoc);
+    setLiquidRevision((r) => r + 1);
+    scheduleAutosave(nextDoc);
+    showNotice(`Textura «${asset.cleanName}» asignada al relleno del líquido.`);
+  };
+
   const handleClearLiquid = () => {
     if (!mapDoc) return;
     pushUndoSnapshot();
@@ -2546,6 +2583,8 @@ export const MapEditorApp: React.FC = () => {
             onChangeLiquidBrushSettings={(patch) =>
               setLiquidBrushSettings((prev) => ({ ...prev, ...patch }))
             }
+            onChangeLiquidFillMode={handleChangeLiquidFillMode}
+            onPickLiquidTextureAsset={handlePickLiquidTextureAsset}
             onToggleLiquidAnimate={handleToggleLiquidAnimate}
             onClearLiquid={handleClearLiquid}
             pathSettings={pathSettings}

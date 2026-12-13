@@ -196,11 +196,17 @@ export interface EditorFloorBrushData {
 
 export type EditorLiquidType = 'water' | 'lava' | 'acid' | 'quicksand';
 
+export type EditorLiquidFillMode = 'color' | 'texture';
+
 export interface EditorLiquidData {
   maskWidth: number;
   maskHeight: number;
-  /** Máscaras de opacidad (0..255 por píxel) por tipo de líquido (generado por código, sin assets). */
+  /** Máscaras de opacidad (0..255 por píxel) por tipo de líquido. */
   masks: Partial<Record<EditorLiquidType, Uint8Array>>;
+  /** Modo de relleno por tipo de líquido: 'color' (por defecto) o 'texture'. */
+  fillModes?: Partial<Record<EditorLiquidType, EditorLiquidFillMode>>;
+  /** Textura de terreno o patrón elegida para rellenar cada tipo de líquido cuando fillMode === 'texture'. */
+  textureRefs?: Partial<Record<EditorLiquidType, EditorAssetRef | null>>;
   /** Animación suave de ondas/brillo en el editor (al exportar se renderiza estático). */
   animateInEditor: boolean;
 }

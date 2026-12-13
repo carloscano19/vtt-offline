@@ -168,6 +168,8 @@ import {
   createEmptyLiquidData,
   hasPaintedLiquidPixels,
   LIQUID_PRESETS,
+  LIQUID_TYPES,
+  LiquidTextureSampler,
   renderLiquidToRgba,
   worldToLiquidMaskCoords
 } from '../../modules/mapEditor/liquidEngine';
@@ -1565,8 +1567,31 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       liquidRuntimeRef.current = rt;
     }
 
+    const textures: Partial<Record<EditorLiquidType, LiquidTextureSampler>> = {};
+    if (liq.fillModes && liq.textureRefs) {
+      for (const lt of LIQUID_TYPES) {
+        if (liq.fillModes[lt] !== 'texture') continue;
+        const ref = liq.textureRefs[lt];
+        if (!ref) continue;
+        const cached = localEditorTextureLoader.getCachedRgbaSamplerSync(ref);
+        if (cached) {
+          textures[lt] = cached;
+        } else {
+          localEditorTextureLoader
+            .loadRgbaSampler(ref, folderHandlesRef.current)
+            .then((loaded) => {
+              if (loaded) {
+                redrawLiquidSurface(doc.liquid?.animateInEditor ? liquidPhaseRef.current : 0);
+              }
+            })
+            .catch(() => {});
+        }
+      }
+    }
+
     renderLiquidToRgba(liq, rt.imageData.data, phaseRad, {
-      maskPxPerCell: liq.maskWidth / Math.max(1, doc.cols)
+      maskPxPerCell: liq.maskWidth / Math.max(1, doc.cols),
+      textures
     });
     rt.ctx.putImageData(rt.imageData, 0, 0);
     rt.texture.source.update();
