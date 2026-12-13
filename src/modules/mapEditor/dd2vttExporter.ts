@@ -590,8 +590,8 @@ export async function renderEditorMapForDd2vttExport(
         if (!ref) continue;
         const img = await loadLocalAssetImage(ref, options.folderHandles, imageCache);
         if (!img) continue;
-        const nw = img.naturalWidth || img.width;
-        const nh = img.naturalHeight || img.height;
+        const nw = 'naturalWidth' in img ? img.naturalWidth || img.width : img.width;
+        const nh = 'naturalHeight' in img ? img.naturalHeight || img.height : img.height;
         if (nw <= 0 || nh <= 0) continue;
         const tScale = Math.min(1, 256 / Math.max(nw, nh));
         const tw = Math.max(8, Math.round(nw * tScale));
