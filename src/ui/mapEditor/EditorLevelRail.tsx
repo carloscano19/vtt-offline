@@ -127,7 +127,7 @@ export const EditorLevelRail: React.FC<EditorLevelRailProps> = ({
               </span>
 
               <Icon className="w-5 h-5 shrink-0 mt-1" />
-              <span className="text-[10px] font-semibold leading-tight text-center truncate w-full">
+              <span className="text-[10px] font-semibold leading-[1.1] text-center break-words w-full">
                 {lvl.shortName}
               </span>
             </button>

@@ -1,6 +1,6 @@
 /**
  * editorLevels.ts — Definición de los 7 niveles de trabajo de abajo arriba del Editor de Mapas:
- *   1 Terreno · 2 Atrezzo exterior · 3 Suelos · 4 Paredes y puertas · 5 Atrezzo interior · 6 Agua y caminos · 7 Luces
+ *   1 Terreno · 2 Atrezzo exterior · 3 Suelos · 4 Paredes y puertas · 5 Atrezzo interior · 6 Caminos y agua · 7 Luces
  *
  * Incluye:
  * - Atajos 1–7 y mapeo herramienta ↔ nivel.
@@ -70,8 +70,8 @@ export const EDITOR_LEVELS: readonly EditorLevelDefinition[] = [
   },
   {
     id: 6,
-    shortName: 'Caminos',
-    title: '6. Agua y caminos',
+    shortName: 'Caminos y agua',
+    title: '6. Caminos y agua',
     helpLine: 'Traza caminos, senderos y cursos de agua',
     defaultTool: 'path_draw',
     assetToolType: 'path'

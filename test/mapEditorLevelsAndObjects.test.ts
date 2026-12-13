@@ -86,7 +86,7 @@ describe('Editor de Mapas — Rediseño por 7 niveles, Pincel de Objetos y Suelo
       [3, '3. Suelos'],
       [4, '4. Paredes y puertas'],
       [5, '5. Atrezzo interior'],
-      [6, '6. Agua y caminos'],
+      [6, '6. Caminos y agua'],
       [7, '7. Luces']
     ]);
 

@@ -3,7 +3,10 @@ import {
   computeGridCalibrationFromDimensions,
   detectGridFromImageRgba
 } from '../src/modules/mapEditor/imageMapEngine';
-import { resolveBrushEraserToggle } from '../src/modules/mapEditor/editorLevels';
+import {
+  getLevelDefinition,
+  resolveBrushEraserToggle
+} from '../src/modules/mapEditor/editorLevels';
 import { eraseObjectsInRadius } from '../src/modules/mapEditor/objectBrushEngine';
 import {
   applyLiquidBrushStamp,
@@ -346,5 +349,13 @@ describe('Editor de Mapas Ronda 7 — Líquidos con relleno de Textura', () => {
     const edgeLum = edgePx.r + edgePx.g + edgePx.b;
     expect(shallowLum).toBeGreaterThan(edgeLum + 80);
     expect(shallowLum).toBeGreaterThan(centerLum + 20);
+  });
+});
+
+describe('Editor de Mapas Ronda 7 — Nivel 6 renombrado', () => {
+  it('el nivel 6 en la barra izquierda se llama "Caminos y agua"', () => {
+    const lvl6 = getLevelDefinition(6);
+    expect(lvl6.shortName).toBe('Caminos y agua');
+    expect(lvl6.title).toBe('6. Caminos y agua');
   });
 });
