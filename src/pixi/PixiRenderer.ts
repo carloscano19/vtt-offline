@@ -3,6 +3,7 @@ import { ShockwaveFilter } from 'pixi-filters';
 import { GameState, RulerState } from '../types/game';
 import { Point2D } from '../types/entity';
 import { MapsLayer } from './layers/MapsLayer';
+import { RoofsLayer } from './layers/RoofsLayer';
 import { DebugVttLayer } from './layers/DebugVttLayer';
 import { GridLayer } from './layers/GridLayer';
 import { TokensLayer } from './layers/TokensLayer';
@@ -56,6 +57,7 @@ export class PixiRenderer {
   public worldContainer!: Container;
 
   public mapsLayer!: MapsLayer;
+  public roofsLayer!: RoofsLayer;
   public debugVttLayer!: DebugVttLayer;
   public gridLayer!: GridLayer;
   public doorsLayer!: DoorsLayer;
@@ -193,6 +195,11 @@ export class PixiRenderer {
       this.doorsLayer = new DoorsLayer(this.isMaster);
       this.doorsLayer.label = 'DoorsLayer';
       this.worldContainer.addChild(this.doorsLayer);
+
+      // 4b. Capa de Tejados ocultables (encima del mapa y por debajo de las fichas; solo actúa si hay roofs)
+      this.roofsLayer = new RoofsLayer(this.isMaster);
+      this.roofsLayer.label = 'RoofsLayer';
+      this.worldContainer.addChild(this.roofsLayer);
 
       // 5. Capa compartida de tablero (Tokens, Objetos, Efectos y Trampas ordenados por zIndex real)
       this.playfieldLayer = new Container();
@@ -778,6 +785,7 @@ export class PixiRenderer {
 
     // Sincronizar capas
     this.mapsLayer.syncEntities(game.entities);
+    this.roofsLayer.syncEntities(game.entities);
     this.debugVttLayer.update(game.entities, showDebugOverlay && !isPlayerPreview);
 
     // Vista de jugadores con niebla: la cuadrícula queda por debajo de la niebla y

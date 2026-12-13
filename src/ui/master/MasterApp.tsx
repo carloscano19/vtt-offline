@@ -24,6 +24,7 @@ import { AuthModal } from './components/AuthModal';
 import { LockScreen } from './components/LockScreen';
 import { CreditsModal } from './components/CreditsModal';
 import { FpsCounter } from './components/FpsCounter';
+import { MapRoofsControl } from './components/MapRoofsControl';
 import { TokenStatusesModal } from './components/TokenStatusesModal';
 import { ToastContainer } from './components/ToastContainer';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
@@ -312,6 +313,7 @@ export const MasterApp: React.FC = () => {
           <CanvasErrorBoundary fallbackTitle="Error en el tablero del Máster">
             <PixiCanvas isMaster={true} />
           </CanvasErrorBoundary>
+          <MapRoofsControl />
 
           {/* Indicador discreto de versión en esquina inferior izquierda del tablero */}
           <button
