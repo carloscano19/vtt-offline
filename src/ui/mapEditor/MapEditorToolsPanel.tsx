@@ -426,7 +426,7 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
     <aside
       aria-label={`Panel del nivel ${levelDef.title}`}
       style={{ overflowX: 'clip', overscrollBehavior: 'none', touchAction: 'pan-y' }}
-      className="w-[280px] xl:w-[300px] 2xl:w-[324px] max-w-[34vw] min-w-[240px] h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden shrink-0 text-xs text-slate-200 select-none"
+      className="w-[268px] xl:w-[292px] 2xl:w-[320px] max-w-[28vw] min-w-[228px] h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden shrink-0 text-xs text-slate-200 select-none"
     >
       {/* Cabecera contextual del nivel activo o capa Tejados */}
       <div className="px-3 py-2 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">

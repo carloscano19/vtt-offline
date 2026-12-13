@@ -566,7 +566,7 @@ export const LocalAssetExplorer: React.FC<LocalAssetExplorerProps> = ({
     <aside
       aria-label="Explorador de assets locales"
       style={{ overflowX: 'clip', overscrollBehavior: 'none', touchAction: 'pan-y' }}
-      className="w-[272px] xl:w-[292px] 2xl:w-[340px] max-w-[34vw] min-w-[230px] h-full bg-slate-900 border-r border-slate-800 flex flex-col overflow-hidden shrink-0"
+      className="w-[252px] xl:w-[280px] 2xl:w-[324px] max-w-[28vw] min-w-[216px] h-full bg-slate-900 border-r border-slate-800 flex flex-col overflow-hidden shrink-0"
     >
       {/* Cabecera de almacenamiento estrictamente local */}
       <div className="px-2.5 py-2 bg-slate-950/90 border-b border-slate-800 space-y-2 shrink-0">

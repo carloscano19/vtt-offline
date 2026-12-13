@@ -687,6 +687,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   wandToleranceRef.current = wandTolerance;
 
   const cameraRef = useRef({ x: 0, y: 0, zoom: 0.15 });
+  const lastViewportSizeRef = useRef<{ w: number; h: number } | null>(null);
   const spaceRef = useRef(false);
   const shiftRef = useRef(false);
   const altRef = useRef(false);
@@ -948,6 +949,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       x: (vw - mapW * zoom) / 2,
       y: (vh - mapH * zoom) / 2
     };
+    lastViewportSizeRef.current = { w: Math.floor(vw), h: Math.floor(vh) };
     applyCameraTransform();
   }, [applyCameraTransform]);
 
@@ -2725,6 +2727,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
         host.innerHTML = '';
         host.appendChild(app.canvas);
+        app.canvas.style.position = 'absolute';
+        app.canvas.style.inset = '0';
         app.canvas.style.display = 'block';
         app.canvas.style.width = '100%';
         app.canvas.style.height = '100%';
@@ -2867,20 +2871,42 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         setPixiReady(true);
         fitMapToView();
 
-        // Sincronizar renderer PixiJS cuando el contenedor cambia de tamaño (abrir/cerrar Biblioteca avanzada,
-        // plegar paneles laterales o redimensionar la ventana): Pixi `resizeTo` solo escucha `window.resize`.
+        // Sincronizar renderer PixiJS y encuadre del espacio libre cuando el contenedor cambia de tamaño
+        // (abrir/cerrar Biblioteca avanzada, plegar paneles laterales o redimensionar la ventana).
         if (typeof ResizeObserver !== 'undefined') {
           resizeObserver = new ResizeObserver(() => {
             if (destroyed || !appRef.current || !hostRef.current) return;
             const w = Math.floor(hostRef.current.clientWidth);
             const h = Math.floor(hostRef.current.clientHeight);
             if (w <= 0 || h <= 0) return;
+            const prev = lastViewportSizeRef.current;
             try {
               appRef.current.resize();
             } catch {
               // ignore
             }
-            applyCameraTransform();
+            if (prev && (prev.w !== w || prev.h !== h)) {
+              const doc = mapDocRef.current;
+              const mapW = doc.cols * doc.pixelsPerGrid;
+              const mapH = doc.rows * doc.pixelsPerGrid;
+              const cam = cameraRef.current;
+              const wasFittedInPrev =
+                mapW * cam.zoom <= prev.w + 20 && mapH * cam.zoom <= prev.h + 20;
+              if (wasFittedInPrev) {
+                fitMapToView();
+              } else {
+                cameraRef.current = {
+                  ...cam,
+                  x: cam.x + (w - prev.w) / 2,
+                  y: cam.y + (h - prev.h) / 2
+                };
+                lastViewportSizeRef.current = { w, h };
+                applyCameraTransform();
+              }
+            } else {
+              lastViewportSizeRef.current = { w, h };
+              applyCameraTransform();
+            }
             redrawLineOfSightOverlay();
             redrawOverlay();
           });
@@ -7146,7 +7172,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       <div
         ref={hostRef}
         aria-label="Lienzo PixiJS del editor de mapas"
-        className="w-full h-full overflow-hidden"
+        className="relative w-full h-full min-w-0 overflow-hidden"
       />
 
       {/* Info discreta superior */}
@@ -7656,50 +7682,50 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         </div>
       )}
 
-      {/* Guía de primeros pasos compacta y discreta en esquina inferior izquierda (no tapa el lienzo) */}
-      {firstStepsGuide?.visible && blockedFolders.length === 0 && (
-        <div
-          role="region"
-          aria-label="Guía de primeros pasos"
-          onPointerDown={(e) => e.stopPropagation()}
-          className="absolute bottom-3 left-3 z-20 max-w-[360px] rounded-full bg-slate-950/88 border border-sky-500/45 px-2.5 py-1 shadow-lg text-slate-100 flex items-center gap-1.5 text-[10px]"
-        >
-          <Sparkles className="w-3 h-3 text-sky-400 shrink-0" />
-          <span className="font-mono text-sky-300 font-bold shrink-0">
-            {firstStepsGuide.stepNumber}/5
-          </span>
-          <span className="truncate text-slate-200" title={firstStepsGuide.message}>
-            {firstStepsGuide.message}
-          </span>
-          {onSelectLevel && (
-            <button
-              type="button"
-              onClick={() => onSelectLevel(firstStepsGuide.suggestedLevel)}
-              className="px-1.5 py-0.5 rounded-full bg-sky-600/85 hover:bg-sky-500 text-white text-[10px] font-semibold cursor-pointer shrink-0 transition-colors"
-            >
-              {firstStepsGuide.ctaLabel}
-            </button>
-          )}
-          {onDismissFirstStepsGuide && (
-            <button
-              type="button"
-              onClick={onDismissFirstStepsGuide}
-              aria-label="Cerrar guía de primeros pasos"
-              title="No mostrar más"
-              className="p-0.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer shrink-0"
-            >
-              <X className="w-3 h-3" />
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* Controles inferiores: Imán, Líneas de visión, Cuadrícula, Rueda/2 dedos, Zoom y Encajar mapa */}
+      {/* Zona inferior apilada: la píldora de "Primeros pasos" va siempre en una fila superior sin tapar nunca la barra inferior */}
       <div
-        className="absolute bottom-3 right-3 left-3 flex flex-wrap items-center justify-end gap-1.5 pointer-events-none"
+        className="absolute bottom-3 right-3 left-3 z-20 flex flex-col gap-1.5 pointer-events-none"
       >
+        {firstStepsGuide?.visible && blockedFolders.length === 0 && (
+          <div
+            role="region"
+            aria-label="Guía de primeros pasos"
+            onPointerDown={(e) => e.stopPropagation()}
+            className="pointer-events-auto self-start max-w-[min(380px,100%)] rounded-full bg-slate-950/92 border border-sky-500/45 px-2.5 py-1 shadow-lg text-slate-100 flex items-center gap-1.5 text-[10px]"
+          >
+            <Sparkles className="w-3 h-3 text-sky-400 shrink-0" />
+            <span className="font-mono text-sky-300 font-bold shrink-0">
+              {firstStepsGuide.stepNumber}/5
+            </span>
+            <span className="truncate text-slate-200" title={firstStepsGuide.message}>
+              {firstStepsGuide.message}
+            </span>
+            {onSelectLevel && (
+              <button
+                type="button"
+                onClick={() => onSelectLevel(firstStepsGuide.suggestedLevel)}
+                className="px-1.5 py-0.5 rounded-full bg-sky-600/85 hover:bg-sky-500 text-white text-[10px] font-semibold cursor-pointer shrink-0 transition-colors"
+              >
+                {firstStepsGuide.ctaLabel}
+              </button>
+            )}
+            {onDismissFirstStepsGuide && (
+              <button
+                type="button"
+                onClick={onDismissFirstStepsGuide}
+                aria-label="Cerrar guía de primeros pasos"
+                title="No mostrar más"
+                className="p-0.5 rounded-full hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer shrink-0"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Controles inferiores: Seleccionar, Imán, Oscuridad, Visión, Cuadrícula, Rueda/2 dedos, Zoom y Encajar mapa */}
         <div
-          className="pointer-events-auto flex flex-wrap items-center gap-1 bg-slate-900/92 border border-slate-700 rounded-lg px-2 py-1.5 shadow-xl text-xs text-slate-200"
+          className="pointer-events-auto self-end flex flex-wrap items-center gap-1 bg-slate-900/92 border border-slate-700 rounded-lg px-2 py-1.5 shadow-xl text-xs text-slate-200 max-w-full"
           onPointerDown={(e) => e.stopPropagation()}
         >
           {onSelectTool && (
