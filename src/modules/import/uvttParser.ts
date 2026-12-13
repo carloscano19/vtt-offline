@@ -119,6 +119,26 @@ export function parseUVTT(jsonString: string): ParsedUVTTResult {
   processLineSegments(data.line_of_sight);
   processLineSegments(data.objects_line_of_sight);
 
+  // Extensión opcional: paredes que bloquean el paso pero NO la vista ni la luz ('low' | 'window')
+  if (Array.isArray(data.wall_kinds_ext)) {
+    for (const entry of data.wall_kinds_ext) {
+      if (!entry || !entry.p1 || !entry.p2) continue;
+      const kind = entry.kind === 'low' || entry.kind === 'window' ? entry.kind : null;
+      if (!kind) continue;
+      walls.push({
+        p1: {
+          x: (entry.p1.x - originX) * ppg,
+          y: (entry.p1.y - originY) * ppg
+        },
+        p2: {
+          x: (entry.p2.x - originX) * ppg,
+          y: (entry.p2.y - originY) * ppg
+        },
+        kind
+      });
+    }
+  }
+
   // Convertir portales a coordenadas locales en píxeles
   const portals: MapPortal[] = [];
   if (Array.isArray(data.portals)) {

@@ -66,10 +66,18 @@ export interface Point2D {
   y: number;
 }
 
+export type MapWallKind = 'wall' | 'low' | 'window';
+
 export interface MapWall {
   p1: Point2D;
   p2: Point2D;
   closed?: boolean;
+  /**
+   * Tipo de pared (por defecto `'wall'`, retrocompatible):
+   * - `'wall'`: bloquea vista, luz y paso.
+   * - `'low'` (valla baja/murete) y `'window'` (ventana): NO bloquean vista ni luz, SÍ bloquean el paso.
+   */
+  kind?: MapWallKind;
 }
 
 export type DoorType = 'normal' | 'revolving' | 'sliding';

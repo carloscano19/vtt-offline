@@ -12,6 +12,7 @@ import type {
   EditorPoint2D,
   EditorPortalKind,
   EditorPortalShape,
+  EditorWallKind,
   EditorWallShape,
   SegmentCurveControl,
   SolidSegment
@@ -48,6 +49,7 @@ export interface CreateEditorWallOptions {
   segmentCurves?: Record<number, SegmentCurveControl>;
   closed?: boolean;
   assetRef: EditorAssetRef;
+  kind?: EditorWallKind;
   thicknessPx?: number;
   castShadow?: boolean;
   opacity?: number;
@@ -67,6 +69,7 @@ export function createEditorWallShape(opts: CreateEditorWallOptions): EditorWall
       relativePath: opts.assetRef.relativePath,
       ...(opts.assetRef.name ? { name: opts.assetRef.name } : {})
     },
+    ...(opts.kind && opts.kind !== 'wall' ? { kind: opts.kind } : { kind: 'wall' }),
     thicknessPx:
       Number.isFinite(opts.thicknessPx) && opts.thicknessPx! > 0
         ? opts.thicknessPx!
@@ -966,20 +969,31 @@ export function reprojectPortalsAfterWallEdit(
 }
 
 /**
- * Reúne todos los segmentos sólidos y portales del mapa para la vista "Líneas de visión"
- * y exportación futura a `.dd2vtt`.
+ * Reúne todos los segmentos sólidos (que bloquean vista y luz) y los segmentos de paso
+ * (`low` y `window`, que bloquean paso pero no vista/luz) junto a los portales del mapa.
  */
 export function computeMapLineOfSightOverlay(doc: Pick<EditorMapRecord, 'walls' | 'caves' | 'portals'>): {
   solidSegments: SolidSegment[];
+  lowWallSegments: SolidSegment[];
+  windowWallSegments: SolidSegment[];
   doors: EditorPortalShape[];
   windows: EditorPortalShape[];
 } {
   const portals = doc.portals || [];
   const solidSegments: SolidSegment[] = [];
+  const lowWallSegments: SolidSegment[] = [];
+  const windowWallSegments: SolidSegment[] = [];
 
   for (const wall of doc.walls || []) {
     const segs = computeWallSolidSegments(wall, portals, 12);
-    for (const s of segs) solidSegments.push(s);
+    const kind = wall.kind ?? 'wall';
+    if (kind === 'low') {
+      for (const s of segs) lowWallSegments.push(s);
+    } else if (kind === 'window') {
+      for (const s of segs) windowWallSegments.push(s);
+    } else {
+      for (const s of segs) solidSegments.push(s);
+    }
   }
 
   for (const seg of doc.caves?.solidSegments || []) {
@@ -989,7 +1003,7 @@ export function computeMapLineOfSightOverlay(doc: Pick<EditorMapRecord, 'walls' 
   const doors = portals.filter((p) => p.kind === 'door');
   const windows = portals.filter((p) => p.kind === 'window');
 
-  return { solidSegments, doors, windows };
+  return { solidSegments, lowWallSegments, windowWallSegments, doors, windows };
 }
 
 export interface PortalSpriteLayout {

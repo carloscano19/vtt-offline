@@ -74,6 +74,8 @@ export interface EditorPathShape {
   zIndex: number;
 }
 
+export type EditorWallKind = 'wall' | 'low' | 'window';
+
 export interface EditorWallShape {
   id: string;
   /** Vértices de la pared en coordenadas del mundo (px). */
@@ -82,6 +84,8 @@ export interface EditorWallShape {
   segmentCurves?: Record<number, SegmentCurveControl>;
   closed: boolean;
   assetRef: EditorAssetRef;
+  /** Tipo de pared (por defecto `'wall'`). `'low'` y `'window'` bloquean paso pero no vista ni luz. */
+  kind?: EditorWallKind;
   /** Grosor de la pared en px del mundo (por defecto 48 px). */
   thicknessPx: number;
   /** Sombra suave proyectada hacia el suelo (activable). */

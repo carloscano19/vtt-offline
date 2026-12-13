@@ -317,6 +317,7 @@ export const MapEditorApp: React.FC = () => {
   });
   const [wallSettings, setWallSettings] = useState<WallDraftSettings>({
     assetRef: null,
+    kind: 'wall',
     thicknessPx: DEFAULT_WALL_THICKNESS_PX,
     castShadow: true,
     opacity: 1

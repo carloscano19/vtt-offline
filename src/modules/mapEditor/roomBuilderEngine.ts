@@ -12,6 +12,7 @@ import type {
   EditorAssetRef,
   EditorPoint2D,
   EditorRoofZone,
+  EditorWallKind,
   EditorWallShape,
   FloorPatternShape
 } from '../../types/mapEditor';
@@ -27,6 +28,7 @@ export interface CreateRoomOptions {
   points: readonly EditorPoint2D[];
   floorAssetRef: EditorAssetRef | null;
   wallAssetRef: EditorAssetRef | null;
+  wallKind?: EditorWallKind;
   /** Cuando el mapa tiene imagen base, Sala crea SOLO paredes de visión (sin suelo). */
   isBaseImageMap?: boolean;
   /** Si es true, crea también una zona de tejado ocultable con el mismo contorno. */
@@ -110,6 +112,7 @@ export function createRoomFloorAndWalls(options: CreateRoomOptions): CreatedRoom
     points: cleanPoints,
     closed: true,
     assetRef: wallAssetRef,
+    kind: options.wallKind ?? 'wall',
     thicknessPx: onBaseImage
       ? Math.min(20, options.wallThicknessPx ?? 18)
       : options.wallThicknessPx ?? DEFAULT_WALL_THICKNESS_PX,

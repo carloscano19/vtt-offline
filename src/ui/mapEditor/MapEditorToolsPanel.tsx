@@ -1556,6 +1556,40 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                 )}
 
                 <div className="space-y-2 rounded-lg bg-slate-950/70 border border-slate-800 p-2.5">
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold text-slate-300">Tipo de pared</div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          { id: 'wall', label: 'Muro', hint: '———', title: 'Muro alto: bloquea vista, luz y paso' },
+                          { id: 'low', label: 'Valla baja', hint: '- - -', title: 'NO bloquea vista ni luz, SÍ bloquea el paso' },
+                          { id: 'window', label: 'Ventana', hint: '· · ·', title: 'NO bloquea vista ni luz, SÍ bloquea el paso' }
+                        ] as const
+                      ).map((opt) => {
+                        const active = (wallSettings.kind ?? 'wall') === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            title={opt.title}
+                            onClick={() => onChangeWallSettings({ kind: opt.id })}
+                            className={`py-1.5 px-1 rounded-lg border text-center cursor-pointer transition-colors ${
+                              active
+                                ? opt.id === 'low'
+                                  ? 'bg-amber-600/40 border-amber-400 text-white'
+                                  : opt.id === 'window'
+                                  ? 'bg-sky-600/40 border-sky-400 text-white'
+                                  : 'bg-rose-600/40 border-rose-400 text-white'
+                                : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            <div className="text-[10px] font-bold leading-tight">{opt.label}</div>
+                            <div className="text-[9px] font-mono opacity-80">{opt.hint}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                   <div className="space-y-1">
                     <div className="flex justify-between text-[11px]">
                       <span className="text-slate-300">Grosor de pared</span>
@@ -1644,6 +1678,49 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                 </div>
 
                 <div className="space-y-2.5 rounded-lg bg-slate-950/70 border border-slate-800 p-2.5">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-slate-300 font-semibold">Tipo de pared</span>
+                      <span className="text-[10px] text-slate-400">
+                        {(selectedWall?.kind ?? wallSettings.kind ?? 'wall') === 'wall'
+                          ? 'Vista + luz + paso'
+                          : 'Solo paso (sin vista/luz)'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          { id: 'wall', label: 'Muro', hint: '———', title: 'Muro alto: bloquea vista, luz y paso' },
+                          { id: 'low', label: 'Valla baja', hint: '- - -', title: 'Valla baja / murete: NO bloquea vista ni luz, SÍ bloquea el paso' },
+                          { id: 'window', label: 'Ventana', hint: '· · ·', title: 'Ventana: NO bloquea vista ni luz, SÍ bloquea el paso' }
+                        ] as const
+                      ).map((opt) => {
+                        const currentKind = selectedWall?.kind ?? wallSettings.kind ?? 'wall';
+                        const active = currentKind === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            title={opt.title}
+                            onClick={() => updateWallControl({ kind: opt.id })}
+                            className={`py-1.5 px-1 rounded-lg border text-center cursor-pointer transition-colors ${
+                              active
+                                ? opt.id === 'low'
+                                  ? 'bg-amber-600/40 border-amber-400 text-white'
+                                  : opt.id === 'window'
+                                  ? 'bg-sky-600/40 border-sky-400 text-white'
+                                  : 'bg-rose-600/40 border-rose-400 text-white'
+                                : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            <div className="text-[10px] font-bold leading-tight">{opt.label}</div>
+                            <div className="text-[9px] font-mono opacity-80">{opt.hint}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <div className="space-y-1">
                     <div className="flex justify-between text-[11px]">
                       <span className="text-slate-300">Grosor</span>

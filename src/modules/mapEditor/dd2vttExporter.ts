@@ -17,7 +17,7 @@ import type {
   EditorRoofZone,
   SolidSegment
 } from '../../types/mapEditor';
-import type { UVTTData, UVTTPortal, UVTTRoof } from '../../types/uvtt';
+import type { UVTTData, UVTTPortal, UVTTRoof, UVTTWallKindExt } from '../../types/uvtt';
 import type { EditorDirectoryHandleLike } from './localAssetIndexer';
 import { localThumbnailService } from './localThumbnailService';
 import { computeMapLineOfSightOverlay, computePortalSpriteLayout, DEFAULT_WALL_THICKNESS_PX, isFreestandingPortal } from './wallAndPortalEngine';
@@ -211,13 +211,25 @@ export function buildDd2vttDocument(
   const exportPpg = Math.max(16, options.exportPixelsPerGrid ?? getDefaultExportPixelsPerGrid(effective));
   const vis = options.layerVisibility ?? DEFAULT_LAYER_VISIBILITY;
 
-  // 1. line_of_sight (todas las paredes, Sala, varita, cuevas, ya recortadas en los huecos de puertas)
+  // 1. line_of_sight (solo paredes 'wall' y cuevas) + wall_kinds_ext ('low' y 'window')
   const losOverlay = computeMapLineOfSightOverlay({
     walls: vis.walls !== false ? effective.walls || [] : [],
     caves: vis.walls !== false ? effective.caves : undefined,
     portals: vis.walls !== false ? effective.portals || [] : []
   });
   const lineOfSight = chainSolidSegmentsToUvttPolylines(losOverlay.solidSegments, docPpg);
+  const wallKindsExt: UVTTWallKindExt[] = [
+    ...losOverlay.lowWallSegments.map((seg) => ({
+      p1: { x: round4(seg.p1.x / docPpg), y: round4(seg.p1.y / docPpg) },
+      p2: { x: round4(seg.p2.x / docPpg), y: round4(seg.p2.y / docPpg) },
+      kind: 'low' as const
+    })),
+    ...losOverlay.windowWallSegments.map((seg) => ({
+      p1: { x: round4(seg.p1.x / docPpg), y: round4(seg.p1.y / docPpg) },
+      p2: { x: round4(seg.p2.x / docPpg), y: round4(seg.p2.y / docPpg) },
+      kind: 'window' as const
+    }))
+  ];
 
   // 2. portals (puertas y ventanas: cerradas por defecto, bounds y rotation en coordenadas UVTT)
   const portals: UVTTPortal[] = (vis.walls !== false ? effective.portals || [] : []).map((p) => ({
@@ -270,7 +282,8 @@ export function buildDd2vttDocument(
     objects_line_of_sight: [],
     portals,
     lights,
-    ...(roofs.length > 0 ? { roofs } : {})
+    ...(roofs.length > 0 ? { roofs } : {}),
+    ...(wallKindsExt.length > 0 ? { wall_kinds_ext: wallKindsExt } : {})
   };
 }
 

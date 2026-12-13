@@ -31,6 +31,12 @@ export interface UVTTRoof {
   image: string;
 }
 
+export interface UVTTWallKindExt {
+  p1: Point2D;
+  p2: Point2D;
+  kind: 'low' | 'window';
+}
+
 export interface UVTTData {
   format: number;
   resolution: UVTTResolution;
@@ -41,4 +47,9 @@ export interface UVTTData {
   lights?: UVTTLight[];
   /** Campo de extensión opcional para tejados ocultables (ignorado por otros VTT). */
   roofs?: UVTTRoof[];
+  /**
+   * Campo de extensión opcional para paredes que bloquean el paso pero NO la vista ni la luz
+   * (`'low'` = valla baja/murete, `'window'` = ventana), en coordenadas de casillas UVTT.
+   */
+  wall_kinds_ext?: UVTTWallKindExt[];
 }

@@ -314,6 +314,7 @@ export interface PathDraftSettings {
 
 export interface WallDraftSettings {
   assetRef: EditorAssetRef | null;
+  kind?: import('../../types/mapEditor').EditorWallKind;
   thicknessPx: number;
   castShadow: boolean;
   opacity: number;
@@ -1961,13 +1962,49 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
     const zoom = Math.max(0.05, cameraRef.current.zoom);
     const strokeW = Math.max(5, 4.5 / zoom);
-    const { solidSegments, doors, windows } = computeMapLineOfSightOverlay(doc);
+    const { solidSegments, lowWallSegments, windowWallSegments, doors, windows } =
+      computeMapLineOfSightOverlay(doc);
 
-    // Segmentos sólidos (paredes + cuevas): ROJO
+    const drawPatternedSeg = (
+      p1: EditorPoint2D,
+      p2: EditorPoint2D,
+      color: number,
+      width: number,
+      dashLen: number,
+      gapLen: number,
+      alpha = 0.94
+    ) => {
+      const dx = p2.x - p1.x;
+      const dy = p2.y - p1.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-3) return;
+      const ux = dx / len;
+      const uy = dy / len;
+      let dist = 0;
+      while (dist < len) {
+        const end = Math.min(len, dist + dashLen);
+        g.moveTo(p1.x + ux * dist, p1.y + uy * dist);
+        g.lineTo(p1.x + ux * end, p1.y + uy * end);
+        g.stroke({ color, width, alpha, cap: 'round' });
+        dist += dashLen + gapLen;
+      }
+    };
+
+    // Segmentos sólidos ('wall' + cuevas): ROJO CONTINUO
     for (const seg of solidSegments) {
       g.moveTo(seg.p1.x, seg.p1.y);
       g.lineTo(seg.p2.x, seg.p2.y);
       g.stroke({ color: 0xef4444, width: strokeW, alpha: 0.92, cap: 'round' });
+    }
+
+    // Vallas bajas / muretes ('low'): ÁMBAR DISCONTINUO (bloquea paso, NO vista/luz)
+    for (const seg of lowWallSegments) {
+      drawPatternedSeg(seg.p1, seg.p2, 0xf59e0b, strokeW, strokeW * 3.2, strokeW * 2.2);
+    }
+
+    // Ventanas ('window'): CYAN PUNTEADO (bloquea paso, NO vista/luz)
+    for (const seg of windowWallSegments) {
+      drawPatternedSeg(seg.p1, seg.p2, 0x38bdf8, strokeW, strokeW * 0.7, strokeW * 2.0);
     }
 
     // Puertas: AZUL
@@ -3788,6 +3825,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           }
         }
 
+        const wallKind = wall.kind ?? 'wall';
         // Mallas texturizadas de la pared con esquinas en inglete
         const wallMeshes = buildWallRibbonMeshes(
           wall,
@@ -3803,9 +3841,42 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             indices: wm.indices
           });
           const mesh = new Mesh({ geometry: geom, texture: tex || Texture.WHITE });
-          if (!tex) mesh.tint = 0x64748b;
-          mesh.alpha = wall.opacity ?? 1;
+          if (!tex) {
+            mesh.tint =
+              wallKind === 'low' ? 0xd97706 : wallKind === 'window' ? 0x0284c7 : 0x64748b;
+          }
+          mesh.alpha =
+            wallKind === 'wall'
+              ? wall.opacity ?? 1
+              : Math.min(wall.opacity ?? 1, tex ? 0.8 : 0.32);
           wallsLayerRef.current.addChild(mesh);
+        }
+
+        // Indicador visual de estilo de línea para distinguir 'low' (discontinua) y 'window' (punteada)
+        if (wallKind === 'low' || wallKind === 'window') {
+          const styleGfx = new Graphics();
+          const segs = wall.solidSegments || [];
+          const wStroke = Math.max(4, Math.min(10, wall.thicknessPx * 0.28));
+          const dashLen = wallKind === 'low' ? wStroke * 3.2 : wStroke * 0.65;
+          const gapLen = wallKind === 'low' ? wStroke * 2.2 : wStroke * 1.9;
+          const color = wallKind === 'low' ? 0xf59e0b : 0x38bdf8;
+          for (const seg of segs) {
+            const dx = seg.p2.x - seg.p1.x;
+            const dy = seg.p2.y - seg.p1.y;
+            const len = Math.hypot(dx, dy);
+            if (len < 1e-3) continue;
+            const ux = dx / len;
+            const uy = dy / len;
+            let dist = 0;
+            while (dist < len) {
+              const end = Math.min(len, dist + dashLen);
+              styleGfx.moveTo(seg.p1.x + ux * dist, seg.p1.y + uy * dist);
+              styleGfx.lineTo(seg.p1.x + ux * end, seg.p1.y + uy * end);
+              styleGfx.stroke({ color, width: wStroke, alpha: 0.92, cap: 'round' });
+              dist += dashLen + gapLen;
+            }
+          }
+          wallsLayerRef.current.addChild(styleGfx);
         }
       }
 
@@ -4776,6 +4847,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             points: roomPolyDraftRef.current,
             floorAssetRef: ps.assetRef,
             wallAssetRef: ws.assetRef,
+            wallKind: ws.kind ?? 'wall',
             isBaseImageMap: Boolean(mapDocRef.current.baseImage),
             createRoof: roomCreateRoofRef.current,
             roofAssetRef: rs.useFlatColor ? null : rs.assetRef,
@@ -4810,6 +4882,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             points: wallDraftRef.current,
             closed: false,
             assetRef: wallSettingsRef.current.assetRef,
+            kind: wallSettingsRef.current.kind ?? 'wall',
             thicknessPx: wallSettingsRef.current.thicknessPx,
             castShadow: wallSettingsRef.current.castShadow,
             opacity: wallSettingsRef.current.opacity,
@@ -5954,6 +6027,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             points: pts,
             floorAssetRef: ps.assetRef,
             wallAssetRef: ws.assetRef,
+            wallKind: ws.kind ?? 'wall',
             isBaseImageMap: Boolean(doc.baseImage),
             createRoof: roomCreateRoofRef.current,
             roofAssetRef: rs.useFlatColor ? null : rs.assetRef,
@@ -6006,6 +6080,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             points: pts,
             closed: true,
             assetRef: wallSettingsRef.current.assetRef,
+            kind: wallSettingsRef.current.kind ?? 'wall',
             thicknessPx: wallSettingsRef.current.thicknessPx,
             castShadow: wallSettingsRef.current.castShadow,
             opacity: wallSettingsRef.current.opacity,
@@ -7054,6 +7129,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             points: createRectanglePoints(x0, y0, x1, y1),
             closed: true,
             assetRef: wallSettingsRef.current.assetRef,
+            kind: wallSettingsRef.current.kind ?? 'wall',
             thicknessPx: wallSettingsRef.current.thicknessPx,
             castShadow: wallSettingsRef.current.castShadow,
             opacity: wallSettingsRef.current.opacity,
@@ -7070,6 +7146,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             points: createRectanglePoints(x0, y0, x1, y1),
             floorAssetRef: ps.assetRef,
             wallAssetRef: ws.assetRef,
+            wallKind: ws.kind ?? 'wall',
             isBaseImageMap: Boolean(mapDocRef.current.baseImage),
             createRoof: roomCreateRoofRef.current,
             roofAssetRef: rs.useFlatColor ? null : rs.assetRef,
@@ -7232,6 +7309,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         points: pts,
         floorAssetRef: ps.assetRef,
         wallAssetRef: ws.assetRef,
+        wallKind: ws.kind ?? 'wall',
         isBaseImageMap: Boolean(doc.baseImage),
         createRoof: roomCreateRoofRef.current,
         roofAssetRef: rs.useFlatColor ? null : rs.assetRef,
@@ -7271,6 +7349,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         points: pts,
         closed: false,
         assetRef: wallSettingsRef.current.assetRef,
+        kind: wallSettingsRef.current.kind ?? 'wall',
         thicknessPx: wallSettingsRef.current.thicknessPx,
         castShadow: wallSettingsRef.current.castShadow,
         opacity: wallSettingsRef.current.opacity,
