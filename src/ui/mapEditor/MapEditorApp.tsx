@@ -105,6 +105,12 @@ import {
   GridCalibrationResult,
   nudgeBaseImageGridOffset
 } from '../../modules/mapEditor/imageMapEngine';
+import {
+  clearAllElementsInGroup,
+  deleteUniversalElementFromMap,
+  EditorElementGroupKey,
+  UniversalElementRef
+} from '../../modules/mapEditor/editorElementsEngine';
 import { EditorLevelRail } from './EditorLevelRail';
 import { LocalAssetExplorer } from './LocalAssetExplorer';
 import {
@@ -347,6 +353,7 @@ export const MapEditorApp: React.FC = () => {
   const [selectedObjectIds, setSelectedObjectIds] = useState<string[]>([]);
   const [selectedLightId, setSelectedLightId] = useState<string | null>(null);
   const [selectedRoofId, setSelectedRoofId] = useState<string | null>(null);
+  const [selectedLiquidBlobId, setSelectedLiquidBlobId] = useState<string | null>(null);
 
   const historyRef = useRef<EditorHistoryStack>(new EditorHistoryStack(40));
   const [historyVersion, setHistoryVersion] = useState(0);
@@ -363,6 +370,7 @@ export const MapEditorApp: React.FC = () => {
     setSelectedObjectIds([]);
     setSelectedLightId(null);
     setSelectedRoofId(null);
+    setSelectedLiquidBlobId(null);
     setMissingTextureFiles([]);
   }, []);
 
@@ -785,6 +793,39 @@ export const MapEditorApp: React.FC = () => {
       scheduleAutosave(updated);
     },
     [scheduleAutosave]
+  );
+
+  const handleDeleteUniversalElement = useCallback(
+    (ref: UniversalElementRef) => {
+      const curr = mapDocRef.current;
+      if (!curr) return;
+      pushUndoSnapshot();
+      const updated = deleteUniversalElementFromMap(curr, ref);
+      clearSelections();
+      setMapDoc(updated);
+      if (ref.kind === 'liquid') {
+        setLiquidRevision((r) => r + 1);
+      }
+      scheduleAutosave(updated);
+    },
+    [pushUndoSnapshot, clearSelections, scheduleAutosave]
+  );
+
+  const handleClearElementGroup = useCallback(
+    (group: EditorElementGroupKey) => {
+      const curr = mapDocRef.current;
+      if (!curr) return;
+      pushUndoSnapshot();
+      const updated = clearAllElementsInGroup(curr, group);
+      clearSelections();
+      setMapDoc(updated);
+      if (group === 'liquids') {
+        setLiquidRevision((r) => r + 1);
+      }
+      scheduleAutosave(updated);
+      showNotice('Elementos de la capa eliminados (Ctrl+Z para deshacer).');
+    },
+    [pushUndoSnapshot, clearSelections, scheduleAutosave, showNotice]
   );
 
   const handleToggleVoidBackground = useCallback(
@@ -2074,6 +2115,7 @@ export const MapEditorApp: React.FC = () => {
             selectedObjectIds={selectedObjectIds}
             selectedLightId={selectedLightId}
             selectedRoofId={selectedRoofId}
+            selectedLiquidBlobId={selectedLiquidBlobId}
             onSelectPattern={setSelectedPatternId}
             onSelectPath={setSelectedPathId}
             onSelectWall={handleSelectWall}
@@ -2081,6 +2123,9 @@ export const MapEditorApp: React.FC = () => {
             onSelectObjects={setSelectedObjectIds}
             onSelectLight={setSelectedLightId}
             onSelectRoof={setSelectedRoofId}
+            onSelectLiquidBlob={setSelectedLiquidBlobId}
+            onDeleteUniversalElement={handleDeleteUniversalElement}
+            onClearElementGroup={handleClearElementGroup}
             onPickTerrainSlot={(slotIndex) => {
               setBrushSettings((prev) => ({ ...prev, activeSlotIndex: slotIndex }));
               handleSelectTool('terrain_brush');

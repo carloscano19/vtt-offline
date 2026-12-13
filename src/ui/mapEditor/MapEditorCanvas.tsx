@@ -139,6 +139,13 @@ import {
   GridCalibrationResult
 } from '../../modules/mapEditor/imageMapEngine';
 import {
+  EditorElementGroupKey,
+  EditorElementListItem,
+  getElementBoundsInMap,
+  UniversalElementRef
+} from '../../modules/mapEditor/editorElementsEngine';
+import { EditorElementsListPanel } from './EditorElementsListPanel';
+import {
   collectLightBlockerSegments,
   computeLightFlickerFactor,
   computeLightVisibilityPolygon,
@@ -340,6 +347,7 @@ export interface MapEditorCanvasProps {
   selectedObjectIds: string[];
   selectedLightId: string | null;
   selectedRoofId?: string | null;
+  selectedLiquidBlobId?: string | null;
   onSelectPattern: (id: string | null) => void;
   onSelectPath: (id: string | null) => void;
   onSelectWall: (id: string | null, vertexIndex?: number | null) => void;
@@ -347,6 +355,9 @@ export interface MapEditorCanvasProps {
   onSelectObjects: (ids: string[]) => void;
   onSelectLight: (id: string | null) => void;
   onSelectRoof?: (id: string | null) => void;
+  onSelectLiquidBlob?: (id: string | null) => void;
+  onDeleteUniversalElement?: (ref: UniversalElementRef) => void;
+  onClearElementGroup?: (group: EditorElementGroupKey) => void;
   onPickTerrainSlot: (slotIndex: number) => void;
   onBeforeMutate: () => void;
   onTerrainMutated: () => void;
@@ -504,6 +515,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   selectedObjectIds,
   selectedLightId,
   selectedRoofId = null,
+  selectedLiquidBlobId = null,
   onSelectPattern,
   onSelectPath,
   onSelectWall,
@@ -511,6 +523,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   onSelectObjects,
   onSelectLight,
   onSelectRoof,
+  onSelectLiquidBlob,
+  onDeleteUniversalElement,
+  onClearElementGroup,
   onPickTerrainSlot,
   onBeforeMutate,
   onTerrainMutated,
@@ -652,6 +667,10 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const [calibCols, setCalibCols] = useState(3);
   const [calibRows, setCalibRows] = useState(3);
   const [wandContourCount, setWandContourCount] = useState(0);
+  const [layersPanelTab, setLayersPanelTab] = useState<'layers' | 'elements'>('layers');
+  const hoveredElementRef = useRef<UniversalElementRef | null>(null);
+  const selectedLiquidBlobIdRef = useRef<string | null>(selectedLiquidBlobId);
+  selectedLiquidBlobIdRef.current = selectedLiquidBlobId;
   const calibRectRef = useRef<{ x0: number; y0: number; x1: number; y1: number } | null>(null);
   calibRectRef.current = calibRect;
   const calibGridCountsRef = useRef({ cols: 3, rows: 3 });
@@ -2619,6 +2638,36 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       }
     }
 
+    // 5d. Mancha de líquido seleccionada + Elemento resaltado al pasar el ratón en la Lista de elementos
+    if (selectedLiquidBlobIdRef.current) {
+      const liqBounds = getElementBoundsInMap(doc, {
+        kind: 'liquid',
+        id: selectedLiquidBlobIdRef.current
+      });
+      if (liqBounds) {
+        g.rect(
+          liqBounds.minX,
+          liqBounds.minY,
+          Math.max(8, liqBounds.maxX - liqBounds.minX),
+          Math.max(8, liqBounds.maxY - liqBounds.minY)
+        );
+        g.stroke({ color: 0x38bdf8, width: invStroke * 1.8, alpha: 0.95 });
+      }
+    }
+
+    if (hoveredElementRef.current) {
+      const hBounds = getElementBoundsInMap(doc, hoveredElementRef.current);
+      if (hBounds) {
+        const hw = Math.max(12, hBounds.maxX - hBounds.minX);
+        const hh = Math.max(12, hBounds.maxY - hBounds.minY);
+        g.rect(hBounds.minX - 6, hBounds.minY - 6, hw + 12, hh + 12);
+        g.fill({ color: 0xfbbf24, alpha: 0.14 });
+        g.stroke({ color: 0xfbbf24, width: invStroke * 2.2, alpha: 0.98 });
+        g.circle(hBounds.centerX, hBounds.centerY, Math.max(6, 8 / zoom));
+        g.fill({ color: 0xfbbf24, alpha: 0.95 });
+      }
+    }
+
     // 6. Indicador de imán activo
     if (snapIndicatorRef.current && doc.snapToGrid) {
       const sp = snapIndicatorRef.current;
@@ -2874,6 +2923,64 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     redrawLineOfSightOverlay();
     redrawOverlay();
   }, [fitMapToView, redrawLineOfSightOverlay, redrawOverlay]);
+
+  const centerCameraOnWorldPoint = useCallback(
+    (worldX: number, worldY: number) => {
+      const metrics = getLiveCanvasProjectionMetrics();
+      if (!metrics) return;
+      const vw = metrics.rendererSize?.width || metrics.rect.width;
+      const vh = metrics.rendererSize?.height || metrics.rect.height;
+      const zoom = cameraRef.current.zoom;
+      cameraRef.current = {
+        zoom,
+        x: vw / 2 - worldX * zoom,
+        y: vh / 2 - worldY * zoom
+      };
+      applyCameraTransform();
+      redrawLineOfSightOverlay();
+      redrawOverlay();
+    },
+    [getLiveCanvasProjectionMetrics, applyCameraTransform, redrawLineOfSightOverlay, redrawOverlay]
+  );
+
+  const selectUniversalRef = useCallback(
+    (ref: UniversalElementRef | null) => {
+      onSelectPattern(null);
+      onSelectPath(ref?.kind === 'path' ? ref.id : null);
+      onSelectWall(ref?.kind === 'wall' ? ref.id : null, null);
+      onSelectPortal(ref?.kind === 'portal' ? ref.id : null);
+      onSelectObjects(ref?.kind === 'object' ? [ref.id] : []);
+      onSelectLight(ref?.kind === 'light' ? ref.id : null);
+      onSelectRoof?.(ref?.kind === 'roof' ? ref.id : null);
+      onSelectLiquidBlob?.(ref?.kind === 'liquid' ? ref.id : null);
+    },
+    [
+      onSelectPattern,
+      onSelectPath,
+      onSelectWall,
+      onSelectPortal,
+      onSelectObjects,
+      onSelectLight,
+      onSelectRoof,
+      onSelectLiquidBlob
+    ]
+  );
+
+  const currentUniversalSelection: UniversalElementRef | null = selectedRoofId
+    ? { kind: 'roof', id: selectedRoofId }
+    : selectedLightId
+    ? { kind: 'light', id: selectedLightId }
+    : selectedPathId
+    ? { kind: 'path', id: selectedPathId }
+    : selectedObjectIds.length > 0
+    ? { kind: 'object', id: selectedObjectIds[0] }
+    : selectedPortalId
+    ? { kind: 'portal', id: selectedPortalId }
+    : selectedWallId
+    ? { kind: 'wall', id: selectedWallId }
+    : selectedLiquidBlobId
+    ? { kind: 'liquid', id: selectedLiquidBlobId }
+    : null;
 
   const handleCanvasWheelEvent = useCallback(
     (e: WheelEvent) => {
@@ -7091,30 +7198,80 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         </div>
       )}
 
-      {/* Panel flotante de Capas con ojo para mostrar/ocultar cada capa */}
+      {/* Panel flotante de Capas (ojos de visibilidad) + Lista de elementos agrupados por capa */}
       {layersPanelOpen && onToggleLayerVisibility && (
         <div
           role="region"
           aria-label="Panel de capas"
           onPointerDown={(e) => e.stopPropagation()}
-          className="absolute top-12 left-3 z-25 w-56 rounded-xl bg-slate-950/95 border border-slate-700 shadow-2xl p-2.5 text-slate-100 space-y-1.5"
+          className="absolute top-12 left-3 z-25 w-64 rounded-xl bg-slate-950/95 border border-slate-700 shadow-2xl p-2.5 text-slate-100 space-y-2"
         >
-          <div className="flex items-center justify-between pb-1 border-b border-slate-800">
-            <div className="flex items-center gap-1.5 text-[11px] font-bold text-sky-300">
-              <Layers className="w-3.5 h-3.5" />
-              <span>Capas del mapa</span>
+          <div className="flex items-center justify-between gap-1 pb-1.5 border-b border-slate-800">
+            <div className="grid grid-cols-2 gap-1 flex-1 bg-slate-900 p-0.5 rounded-lg">
+              <button
+                type="button"
+                onClick={() => {
+                  hoveredElementRef.current = null;
+                  setLayersPanelTab('layers');
+                  redrawOverlay();
+                }}
+                className={`py-1 px-2 rounded-md text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                  layersPanelTab === 'layers'
+                    ? 'bg-sky-600 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <Layers className="w-3 h-3" />
+                <span>Capas</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setLayersPanelTab('elements')}
+                className={`py-1 px-2 rounded-md text-[10px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                  layersPanelTab === 'elements'
+                    ? 'bg-amber-600 text-white'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <span>Elementos</span>
+              </button>
             </div>
             {onToggleLayersPanel && (
               <button
                 type="button"
-                onClick={onToggleLayersPanel}
+                onClick={() => {
+                  hoveredElementRef.current = null;
+                  onToggleLayersPanel();
+                  redrawOverlay();
+                }}
                 aria-label="Cerrar panel de capas"
-                className="p-0.5 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+                className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-white cursor-pointer shrink-0"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
+
+          {layersPanelTab === 'elements' ? (
+            <EditorElementsListPanel
+              mapDoc={mapDoc}
+              selectedRef={currentUniversalSelection}
+              onHoverElement={(ref) => {
+                hoveredElementRef.current = ref;
+                redrawOverlay();
+              }}
+              onSelectAndCenterElement={(item: EditorElementListItem) => {
+                selectUniversalRef(item.ref);
+                centerCameraOnWorldPoint(item.bounds.centerX, item.bounds.centerY);
+              }}
+              onDeleteElement={(ref) => {
+                onDeleteUniversalElement?.(ref);
+              }}
+              onClearGroup={(group) => {
+                onClearElementGroup?.(group);
+              }}
+            />
+          ) : (
           <div className="space-y-1">
             {getEditorLayersForMap(Boolean(mapDoc.baseImage)).map((layerDef) => {
               const visible = layerVisibility[layerDef.key] !== false;
@@ -7157,6 +7314,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
               );
             })}
           </div>
+          )}
         </div>
       )}
 
