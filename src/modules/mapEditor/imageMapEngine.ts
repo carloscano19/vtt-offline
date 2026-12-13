@@ -266,6 +266,655 @@ export function applyCalibrationToEditorMap(
   };
 }
 
+export const WAND_ESCAPED_WARNING_TEXT = 'La zona se ha escapado, sube Cerrar huecos';
+
+export interface WallWandSettings {
+  /** Umbral de oscuridad de pared (percentil de luminancia 5..45, por defecto 15). */
+  wallDarknessPercentile: number;
+  /** Radio de cierre morfológico en casillas para sellar huecos de puertas/ventanas (por defecto 0,15). */
+  closeGapsCells: number;
+  /** Enderezar ángulos a 0/45/90° y vértices a medias casillas (por defecto true). */
+  straighten: boolean;
+  /** Modo "Casa entera": une salas contiguas y devuelve solo el contorno exterior. */
+  wholeHouse: boolean;
+}
+
+export const DEFAULT_WALL_WAND_SETTINGS: WallWandSettings = {
+  wallDarknessPercentile: 15,
+  closeGapsCells: 0.15,
+  straighten: true,
+  wholeHouse: false
+};
+
+export interface WallWandFillParams {
+  rgbaData: Uint8ClampedArray | Uint8Array;
+  width: number;
+  height: number;
+  seedX: number;
+  seedY: number;
+  /** Tamaño natural de la imagen y cuadrícula para convertir casillas <-> píxeles de máscara. */
+  imageNaturalWidth: number;
+  imageNaturalHeight: number;
+  pixelsPerGrid: number;
+  imageOffsetX?: number;
+  imageOffsetY?: number;
+  /** Percentil de luminancia [5..45] para detectar paredes oscuras (por defecto 15). */
+  wallDarknessPercentile?: number;
+  /** Radio de cierre morfológico en casillas para sellar puertas/ventanas (por defecto 0,15). */
+  closeGapsCells?: number;
+  /** Enderezar ángulos a 0/45/90° y vértices a medias casillas (por defecto true). */
+  straighten?: boolean;
+  /** Modo "Casa entera": une todas las salas contiguas y genera solo el contorno exterior. */
+  wholeHouse?: boolean;
+  /** Máscara previa para sumar varias salas con Shift+clic (`append: true`). */
+  existingMask?: Uint8Array | null;
+  append?: boolean;
+  /** Límite de seguridad de fracción de imagen rellenada (por defecto 0.30 = 30 %). */
+  maxAreaRatio?: number;
+}
+
+export interface WallWandFillResult {
+  mask: Uint8Array;
+  width: number;
+  height: number;
+  filledPixels: number;
+  areaRatio: number;
+  escaped: boolean;
+  warning: string | null;
+  contours: EditorPoint2D[][];
+}
+
+/**
+ * Transformada de distancia Chamfer en 2 pasadas (O(W*H), independiente del radio).
+ * Devuelve para cada píxel la distancia en píxeles al píxel más cercano cuyo valor sea `targetVal`.
+ */
+function computeChamferDistanceToValue(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  targetVal: 0 | 1,
+  treatBorderAsTarget: boolean
+): Float32Array {
+  const total = width * height;
+  const INF = 1e6;
+  const dist = new Float32Array(total);
+  for (let i = 0; i < total; i++) {
+    const isTarget = targetVal === 1 ? mask[i] !== 0 : mask[i] === 0;
+    dist[i] = isTarget ? 0 : INF;
+  }
+
+  const ORTHO = 1.0;
+  const DIAG = 1.41421356;
+
+  // Pasada directa (arriba-izquierda -> abajo-derecha)
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      const idx = row + x;
+      let d = dist[idx];
+      if (d === 0) continue;
+      if (treatBorderAsTarget && (x === 0 || y === 0)) {
+        d = Math.min(d, 1);
+      }
+      if (x > 0) d = Math.min(d, dist[idx - 1] + ORTHO);
+      if (y > 0) {
+        const up = idx - width;
+        d = Math.min(d, dist[up] + ORTHO);
+        if (x > 0) d = Math.min(d, dist[up - 1] + DIAG);
+        if (x < width - 1) d = Math.min(d, dist[up + 1] + DIAG);
+      }
+      dist[idx] = d;
+    }
+  }
+
+  // Pasada inversa (abajo-derecha -> arriba-izquierda)
+  for (let y = height - 1; y >= 0; y--) {
+    const row = y * width;
+    for (let x = width - 1; x >= 0; x--) {
+      const idx = row + x;
+      let d = dist[idx];
+      if (d === 0) continue;
+      if (treatBorderAsTarget && (x === width - 1 || y === height - 1)) {
+        d = Math.min(d, 1);
+      }
+      if (x < width - 1) d = Math.min(d, dist[idx + 1] + ORTHO);
+      if (y < height - 1) {
+        const down = idx + width;
+        d = Math.min(d, dist[down] + ORTHO);
+        if (x > 0) d = Math.min(d, dist[down - 1] + DIAG);
+        if (x < width - 1) d = Math.min(d, dist[down + 1] + DIAG);
+      }
+      dist[idx] = d;
+    }
+  }
+
+  return dist;
+}
+
+function dilateBinaryMask(
+  src: Uint8Array,
+  width: number,
+  height: number,
+  radiusPx: number
+): Uint8Array {
+  if (radiusPx <= 0.4) return new Uint8Array(src);
+  const dist = computeChamferDistanceToValue(src, width, height, 1, false);
+  const out = new Uint8Array(width * height);
+  for (let i = 0; i < out.length; i++) {
+    if (dist[i] <= radiusPx) out[i] = 1;
+  }
+  return out;
+}
+
+function erodeBinaryMask(
+  src: Uint8Array,
+  width: number,
+  height: number,
+  radiusPx: number
+): Uint8Array {
+  if (radiusPx <= 0.4) return new Uint8Array(src);
+  const dist = computeChamferDistanceToValue(src, width, height, 0, false);
+  const out = new Uint8Array(width * height);
+  for (let i = 0; i < out.length; i++) {
+    if (src[i] !== 0 && dist[i] > radiusPx) out[i] = 1;
+  }
+  return out;
+}
+
+function percentileFromHistogram(hist: Int32Array, totalCount: number, percentile: number): number {
+  if (totalCount <= 0) return 40;
+  const target = Math.max(1, Math.round((totalCount * Math.max(0, Math.min(100, percentile))) / 100));
+  let acc = 0;
+  for (let i = 0; i < 256; i++) {
+    acc += hist[i];
+    if (acc >= target) return i;
+  }
+  return 255;
+}
+
+/**
+ * Construye la máscara binaria de paredes (1 = pared, 0 = transitable) a partir de:
+ * - píxeles oscuros (luminancia por debajo del percentil configurable, con tope seguro por contraste),
+ * - bordes fuertes (gradiente Sobel alto sobre zonas relativamente oscuras),
+ * - y cierre morfológico (dilatar + erosionar de radio `closeRadiusPx`) para sellar huecos de puertas y ventanas.
+ */
+export function buildDarkWallMask(params: {
+  rgbaData: Uint8ClampedArray | Uint8Array;
+  width: number;
+  height: number;
+  wallDarknessPercentile: number;
+  closeRadiusPx: number;
+}): { rawWallMask: Uint8Array; closedWallMask: Uint8Array; lumThreshold: number } {
+  const { rgbaData, width, height, wallDarknessPercentile, closeRadiusPx } = params;
+  const total = width * height;
+  const lum = new Uint8Array(total);
+  const hist = new Int32Array(256);
+  let opaqueCount = 0;
+
+  for (let i = 0; i < total; i++) {
+    const off = i * 4;
+    const a = rgbaData[off + 3];
+    const l = Math.round(
+      0.299 * rgbaData[off] + 0.587 * rgbaData[off + 1] + 0.114 * rgbaData[off + 2]
+    );
+    lum[i] = l;
+    if (a >= 16) {
+      hist[l]++;
+      opaqueCount++;
+    }
+  }
+
+  const pct = Math.max(3, Math.min(50, Number.isFinite(wallDarknessPercentile) ? wallDarknessPercentile : 15));
+  const p2 = percentileFromHistogram(hist, opaqueCount, 2);
+  const p50 = percentileFromHistogram(hist, opaqueCount, 50);
+  const p98 = percentileFromHistogram(hist, opaqueCount, 98);
+  const histPct = percentileFromHistogram(hist, opaqueCount, pct);
+
+  // Tope de contraste para imágenes sintéticas o mapas donde las paredes ocupan menos % que el percentil
+  const contrastSpan = Math.max(10, p98 - p2);
+  const maxContrastLum = Math.round(p2 + contrastSpan * Math.min(0.62, 0.16 + (pct / 100) * 1.1));
+  const lumThreshold = Math.max(p2 + 10, Math.min(histPct, maxContrastLum));
+
+  const rawWallMask = new Uint8Array(total);
+  for (let i = 0; i < total; i++) {
+    if (rgbaData[i * 4 + 3] >= 16 && lum[i] <= lumThreshold) {
+      rawWallMask[i] = 1;
+    }
+  }
+
+  // Reforzar con bordes fuertes (Sobel) solo en el lado oscuro del borde para no convertir vetas de madera en pared
+  const strongEdgeGrad = Math.max(180, Math.round(contrastSpan * 1.35));
+  const edgeMaxLum = Math.min(p50, Math.round(lumThreshold + contrastSpan * 0.18));
+  for (let y = 1; y < height - 1; y++) {
+    const row = y * width;
+    for (let x = 1; x < width - 1; x++) {
+      const idx = row + x;
+      if (rawWallMask[idx] === 1 || lum[idx] > edgeMaxLum) continue;
+      const tl = lum[idx - width - 1];
+      const tc = lum[idx - width];
+      const tr = lum[idx - width + 1];
+      const ml = lum[idx - 1];
+      const mr = lum[idx + 1];
+      const bl = lum[idx + width - 1];
+      const bc = lum[idx + width];
+      const br = lum[idx + width + 1];
+      const gx = -tl + tr - 2 * ml + 2 * mr - bl + br;
+      const gy = -tl - 2 * tc - tr + bl + 2 * bc + br;
+      if (Math.abs(gx) + Math.abs(gy) >= strongEdgeGrad) {
+        rawWallMask[idx] = 1;
+      }
+    }
+  }
+
+  // Cierre morfológico: dilatar + erosionar para sellar huecos de puertas y ventanas
+  const r = Math.max(0, closeRadiusPx);
+  const closedWallMask =
+    r >= 0.75
+      ? erodeBinaryMask(dilateBinaryMask(rawWallMask, width, height, r), width, height, r)
+      : new Uint8Array(rawWallMask);
+
+  return { rawWallMask, closedWallMask, lumThreshold };
+}
+
+/** Rellena los píxeles alcanzables desde los 4 bordes de la imagen donde `blockedMask[i] === 0`. */
+function floodFillFromImageBorders(
+  blockedMask: Uint8Array,
+  width: number,
+  height: number
+): Uint8Array {
+  const total = width * height;
+  const outside = new Uint8Array(total);
+  const queue = new Int32Array(total);
+  let head = 0;
+  let tail = 0;
+
+  const enqueue = (idx: number) => {
+    if (!outside[idx] && blockedMask[idx] === 0) {
+      outside[idx] = 1;
+      queue[tail++] = idx;
+    }
+  };
+
+  for (let x = 0; x < width; x++) {
+    enqueue(x);
+    enqueue((height - 1) * width + x);
+  }
+  for (let y = 1; y < height - 1; y++) {
+    enqueue(y * width);
+    enqueue(y * width + (width - 1));
+  }
+
+  while (head < tail) {
+    const curr = queue[head++];
+    const cy = Math.floor(curr / width);
+    const cx = curr - cy * width;
+    if (cx > 0) enqueue(curr - 1);
+    if (cx < width - 1) enqueue(curr + 1);
+    if (cy > 0) enqueue(curr - width);
+    if (cy < height - 1) enqueue(curr + width);
+  }
+
+  return outside;
+}
+
+/**
+ * Endereza un polígono cerrado ajustando cada tramo a ángulos de 0/45/90°, fusionando tramos
+ * consecutivos colineales e intersectando sus líneas para obtener esquinas limpias;
+ * además ajusta los vértices a medias casillas (`pixelsPerGrid * 0.5`).
+ */
+export function straightenClosedContour(
+  points: readonly EditorPoint2D[],
+  pixelsPerGrid: number
+): EditorPoint2D[] {
+  if (points.length < 3) return points.map((p) => ({ x: p.x, y: p.y }));
+
+  const halfCell = Math.max(4, (pixelsPerGrid || 64) * 0.5);
+  const snapStepAngle = Math.PI / 4; // 0°, 45°, 90°, 135°...
+
+  interface SnappedEdge {
+    dirIdx: number; // 0..7
+    nx: number; // normal unitaria
+    ny: number;
+    offset: number; // dot(n, mid)
+    weight: number; // longitud del tramo
+  }
+
+  const rawEdges: SnappedEdge[] = [];
+  const n = points.length;
+  for (let i = 0; i < n; i++) {
+    const a = points[i];
+    const b = points[(i + 1) % n];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1.5) continue;
+    const angle = Math.atan2(dy, dx);
+    const dirIdx = ((Math.round(angle / snapStepAngle) % 8) + 8) % 8;
+    const snappedAngle = dirIdx * snapStepAngle;
+    const ux = Math.cos(snappedAngle);
+    const uy = Math.sin(snappedAngle);
+    const nx = -uy;
+    const ny = ux;
+    const midX = (a.x + b.x) * 0.5;
+    const midY = (a.y + b.y) * 0.5;
+    rawEdges.push({
+      dirIdx,
+      nx,
+      ny,
+      offset: nx * midX + ny * midY,
+      weight: len
+    });
+  }
+
+  if (rawEdges.length < 3) return points.map((p) => ({ x: p.x, y: p.y }));
+
+  // Fusionar tramos consecutivos con la misma dirección (ponderando su posición normal por longitud)
+  const merged: SnappedEdge[] = [];
+  for (const edge of rawEdges) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.dirIdx === edge.dirIdx) {
+      const totalW = prev.weight + edge.weight;
+      prev.offset = (prev.offset * prev.weight + edge.offset * edge.weight) / totalW;
+      prev.weight = totalW;
+    } else {
+      merged.push({ ...edge });
+    }
+  }
+  if (merged.length > 2 && merged[0].dirIdx === merged[merged.length - 1].dirIdx) {
+    const last = merged.pop()!;
+    const first = merged[0];
+    const totalW = first.weight + last.weight;
+    first.offset = (first.offset * first.weight + last.offset * last.weight) / totalW;
+    first.weight = totalW;
+  }
+
+  // Filtrar micro-tramos muy cortos (< 18 % de una casilla) que generan dientes de sierra
+  const minEdgeLen = Math.max(4, halfCell * 0.35);
+  const filtered = merged.filter((e) => e.weight >= minEdgeLen);
+  const edges = filtered.length >= 3 ? filtered : merged;
+  if (edges.length < 3) return points.map((p) => ({ x: p.x, y: p.y }));
+
+  // Intersectar cada par de líneas consecutivas para hallar las esquinas exactas
+  const corners: EditorPoint2D[] = [];
+  for (let i = 0; i < edges.length; i++) {
+    const e1 = edges[(i - 1 + edges.length) % edges.length];
+    const e2 = edges[i];
+    const det = e1.nx * e2.ny - e1.ny * e2.nx;
+    if (Math.abs(det) < 1e-4) continue;
+    const ix = (e1.offset * e2.ny - e1.ny * e2.offset) / det;
+    const iy = (e1.nx * e2.offset - e1.offset * e2.nx) / det;
+    if (!Number.isFinite(ix) || !Number.isFinite(iy)) continue;
+    // Ajustar vértice a media casilla cuando está cerca
+    const snapX = Math.round(ix / halfCell) * halfCell;
+    const snapY = Math.round(iy / halfCell) * halfCell;
+    corners.push({
+      x: Math.abs(ix - snapX) <= halfCell * 0.45 ? round2(snapX) : round2(ix),
+      y: Math.abs(iy - snapY) <= halfCell * 0.45 ? round2(snapY) : round2(iy)
+    });
+  }
+
+  const deduped = deduplicateCloseVertices(corners, Math.max(3, halfCell * 0.25));
+  if (deduped.length < 3) return points.map((p) => ({ x: p.x, y: p.y }));
+
+  // Eliminar vértices colineales tras el ajuste a media casilla
+  const clean: EditorPoint2D[] = [];
+  for (let i = 0; i < deduped.length; i++) {
+    const prev = deduped[(i - 1 + deduped.length) % deduped.length];
+    const curr = deduped[i];
+    const next = deduped[(i + 1) % deduped.length];
+    const cross = Math.abs(
+      (curr.x - prev.x) * (next.y - curr.y) - (curr.y - prev.y) * (next.x - curr.x)
+    );
+    const baseLen = Math.hypot(next.x - prev.x, next.y - prev.y);
+    if (baseLen < 1 || cross / baseLen > 1.5) {
+      clean.push(curr);
+    }
+  }
+
+  return clean.length >= 3 ? clean : deduped;
+}
+
+/**
+ * Varita mágica "rellenar hasta las paredes":
+ * 1. Detecta máscara de paredes oscuras + bordes fuertes y aplica cierre morfológico para sellar puertas/ventanas.
+ * 2. Rellena desde el clic todo lo que NO es pared (ignorando color/vetas del suelo) y rellena agujeros internos (muebles/alfombras).
+ * 3. Seguridad: si el relleno supera el 30 % de la imagen (se ha escapado por una puerta abierta), devuelve `escaped: true` sin crear nada.
+ * 4. Desplaza el contorno al centro de la línea oscura de pared (no dentro del suelo), simplifica fuerte y endereza a 0/45/90° + medias casillas.
+ * 5. Modo "Casa entera": une todas las salas contiguas y genera solo el contorno exterior.
+ */
+export function fillRoomUntilWalls(params: WallWandFillParams): WallWandFillResult {
+  const { rgbaData, width, height } = params;
+  const total = Math.max(0, width * height);
+  const emptyResult = (escaped = false, warning: string | null = null, areaRatio = 0): WallWandFillResult => ({
+    mask: new Uint8Array(total),
+    width,
+    height,
+    filledPixels: 0,
+    areaRatio,
+    escaped,
+    warning,
+    contours: []
+  });
+
+  if (width < 4 || height < 4 || rgbaData.length < total * 4) {
+    return emptyResult();
+  }
+
+  const natW = Math.max(16, params.imageNaturalWidth || width);
+  const natH = Math.max(16, params.imageNaturalHeight || height);
+  const ppg = Math.max(16, params.pixelsPerGrid || 80);
+  const maskPxPerCell = Math.max(4, (ppg / natW) * width);
+  const wallDarknessPercentile = params.wallDarknessPercentile ?? DEFAULT_WALL_WAND_SETTINGS.wallDarknessPercentile;
+  const closeGapsCells = Math.max(0, params.closeGapsCells ?? DEFAULT_WALL_WAND_SETTINGS.closeGapsCells);
+  const straighten = params.straighten ?? DEFAULT_WALL_WAND_SETTINGS.straighten;
+  const wholeHouse = Boolean(params.wholeHouse);
+  const maxAreaRatio = params.maxAreaRatio ?? (wholeHouse ? 0.65 : 0.30);
+
+  const closeRadiusPx = closeGapsCells * maskPxPerCell;
+  const { rawWallMask, closedWallMask } = buildDarkWallMask({
+    rgbaData,
+    width,
+    height,
+    wallDarknessPercentile,
+    closeRadiusPx
+  });
+
+  // Buscar semilla no-pared cercana si el clic cayó exactamente sobre un píxel de mueble oscuro o veta
+  let sx = Math.max(0, Math.min(width - 1, Math.floor(params.seedX)));
+  let sy = Math.max(0, Math.min(height - 1, Math.floor(params.seedY)));
+  if (closedWallMask[sy * width + sx] !== 0) {
+    let found = false;
+    for (let r = 1; r <= 5 && !found; r++) {
+      for (let dy = -r; dy <= r && !found; dy++) {
+        for (let dx = -r; dx <= r && !found; dx++) {
+          const nx = sx + dx;
+          const ny = sy + dy;
+          if (nx >= 0 && ny >= 0 && nx < width && ny < height && closedWallMask[ny * width + nx] === 0) {
+            sx = nx;
+            sy = ny;
+            found = true;
+          }
+        }
+      }
+    }
+    if (!found) return emptyResult();
+  }
+
+  let finalMask: Uint8Array;
+
+  if (wholeHouse) {
+    // Modo "Casa entera": todo lo alcanzable desde el borde de la imagen sin cruzar pared cerrada es EXTERIOR.
+    const exterior = floodFillFromImageBorders(closedWallMask, width, height);
+    const seedIdx = sy * width + sx;
+    if (exterior[seedIdx] !== 0) {
+      return emptyResult(true, WAND_ESCAPED_WARNING_TEXT, 1);
+    }
+
+    // Componente conexa de NO-EXTERIOR que contiene la semilla (todas las salas contiguas + paredes interiores/exteriores)
+    const houseComp = new Uint8Array(total);
+    const queue = new Int32Array(total);
+    let head = 0;
+    let tail = 0;
+    houseComp[seedIdx] = 1;
+    queue[tail++] = seedIdx;
+
+    while (head < tail) {
+      const curr = queue[head++];
+      const cy = Math.floor(curr / width);
+      const cx = curr - cy * width;
+      if (cx > 0 && !houseComp[curr - 1] && exterior[curr - 1] === 0) {
+        houseComp[curr - 1] = 1;
+        queue[tail++] = curr - 1;
+      }
+      if (cx < width - 1 && !houseComp[curr + 1] && exterior[curr + 1] === 0) {
+        houseComp[curr + 1] = 1;
+        queue[tail++] = curr + 1;
+      }
+      if (cy > 0 && !houseComp[curr - width] && exterior[curr - width] === 0) {
+        houseComp[curr - width] = 1;
+        queue[tail++] = curr - width;
+      }
+      if (cy < height - 1 && !houseComp[curr + width] && exterior[curr + width] === 0) {
+        houseComp[curr + width] = 1;
+        queue[tail++] = curr + width;
+      }
+    }
+
+    // Rellenar cualquier hueco interno dentro de la huella de la casa
+    const outsideHouse = floodFillFromImageBorders(houseComp, width, height);
+    let filledCount = 0;
+    for (let i = 0; i < total; i++) {
+      if (outsideHouse[i] === 0) {
+        houseComp[i] = 1;
+        filledCount++;
+      }
+    }
+    const ratio = filledCount / total;
+    if (ratio > maxAreaRatio) {
+      return emptyResult(true, WAND_ESCAPED_WARNING_TEXT, ratio);
+    }
+
+    // Erosionar medio grosor de pared exterior para centrar el contorno sobre la línea oscura de pared
+    const halfWallPx = Math.max(1, Math.min(4, maskPxPerCell * 0.08));
+    const centered = erodeBinaryMask(houseComp, width, height, halfWallPx);
+    finalMask = new Uint8Array(total);
+    for (let i = 0; i < total; i++) {
+      if (centered[i] !== 0) finalMask[i] = 255;
+    }
+  } else {
+    // Modo sala normal: BFS 4-conexo por todo lo que NO es pared (sin mirar el color del suelo)
+    const room = new Uint8Array(total);
+    const queue = new Int32Array(total);
+    let head = 0;
+    let tail = 0;
+    const seedIdx = sy * width + sx;
+    room[seedIdx] = 1;
+    queue[tail++] = seedIdx;
+
+    while (head < tail) {
+      const curr = queue[head++];
+      const cy = Math.floor(curr / width);
+      const cx = curr - cy * width;
+      if (cx > 0 && !room[curr - 1] && closedWallMask[curr - 1] === 0) {
+        room[curr - 1] = 1;
+        queue[tail++] = curr - 1;
+      }
+      if (cx < width - 1 && !room[curr + 1] && closedWallMask[curr + 1] === 0) {
+        room[curr + 1] = 1;
+        queue[tail++] = curr + 1;
+      }
+      if (cy > 0 && !room[curr - width] && closedWallMask[curr - width] === 0) {
+        room[curr - width] = 1;
+        queue[tail++] = curr - width;
+      }
+      if (cy < height - 1 && !room[curr + width] && closedWallMask[curr + width] === 0) {
+        room[curr + width] = 1;
+        queue[tail++] = curr + width;
+      }
+    }
+
+    // Rellenar agujeros internos (muebles, alfombras, columnas dentro de la sala)
+    const outsideRoom = floodFillFromImageBorders(room, width, height);
+    let filledCount = 0;
+    for (let i = 0; i < total; i++) {
+      if (outsideRoom[i] === 0) {
+        room[i] = 1;
+        filledCount++;
+      }
+    }
+
+    // Seguridad: si el relleno supera el 30 % de la imagen, se ha escapado por una puerta abierta
+    const ratio = filledCount / total;
+    if (ratio > maxAreaRatio) {
+      return emptyResult(true, WAND_ESCAPED_WARNING_TEXT, ratio);
+    }
+
+    // Desplazar el contorno desde el borde interior del suelo hacia el centro de la pared oscura dibujada
+    // (sin salir nunca fuera de los píxeles de pared para no invadir el exterior)
+    const wallShiftPx = Math.max(1.5, Math.min(6, maskPxPerCell * 0.12));
+    const distFromRoom = computeChamferDistanceToValue(room, width, height, 1, false);
+    finalMask = new Uint8Array(total);
+    for (let i = 0; i < total; i++) {
+      if (
+        room[i] !== 0 ||
+        ((rawWallMask[i] !== 0 || closedWallMask[i] !== 0) && distFromRoom[i] <= wallShiftPx)
+      ) {
+        finalMask[i] = 255;
+      }
+    }
+  }
+
+  // Si Shift+clic (`append`), unir con la máscara previa
+  if (params.append && params.existingMask && params.existingMask.length === total) {
+    for (let i = 0; i < total; i++) {
+      if (params.existingMask[i] >= 128) {
+        finalMask[i] = 255;
+      }
+    }
+  }
+
+  let finalFilled = 0;
+  for (let i = 0; i < total; i++) {
+    if (finalMask[i] >= 128) finalFilled++;
+  }
+
+  // Extracción de contornos con simplificación fuerte + Enderezar opcional (0/45/90° y medias casillas)
+  const strongTolPx = Math.max(6, ppg * 0.14);
+  let contours = extractWandWorldContours({
+    mask: finalMask,
+    maskWidth: width,
+    maskHeight: height,
+    imageNaturalWidth: natW,
+    imageNaturalHeight: natH,
+    imageOffsetX: params.imageOffsetX || 0,
+    imageOffsetY: params.imageOffsetY || 0,
+    simplifyTolerancePx: strongTolPx,
+    minAreaWorldPx2: Math.max(120, ppg * ppg * 0.15)
+  });
+
+  if (wholeHouse && contours.length > 1) {
+    // En modo "Casa entera", devolver únicamente el contorno exterior (el de mayor área)
+    contours = [contours[0]];
+  }
+
+  if (straighten) {
+    contours = contours
+      .map((loop) => straightenClosedContour(loop, ppg))
+      .filter((loop) => loop.length >= 3);
+  }
+
+  return {
+    mask: finalMask,
+    width,
+    height,
+    filledPixels: finalFilled,
+    areaRatio: finalFilled / total,
+    escaped: false,
+    warning: null,
+    contours
+  };
+}
+
 export interface WandFloodFillParams {
   rgbaData: Uint8ClampedArray | Uint8Array;
   width: number;

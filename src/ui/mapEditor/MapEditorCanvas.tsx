@@ -134,9 +134,10 @@ import {
   buildRoofsFromWandContours,
   buildWallsFromWandContours,
   computeGridCalibrationFromRect,
-  extractWandWorldContours,
-  floodFillColorSimilarity,
-  GridCalibrationResult
+  DEFAULT_WALL_WAND_SETTINGS,
+  fillRoomUntilWalls,
+  GridCalibrationResult,
+  WallWandSettings
 } from '../../modules/mapEditor/imageMapEngine';
 import {
   EditorElementGroupKey,
@@ -388,8 +389,8 @@ export interface MapEditorCanvasProps {
   onChangeLiquidBrushSize?: (nextSizeCells: number) => void;
   onChangeObjectBrushRadius?: (nextRadiusCells: number) => void;
   indexedAssetDimensions?: Readonly<Record<string, { width: number; height: number }>>;
-  wandTolerance?: number;
-  onChangeWandTolerance?: (tol: number) => void;
+  wandSettings?: WallWandSettings;
+  onChangeWandSettings?: (patch: Partial<WallWandSettings>) => void;
   onApplyGridCalibration?: (result: GridCalibrationResult) => void;
   onNudgeImageGridOffset?: (dx: number, dy: number) => void;
   onSelectTool?: (tool: MapEditorToolId) => void;
@@ -557,8 +558,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   onChangeLiquidBrushSize,
   onChangeObjectBrushRadius,
   indexedAssetDimensions,
-  wandTolerance = 32,
-  onChangeWandTolerance,
+  wandSettings = DEFAULT_WALL_WAND_SETTINGS,
+  onChangeWandSettings,
   onApplyGridCalibration,
   onNudgeImageGridOffset,
   onSelectTool,
@@ -675,6 +676,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const [calibCols, setCalibCols] = useState(3);
   const [calibRows, setCalibRows] = useState(3);
   const [wandContourCount, setWandContourCount] = useState(0);
+  const [wandWarning, setWandWarning] = useState<string | null>(null);
   const [layersPanelTab, setLayersPanelTab] = useState<'layers' | 'elements'>('layers');
   const hoveredElementRef = useRef<UniversalElementRef | null>(null);
   const selectedLiquidBlobIdRef = useRef<string | null>(selectedLiquidBlobId);
@@ -683,8 +685,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   calibRectRef.current = calibRect;
   const calibGridCountsRef = useRef({ cols: 3, rows: 3 });
   calibGridCountsRef.current = { cols: calibCols, rows: calibRows };
-  const wandToleranceRef = useRef(wandTolerance);
-  wandToleranceRef.current = wandTolerance;
+  const wandSettingsRef = useRef<WallWandSettings>(wandSettings);
+  wandSettingsRef.current = wandSettings;
 
   const cameraRef = useRef({ x: 0, y: 0, zoom: 0.15 });
   const lastViewportSizeRef = useRef<{ w: number; h: number } | null>(null);
@@ -1038,12 +1040,13 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     wandSeedsRef.current = [];
     wandContoursRef.current = [];
     setWandContourCount(0);
+    setWandWarning(null);
     if (wandPreviewRuntimeRef.current) {
       wandPreviewRuntimeRef.current.sprite.visible = false;
     }
   }, []);
 
-  const recomputeWandPreview = useCallback((toleranceOverride?: number) => {
+  const recomputeWandPreview = useCallback((settingsOverride?: WallWandSettings) => {
     const doc = mapDocRef.current;
     const baseImg = doc.baseImage;
     const buf = wandRgbaRef.current;
@@ -1053,41 +1056,61 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     if (!baseImg || !buf || seeds.length === 0) {
       wandContoursRef.current = [];
       setWandContourCount(0);
+      setWandWarning(null);
       if (wandPreviewRuntimeRef.current) {
         wandPreviewRuntimeRef.current.sprite.visible = false;
       }
       return;
     }
 
-    const tol = toleranceOverride ?? wandToleranceRef.current;
+    const cfg = settingsOverride ?? wandSettingsRef.current;
     let combinedMask: Uint8Array | null = null;
+    let lastContours: EditorPoint2D[][] = [];
+    let escapedWarning: string | null = null;
+
     for (const seed of seeds) {
-      const res = floodFillColorSimilarity({
+      const res = fillRoomUntilWalls({
         rgbaData: buf.rgba,
         width: buf.width,
         height: buf.height,
         seedX: seed.ix,
         seedY: seed.iy,
-        tolerance: tol,
+        imageNaturalWidth: baseImg.naturalWidth,
+        imageNaturalHeight: baseImg.naturalHeight,
+        pixelsPerGrid: doc.pixelsPerGrid,
+        imageOffsetX: baseImg.offsetX || 0,
+        imageOffsetY: baseImg.offsetY || 0,
+        wallDarknessPercentile: cfg.wallDarknessPercentile,
+        closeGapsCells: cfg.closeGapsCells,
+        straighten: cfg.straighten,
+        wholeHouse: cfg.wholeHouse,
         existingMask: combinedMask,
         append: combinedMask !== null
       });
+      if (res.escaped) {
+        escapedWarning = res.warning;
+        break;
+      }
       combinedMask = res.mask;
+      lastContours = res.contours;
     }
 
+    if (escapedWarning) {
+      wandContoursRef.current = [];
+      setWandContourCount(0);
+      setWandWarning(escapedWarning);
+      onNotice?.(escapedWarning);
+      if (wandPreviewRuntimeRef.current) {
+        wandPreviewRuntimeRef.current.sprite.visible = false;
+      }
+      return;
+    }
+
+    setWandWarning(null);
     if (!combinedMask) return;
 
-    const contours = extractWandWorldContours({
-      mask: combinedMask,
-      maskWidth: buf.width,
-      maskHeight: buf.height,
-      imageNaturalWidth: baseImg.naturalWidth,
-      imageNaturalHeight: baseImg.naturalHeight,
-      imageOffsetX: baseImg.offsetX || 0,
-      imageOffsetY: baseImg.offsetY || 0
-    });
-    wandContoursRef.current = contours;
-    setWandContourCount(contours.length);
+    wandContoursRef.current = lastContours;
+    setWandContourCount(lastContours.length);
 
     if (!layer) return;
     let rt = wandPreviewRuntimeRef.current;
@@ -1122,7 +1145,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     rt.sprite.width = baseImg.naturalWidth;
     rt.sprite.height = baseImg.naturalHeight;
     rt.sprite.visible = true;
-  }, [disposeWandPreviewRuntime]);
+  }, [disposeWandPreviewRuntime, onNotice]);
 
   const disposeSlotGrids = useCallback(() => {
     for (const grid of slotGridsRef.current.values()) {
@@ -3329,10 +3352,10 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         wandPreviewRuntimeRef.current.sprite.visible = false;
       }
     } else if (wandSeedsRef.current.length > 0) {
-      recomputeWandPreview(wandTolerance);
+      recomputeWandPreview(wandSettings);
       redrawOverlay();
     }
-  }, [activeTool, wandTolerance, recomputeWandPreview, redrawOverlay]);
+  }, [activeTool, wandSettings, recomputeWandPreview, redrawOverlay]);
 
   // Sincronizar Terreno (sin dibujar suelo oscuro en silencio si falla la carga)
   useEffect(() => {
@@ -7584,20 +7607,73 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             <Wand2 className="w-3.5 h-3.5" />
             <span>Varita:</span>
           </div>
-          <label className="flex items-center gap-1.5">
-            <span className="text-slate-300">Tolerancia</span>
+          <label className="flex items-center gap-1.5" title="Umbral de oscuridad para detectar paredes (percentil de luminancia)">
+            <span className="text-slate-300">Oscuridad pared</span>
             <input
               type="range"
-              aria-label="Tolerancia de color de la varita"
-              min={4}
-              max={110}
-              step={2}
-              value={wandTolerance}
-              onChange={(e) => onChangeWandTolerance?.(Number(e.target.value))}
-              className="w-24 accent-cyan-400"
+              aria-label="Oscuridad de pared"
+              min={5}
+              max={45}
+              step={1}
+              value={wandSettings.wallDarknessPercentile}
+              onChange={(e) =>
+                onChangeWandSettings?.({ wallDarknessPercentile: Number(e.target.value) })
+              }
+              className="w-20 accent-cyan-400"
             />
-            <span className="font-mono text-cyan-200 w-6">{wandTolerance}</span>
+            <span className="font-mono text-cyan-200 w-7">
+              {wandSettings.wallDarknessPercentile}%
+            </span>
           </label>
+
+          <label className="flex items-center gap-1.5" title="Radio de cierre morfológico para sellar puertas y ventanas abiertas">
+            <span className="text-slate-300">Cerrar huecos</span>
+            <input
+              type="range"
+              aria-label="Cerrar huecos"
+              min={0}
+              max={0.8}
+              step={0.05}
+              value={wandSettings.closeGapsCells}
+              onChange={(e) =>
+                onChangeWandSettings?.({ closeGapsCells: Number(e.target.value) })
+              }
+              className="w-20 accent-cyan-400"
+            />
+            <span className="font-mono text-cyan-200 w-10">
+              {wandSettings.closeGapsCells.toFixed(2)} c.
+            </span>
+          </label>
+
+          <label className="flex items-center gap-1 cursor-pointer select-none" title="Ajusta ángulos a 0/45/90° y vértices a medias casillas">
+            <input
+              type="checkbox"
+              checked={wandSettings.straighten}
+              onChange={(e) => onChangeWandSettings?.({ straighten: e.target.checked })}
+              className="accent-cyan-400"
+            />
+            <span className="text-slate-200">Enderezar</span>
+          </label>
+
+          <label className="flex items-center gap-1 cursor-pointer select-none" title="Une todas las salas contiguas y genera solo el contorno exterior (ideal para tejados)">
+            <input
+              type="checkbox"
+              checked={wandSettings.wholeHouse}
+              onChange={(e) => onChangeWandSettings?.({ wholeHouse: e.target.checked })}
+              className="accent-violet-400"
+            />
+            <span className="text-violet-200 font-semibold">Casa entera</span>
+          </label>
+
+          {wandWarning && (
+            <div
+              role="alert"
+              className="flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-amber-950/90 border border-amber-500/80 text-amber-200 font-semibold"
+            >
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>{wandWarning}</span>
+            </div>
+          )}
 
           {wandContourCount > 0 ? (
             <>

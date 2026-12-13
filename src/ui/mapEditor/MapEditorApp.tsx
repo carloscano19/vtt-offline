@@ -102,8 +102,10 @@ import {
 } from '../../modules/mapEditor/mapResizeEngine';
 import {
   applyCalibrationToEditorMap,
+  DEFAULT_WALL_WAND_SETTINGS,
   GridCalibrationResult,
-  nudgeBaseImageGridOffset
+  nudgeBaseImageGridOffset,
+  WallWandSettings
 } from '../../modules/mapEditor/imageMapEngine';
 import {
   clearAllElementsInGroup,
@@ -333,7 +335,7 @@ export const MapEditorApp: React.FC = () => {
   );
   const [layersPanelOpen, setLayersPanelOpen] = useState(false);
   const [roofModeActive, setRoofModeActive] = useState(false);
-  const [wandTolerance, setWandTolerance] = useState(32);
+  const [wandSettings, setWandSettings] = useState<WallWandSettings>(DEFAULT_WALL_WAND_SETTINGS);
   const [roofSettings, setRoofSettings] = useState<RoofDraftSettings>({
     assetRef: null,
     objectAssetRef: null,
@@ -2175,8 +2177,10 @@ export const MapEditorApp: React.FC = () => {
               setObjectBrushSettings((prev) => ({ ...prev, brushRadiusCells }))
             }
             indexedAssetDimensions={indexedAssetDimensions}
-            wandTolerance={wandTolerance}
-            onChangeWandTolerance={setWandTolerance}
+            wandSettings={wandSettings}
+            onChangeWandSettings={(patch) =>
+              setWandSettings((prev) => ({ ...prev, ...patch }))
+            }
             onApplyGridCalibration={handleApplyGridCalibration}
             onNudgeImageGridOffset={handleNudgeImageGridOffset}
             onSelectTool={handleSelectTool}
