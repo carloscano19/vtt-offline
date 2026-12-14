@@ -283,36 +283,131 @@ export function createDeathDecalEntity(
 }
 
 /**
- * Crea una entidad ligera de tumba en el suelo (zIndex: 5, mismo ciclo de vida que los restos de sangre).
- * Tamaño ~1 casilla, con variante aleatoria entre cruz de madera ('cross') y lápida de piedra ('headstone').
+ * Especificación geométrica exacta de la tumba en una casilla normalizada de 100×100 unidades
+ * (origen en (0, 0), centro en (50, 50)). Escalar por `pixelsPerGrid / 100` garantiza que la
+ * tumba nunca se salga de la casilla (ancho <= pixelsPerGrid, alto <= pixelsPerGrid).
+ */
+export const GRAVE_UNIT_SPEC = {
+  cellSize: 100,
+  shadow: { cx: 52, cy: 56, width: 64, height: 84, color: 0x000000, alpha: 0.25 },
+  mound: {
+    cx: 50,
+    cy: 54,
+    width: 56,
+    height: 74,
+    radius: 24,
+    fillColor: 0x5a4030,
+    strokeColor: 0x000000,
+    strokeWidth: 3,
+    lineColor: 0x3e2c20,
+    lineWidth: 1.5
+  },
+  cross: {
+    fillColor: 0xc9a46a,
+    strokeColor: 0x000000,
+    strokeWidth: 2.5,
+    vertical: { cx: 50, topY: 8, bottomY: 46, width: 10, height: 38 },
+    horizontal: { cx: 50, cy: 20, width: 30, height: 9 }
+  },
+  headstone: {
+    fillColor: 0xb8bcc0,
+    strokeColor: 0x000000,
+    strokeWidth: 2.5,
+    cx: 50,
+    cy: 22,
+    width: 30,
+    height: 24
+  }
+} as const;
+
+export function pickGraveVariantForEntityId(entityId: string): 'cross' | 'headstone' {
+  let h = 2166136261;
+  for (let i = 0; i < entityId.length; i++) {
+    h ^= entityId.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) % 2) === 0 ? 'cross' : 'headstone';
+}
+
+/**
+ * Calcula los límites exactos en píxeles de la tumba (incluyendo sombra, montículo, contornos y cruz/lápida)
+ * dentro de una casilla de `pixelsPerGrid × pixelsPerGrid`.
+ */
+export function getGraveWorldBounds(
+  pixelsPerGrid: number,
+  variant: 'cross' | 'headstone' = 'cross'
+): { minX: number; minY: number; maxX: number; maxY: number; width: number; height: number } {
+  const s = (pixelsPerGrid > 0 ? pixelsPerGrid : 70) / GRAVE_UNIT_SPEC.cellSize;
+  const sh = GRAVE_UNIT_SPEC.shadow;
+  const md = GRAVE_UNIT_SPEC.mound;
+  const mdHalfStroke = md.strokeWidth / 2;
+
+  let minU = Math.min(sh.cx - sh.width / 2, md.cx - md.width / 2 - mdHalfStroke);
+  let maxU = Math.max(sh.cx + sh.width / 2, md.cx + md.width / 2 + mdHalfStroke);
+  let minV = Math.min(sh.cy - sh.height / 2, md.cy - md.height / 2 - mdHalfStroke);
+  let maxV = Math.max(sh.cy + sh.height / 2, md.cy + md.height / 2 + mdHalfStroke);
+
+  if (variant === 'cross') {
+    const cr = GRAVE_UNIT_SPEC.cross;
+    const hs = cr.strokeWidth / 2;
+    minU = Math.min(minU, cr.horizontal.cx - cr.horizontal.width / 2 - hs);
+    maxU = Math.max(maxU, cr.horizontal.cx + cr.horizontal.width / 2 + hs);
+    minV = Math.min(minV, cr.vertical.topY - hs);
+    maxV = Math.max(maxV, cr.vertical.bottomY + hs);
+  } else {
+    const hd = GRAVE_UNIT_SPEC.headstone;
+    const hs = hd.strokeWidth / 2;
+    minU = Math.min(minU, hd.cx - hd.width / 2 - hs);
+    maxU = Math.max(maxU, hd.cx + hd.width / 2 + hs);
+    minV = Math.min(minV, hd.cy - hd.height / 2 - hs);
+    maxV = Math.max(maxV, hd.cy + hd.height / 2 + hs);
+  }
+
+  return {
+    minX: minU * s,
+    minY: minV * s,
+    maxX: maxU * s,
+    maxY: maxV * s,
+    width: (maxU - minU) * s,
+    height: (maxV - minV) * s
+  };
+}
+
+/**
+ * Crea una entidad ligera de tumba en el suelo (zIndex: 5, por encima del mapa y por debajo de fichas y paredes).
+ * Tamaño fijo de 1 casilla exacta (100 unidades escaladas a `gridSize`), centrada en la casilla donde murió la ficha,
+ * sin escalar nunca con el tamaño de la ficha/criatura.
  */
 export function createDeathGraveEntity(
   sourceEntity: Entity,
   gridSize: number = 70,
-  radius?: number,
-  variant?: 'cross' | 'headstone'
+  _radius?: number,
+  variant?: 'cross' | 'headstone',
+  gridOffset?: { x?: number; y?: number }
 ): Entity {
   const safeGrid = gridSize > 0 ? gridSize : 70;
-  // EffectsLayer dibuja la tumba en ~68 px de alto base: escalar al tamaño real de la casilla
-  const cellScale = safeGrid / 70;
-  const radiusBoost = radius && radius > 0 ? Math.max(1, (radius * 1.9) / safeGrid) : 1;
-  const effectiveScale = Math.max(0.95, Math.min(3.5, cellScale * radiusBoost));
+  // Escala fija a 1 casilla exacta: 100 unidades locales * (safeGrid / 100) = safeGrid px
+  const unitScale = Number((safeGrid / GRAVE_UNIT_SPEC.cellSize).toFixed(4));
   const resolvedVariant: 'cross' | 'headstone' =
     variant === 'cross' || variant === 'headstone'
       ? variant
-      : Math.random() < 0.62
-        ? 'cross'
-        : 'headstone';
+      : pickGraveVariantForEntityId(sourceEntity.id);
+
+  // Centrar exactamente en la casilla donde murió la ficha
+  const ox = gridOffset?.x ?? 0;
+  const oy = gridOffset?.y ?? 0;
+  const cellCenterX = Math.floor((sourceEntity.x - ox) / safeGrid) * safeGrid + ox + safeGrid / 2;
+  const cellCenterY = Math.floor((sourceEntity.y - oy) / safeGrid) * safeGrid + oy + safeGrid / 2;
 
   return {
     id: `grave_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
     type: 'effect',
     name: `Tumba (${sourceEntity.name || 'Caído'})`,
-    x: sourceEntity.x,
-    y: sourceEntity.y,
+    x: cellCenterX,
+    y: cellCenterY,
     rotation: 0,
-    scaleX: Number(effectiveScale.toFixed(2)),
-    scaleY: Number(effectiveScale.toFixed(2)),
+    scaleX: unitScale,
+    scaleY: unitScale,
     zIndex: 5,
     visibleToPlayers: sourceEntity.visibleToPlayers !== false,
     locked: false,
@@ -321,7 +416,7 @@ export function createDeathGraveEntity(
     effect: {
       preset: 'death_grave',
       category: 'decals',
-      color: '#8b6d4b',
+      color: '#5a4030',
       intensity: 100,
       speed: 1,
       emitsLight: false,

@@ -12,7 +12,10 @@ import { buildDd2vttDocument } from '../src/modules/mapEditor/dd2vttExporter';
 import {
   cancelAllPendingDeathFinalizers,
   createDeathGraveEntity,
+  getGraveWorldBounds,
+  GRAVE_UNIT_SPEC,
   loadDeathPreferences,
+  pickGraveVariantForEntityId,
   saveDeathPreferences
 } from '../src/modules/combat/deathCinematics';
 import { useGameStore } from '../src/stores/useGameStore';
@@ -130,8 +133,8 @@ describe('Mejoras del máster — Cuadrícula del editor y Tumba al morir', () =
       type: 'token',
       name: 'Orco',
       side: 'enemigo',
-      x: 210,
-      y: 280,
+      x: 245,
+      y: 315,
       rotation: 0,
       scaleX: 1,
       scaleY: 1,
@@ -279,5 +282,62 @@ describe('Mejoras del máster — Cuadrícula del editor y Tumba al morir', () =
     expect(remoteGraves).toHaveLength(1);
     expect(remoteGraves[0].id).toBe(graveVisible.id);
     expect(remoteGraves[0].effect?.graveVariant).toBe('cross');
+  });
+
+  it('los límites de la tumba caben estrictamente dentro de una casilla (<= pixelsPerGrid) en 70 px y en 256 px, y no escalan con la criatura', () => {
+    for (const ppg of [70, 256]) {
+      for (const variant of ['cross', 'headstone'] as const) {
+        const bounds = getGraveWorldBounds(ppg, variant);
+        expect(bounds.minX).toBeGreaterThanOrEqual(0);
+        expect(bounds.minY).toBeGreaterThanOrEqual(0);
+        expect(bounds.maxX).toBeLessThanOrEqual(ppg);
+        expect(bounds.maxY).toBeLessThanOrEqual(ppg);
+        expect(bounds.width).toBeLessThanOrEqual(ppg);
+        expect(bounds.height).toBeLessThanOrEqual(ppg);
+      }
+
+      const smallToken: Entity = {
+        id: `tok_small_${ppg}`,
+        type: 'token',
+        name: 'Goblin',
+        side: 'enemigo',
+        x: ppg * 2 + 12,
+        y: ppg * 3 + 18,
+        rotation: 0,
+        scaleX: 1,
+        scaleY: 1,
+        zIndex: 10,
+        visibleToPlayers: true,
+        locked: false
+      };
+      const hugeToken: Entity = {
+        ...smallToken,
+        id: `tok_huge_${ppg}`,
+        name: 'Dragón',
+        scaleX: 3,
+        scaleY: 3
+      };
+
+      const gSmall = createDeathGraveEntity(smallToken, ppg, ppg * 0.45);
+      const gHuge = createDeathGraveEntity(hugeToken, ppg, ppg * 2.5);
+
+      // Tamaño fijo a 1 casilla exacta (100 unidades * scale = ppg), independiente del tamaño de la ficha
+      expect(gSmall.scaleX).toBeCloseTo(ppg / GRAVE_UNIT_SPEC.cellSize, 4);
+      expect(gSmall.scaleY).toBeCloseTo(ppg / GRAVE_UNIT_SPEC.cellSize, 4);
+      expect(gHuge.scaleX).toBeCloseTo(gSmall.scaleX, 4);
+      expect(gHuge.scaleY).toBeCloseTo(gSmall.scaleY, 4);
+
+      // Centrada exactamente en la casilla (col 2, row 3)
+      expect(gSmall.x).toBeCloseTo(ppg * 2.5, 4);
+      expect(gSmall.y).toBeCloseTo(ppg * 3.5, 4);
+
+      // Capa por debajo de fichas (zIndex 10)
+      expect(gSmall.zIndex).toBe(5);
+    }
+
+    // Variante determinista con semilla por ficha (50/50 repartida)
+    expect(pickGraveVariantForEntityId('tok_seed_a')).toBe(
+      pickGraveVariantForEntityId('tok_seed_a')
+    );
   });
 });
