@@ -70,7 +70,8 @@ const EFFECT_PRESET_NAMES: Record<string, string> = {
   death_bone_pile: 'Restos de huesos',
   death_ash_pile: 'Polvo y cenizas',
   death_scorch_mark: 'Marca calcinada',
-  death_spectral_residue: 'Residuo espectral'
+  death_spectral_residue: 'Residuo espectral',
+  death_grave: 'Tumba'
 };
 
 import { useShallow } from 'zustand/react/shallow';

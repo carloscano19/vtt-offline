@@ -8,6 +8,12 @@ import {
   SpotlightRotation
 } from '../../../modules/settings/spotlightOrientation';
 import { EyeDropperButton } from '../../common/EyeDropperButton';
+import {
+  DeathPreferences,
+  DeathRemainsMode,
+  loadDeathPreferences,
+  saveDeathPreferences
+} from '../../../modules/combat/deathCinematics';
 
 interface GridModalProps {
   isOpen: boolean;
@@ -33,6 +39,10 @@ export const GridModal: React.FC<GridModalProps> = ({ isOpen, onClose }) => {
   const [spotlightRotation, setSpotlightRotationState] = useState<SpotlightRotation>(() =>
     getMasterSpotlightDefaultRotation()
   );
+  const [deathPrefs, setDeathPrefs] = useState<DeathPreferences>(() => loadDeathPreferences());
+  const updateDeathPrefs = (partial: Partial<DeathPreferences>) => {
+    setDeathPrefs(saveDeathPreferences(partial));
+  };
 
   const handleSensitivityChange = (val: number) => {
     setZoomSensState(val);
@@ -270,6 +280,57 @@ export const GridModal: React.FC<GridModalProps> = ({ isOpen, onClose }) => {
               className="w-4 h-4 accent-sky-500 cursor-pointer ml-3 shrink-0"
             />
           </label>
+          <div className="pt-1.5 px-1.5 space-y-1.5">
+            <span className="text-slate-300 font-medium text-xs block">Restos al morir</span>
+            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
+              <span>Enemigos</span>
+              <div className="flex items-center gap-0.5 bg-slate-950/80 border border-slate-700/80 rounded p-0.5">
+                {([
+                  ['blood', 'Sangre'],
+                  ['grave', 'Tumba'],
+                  ['none', 'Nada']
+                ] as [DeathRemainsMode, string][]).map(([mode, lbl]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => updateDeathPrefs({ enemyRemains: mode })}
+                    aria-pressed={deathPrefs.enemyRemains === mode}
+                    className={`px-2 py-0.5 rounded text-[11px] font-semibold cursor-pointer transition-colors ${
+                      deathPrefs.enemyRemains === mode
+                        ? 'bg-rose-600 text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
+              <span>PJ</span>
+              <div className="flex items-center gap-0.5 bg-slate-950/80 border border-slate-700/80 rounded p-0.5">
+                {([
+                  ['blood', 'Sangre'],
+                  ['grave', 'Tumba'],
+                  ['none', 'Nada']
+                ] as [DeathRemainsMode, string][]).map(([mode, lbl]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => updateDeathPrefs({ playerRemains: mode })}
+                    aria-pressed={deathPrefs.playerRemains === mode}
+                    className={`px-2 py-0.5 rounded text-[11px] font-semibold cursor-pointer transition-colors ${
+                      deathPrefs.playerRemains === mode
+                        ? 'bg-sky-600 text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
 
         {/* Estado del grupo en TV y jugadores remotos */}

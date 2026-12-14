@@ -10,6 +10,7 @@ import { useGameStore } from '../../stores/useGameStore';
 import { playSpikeTrapSound } from '../../modules/audio/trapAudio';
 import { getCrossTrapAngle, getGenericRotationAngle } from '../../modules/traps/crossTrapManager';
 import { isPointInMultiPolygon } from '../../modules/vision/fogRegions';
+import { shouldReduceGraveAnimation } from '../../modules/combat/deathCinematics';
 
 interface EffectParticle {
   x: number;
@@ -43,6 +44,7 @@ class ProceduralEffectNode extends Container {
   private hasInitializedFade = false;
   private spikeAnimProgress = 1.0;
   private trapAnimTime = 2.0;
+  private graveAnimStartMs: number | null = null;
   private lastTriggerTime?: number;
   private hasPlayedSound = true;
   private spikesLandedHoles = new Set<string>();
@@ -343,6 +345,43 @@ class ProceduralEffectNode extends Container {
   }
 
   private renderEffect(preset: EffectPresetId, color: number, intensity: number, dt: number, entity: Entity) {
+    // Tumba al morir: animación corta de aparición (~0,8 s) y luego caché estática (0 coste/frame)
+    if (preset === 'death_grave') {
+      const variant = entity.effect?.graveVariant === 'headstone' ? 'headstone' : 'cross';
+      const decalKey = `death_grave:${entity.id}:${variant}:${Math.round(intensity * 100)}`;
+      if (this.staticDecalKey === decalKey) {
+        return;
+      }
+
+      const reduceMotion = shouldReduceGraveAnimation();
+      const createdAt = entity.effect?.createdAt;
+      const now = Date.now();
+      const isFresh =
+        !reduceMotion &&
+        typeof createdAt === 'number' &&
+        Number.isFinite(createdAt) &&
+        now - createdAt >= -500 &&
+        now - createdAt < 1200;
+
+      if (isFresh && this.graveAnimStartMs === null) {
+        this.graveAnimStartMs = now;
+      }
+
+      let elapsedSec = 1.0;
+      if (!reduceMotion && this.graveAnimStartMs !== null) {
+        elapsedSec = Math.max(0, (now - this.graveAnimStartMs) / 1000);
+      }
+
+      this.baseGfx.clear();
+      this.particleGfx.clear();
+      this.renderDeathGrave(entity.id, variant, intensity, elapsedSec);
+
+      if (elapsedSec >= 0.85 || reduceMotion || this.graveAnimStartMs === null) {
+        this.staticDecalKey = decalKey;
+      }
+      return;
+    }
+
     // Rastros de muerte en el suelo: son estáticos y se cachean en baseGfx (0 coste por frame)
     if (
       preset === 'death_blood_pool' ||
@@ -694,6 +733,272 @@ class ProceduralEffectNode extends Container {
         bg.lineTo(Math.cos(ang) * len, Math.sin(ang) * len * 0.8);
         bg.stroke({ color: 0x8661ab, width: 1.4, alpha: 0.6 * alphaBase });
       }
+    }
+  }
+
+  /**
+   * Dibuja una tumba vista cenital estilo mano alzada (~1 casilla) con montículo de tierra removida
+   * y cruz de madera ('cross') o lápida de piedra ('headstone').
+   * Incluye animación de aparición de ~0,8 s (tierra que sube con polvo + cruz/lápida que cae y rebota).
+   */
+  private renderDeathGrave(
+    entityId: string,
+    variant: 'cross' | 'headstone',
+    intensity: number,
+    elapsedSec: number
+  ) {
+    const bg = this.baseGfx;
+    const pg = this.particleGfx;
+    const alphaBase = Math.max(0.45, Math.min(1, intensity));
+
+    // PRNG determinista por entidad para coherencia entre máster, TV y remotos
+    let seed = 2166136261;
+    for (let i = 0; i < entityId.length; i++) {
+      seed ^= entityId.charCodeAt(i);
+      seed = Math.imul(seed, 16777619);
+    }
+    const rand = () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+
+    const easeOutBack = (t: number) => {
+      const c1 = 1.70158;
+      const c3 = c1 + 1;
+      const u = t - 1;
+      return 1 + c3 * u * u * u + c1 * u * u;
+    };
+    const easeOutBounce = (t: number) => {
+      const n1 = 7.5625;
+      const d1 = 2.75;
+      if (t < 1 / d1) return n1 * t * t;
+      if (t < 2 / d1) {
+        const u = t - 1.5 / d1;
+        return n1 * u * u + 0.75;
+      }
+      if (t < 2.5 / d1) {
+        const u = t - 2.25 / d1;
+        return n1 * u * u + 0.9375;
+      }
+      const u = t - 2.625 / d1;
+      return n1 * u * u + 0.984375;
+    };
+
+    const tilt = (rand() - 0.5) * 0.22;
+    const cosT = Math.cos(tilt);
+    const sinT = Math.sin(tilt);
+    const rotPt = (x: number, y: number): [number, number] => [
+      x * cosT - y * sinT,
+      x * sinT + y * cosT
+    ];
+
+    const moundProgress = Math.max(0, Math.min(1, elapsedSec / 0.44));
+    const moundScale = elapsedSec >= 0.85 ? 1 : Math.max(0.15, easeOutBack(moundProgress));
+    const moundCenterY = 5;
+
+    // 1. Partículas de polvo al subir la tierra (0.0 – 0.58 s)
+    if (elapsedSec < 0.58) {
+      const dustT = elapsedSec / 0.58;
+      for (let i = 0; i < 10; i++) {
+        const ang = (i / 10) * Math.PI * 2 + (rand() - 0.5) * 0.4;
+        const dist = (8 + rand() * 10) + dustT * (14 + rand() * 10);
+        const r = (2.4 + rand() * 2.8) * (1 - dustT * 0.55);
+        const px = Math.cos(ang) * dist * 0.88;
+        const py = moundCenterY + Math.sin(ang) * dist * 1.12;
+        pg.circle(px, py, Math.max(0.6, r));
+        pg.fill({ color: 0xc9b392, alpha: (1 - dustT) * 0.55 * alphaBase });
+      }
+    }
+
+    // 2. Montículo de tierra/arena alargado con contorno oscuro y textura removida
+    const buildMoundPoly = (rx: number, ry: number, cy: number, jitterAmp: number, steps = 16) => {
+      const pts: number[] = [];
+      for (let i = 0; i < steps; i++) {
+        const a = (i / steps) * Math.PI * 2;
+        const wob = 1 + (rand() - 0.5) * jitterAmp;
+        const lx = Math.cos(a) * rx * moundScale * wob;
+        const ly = cy + Math.sin(a) * ry * moundScale * wob;
+        const [wx, wy] = rotPt(lx, ly);
+        pts.push(wx, wy);
+      }
+      return pts;
+    };
+
+    // Sombra suave bajo el montículo
+    const shadowPts = buildMoundPoly(17.5, 24.5, moundCenterY + 2.2, 0.14, 16);
+    bg.poly(shadowPts);
+    bg.fill({ color: 0x1a120b, alpha: 0.36 * alphaBase });
+
+    // Base de tierra exterior con contorno oscuro mano alzada
+    const outerPts = buildMoundPoly(15.5, 22.5, moundCenterY, 0.16, 18);
+    bg.poly(outerPts);
+    bg.fill({ color: 0x7b5f40, alpha: 0.96 * alphaBase });
+    bg.stroke({ color: 0x2a1c11, width: 2.0, alpha: 0.92 * alphaBase });
+
+    // Capa media de tierra removida más clara (lomo del montículo)
+    const midPts = buildMoundPoly(11.6, 17.5, moundCenterY - 0.8, 0.18, 14);
+    bg.poly(midPts);
+    bg.fill({ color: 0x947652, alpha: 0.82 * alphaBase });
+
+    // Cresta iluminada arriba-izquierda
+    const topPts = buildMoundPoly(6.8, 11.2, moundCenterY - 2.2, 0.2, 12);
+    bg.poly(topPts);
+    bg.fill({ color: 0xa98c66, alpha: 0.58 * alphaBase });
+
+    // Trazos curvos de tierra removida y piedrecitas/terrones
+    for (let i = 0; i < 6; i++) {
+      const rowY = moundCenterY - 12 + i * 5.2;
+      const halfSpan = (8.5 - Math.abs(i - 2.5) * 1.4) * moundScale;
+      const [x1, y1] = rotPt(-halfSpan, rowY);
+      const [xc, yc] = rotPt(0, rowY + 2.2 * moundScale);
+      const [x2, y2] = rotPt(halfSpan, rowY);
+      bg.moveTo(x1, y1);
+      bg.quadraticCurveTo(xc, yc, x2, y2);
+      bg.stroke({ color: 0x4a3420, width: 1.15, alpha: 0.55 * alphaBase });
+    }
+    const clodPalette = [0x5a412a, 0x4b3522, 0xb59a74, 0x6f553a];
+    for (let i = 0; i < 11; i++) {
+      const ang = rand() * Math.PI * 2;
+      const d = 0.25 + rand() * 0.72;
+      const lx = Math.cos(ang) * 12 * d * moundScale;
+      const ly = moundCenterY + Math.sin(ang) * 18 * d * moundScale;
+      const [wx, wy] = rotPt(lx, ly);
+      const r = (1.1 + rand() * 1.6) * moundScale;
+      bg.circle(wx, wy, r);
+      bg.fill({
+        color: clodPalette[Math.floor(rand() * clodPalette.length)],
+        alpha: 0.78 * alphaBase
+      });
+    }
+
+    // 3. Cruz de madera o lápida de piedra cayendo y clavándose con rebote (0.28 – 0.80 s)
+    const markerProgress = Math.max(0, Math.min(1, (elapsedSec - 0.28) / 0.52));
+    if (markerProgress <= 0 && elapsedSec < 0.85) {
+      return;
+    }
+    const bounce = elapsedSec >= 0.85 ? 1 : easeOutBounce(markerProgress);
+    const dropOffsetY = (1 - bounce) * -26;
+    const markerAlpha = Math.min(1, markerProgress * 3.5) * alphaBase;
+    const headY = -14;
+
+    // Pequeñas motas de tierra al clavarse la cruz/lápida (0.48 – 0.82 s)
+    if (elapsedSec >= 0.48 && elapsedSec < 0.82) {
+      const chipT = (elapsedSec - 0.48) / 0.34;
+      for (let i = 0; i < 6; i++) {
+        const ang = (i / 6) * Math.PI * 2 + 0.3;
+        const dist = 3 + chipT * 11;
+        const [cx, cy] = rotPt(Math.cos(ang) * dist, headY + 2 + Math.sin(ang) * dist * 0.65);
+        pg.circle(cx, cy, Math.max(0.6, 1.8 * (1 - chipT * 0.6)));
+        pg.fill({ color: 0x6e5236, alpha: (1 - chipT) * 0.8 * alphaBase });
+      }
+    }
+
+    if (variant === 'cross') {
+      // Sombra proyectada de la cruz sobre el montículo
+      const shadowScale = 0.55 + 0.45 * bounce;
+      const [sx1, sy1] = rotPt(2, headY + 1);
+      const [sx2, sy2] = rotPt(9 * shadowScale, headY + 12 * shadowScale);
+      bg.moveTo(sx1, sy1);
+      bg.lineTo(sx2, sy2);
+      bg.stroke({ color: 0x1a120b, width: 4.5, alpha: 0.34 * markerAlpha });
+
+      // Poste vertical de madera (vista cenital ligeramente escorzada)
+      const drawWoodRect = (x: number, y: number, w: number, h: number, fillCol: number) => {
+        const corners: [number, number][] = [
+          rotPt(x, y + dropOffsetY),
+          rotPt(x + w, y + dropOffsetY),
+          rotPt(x + w, y + h + dropOffsetY),
+          rotPt(x, y + h + dropOffsetY)
+        ];
+        bg.poly(corners.flat());
+        bg.fill({ color: fillCol, alpha: markerAlpha });
+        bg.stroke({ color: 0x23150b, width: 1.75, alpha: 0.95 * markerAlpha });
+      };
+
+      // Poste vertical
+      drawWoodRect(-3.2, headY - 11, 6.4, 21, 0x6d492b);
+      // Travesaño horizontal
+      drawWoodRect(-10.5, headY - 6.2, 21, 5.4, 0x7c5433);
+
+      // Beta sutil de madera y cuerda en el cruce
+      const [gx1, gy1] = rotPt(-8, headY - 3.5 + dropOffsetY);
+      const [gx2, gy2] = rotPt(8, headY - 3.5 + dropOffsetY);
+      bg.moveTo(gx1, gy1);
+      bg.lineTo(gx2, gy2);
+      bg.stroke({ color: 0x472d18, width: 0.9, alpha: 0.65 * markerAlpha });
+
+      const [rx1, ry1] = rotPt(-3.2, headY - 6.2 + dropOffsetY);
+      const [rx2, ry2] = rotPt(3.2, headY - 0.8 + dropOffsetY);
+      const [rx3, ry3] = rotPt(3.2, headY - 6.2 + dropOffsetY);
+      const [rx4, ry4] = rotPt(-3.2, headY - 0.8 + dropOffsetY);
+      bg.moveTo(rx1, ry1);
+      bg.lineTo(rx2, ry2);
+      bg.moveTo(rx3, ry3);
+      bg.lineTo(rx4, ry4);
+      bg.stroke({ color: 0xb99d72, width: 1.35, alpha: 0.85 * markerAlpha });
+    } else {
+      // Variante lápida de piedra arqueada
+      const shadowScale = 0.55 + 0.45 * bounce;
+      const shPts: number[] = [];
+      const shCorners: [number, number][] = [
+        rotPt(-8, headY + 1),
+        rotPt(9, headY + 1),
+        rotPt(12 * shadowScale, headY + 10 * shadowScale),
+        rotPt(-5 * shadowScale, headY + 10 * shadowScale)
+      ];
+      for (const c of shCorners) shPts.push(c[0], c[1]);
+      bg.poly(shPts);
+      bg.fill({ color: 0x1a120b, alpha: 0.34 * markerAlpha });
+
+      // Silueta arqueada de la lápida
+      const stonePts: number[] = [];
+      const pushStone = (lx: number, ly: number) => {
+        const [wx, wy] = rotPt(lx, ly + dropOffsetY);
+        stonePts.push(wx, wy);
+      };
+      pushStone(-9.5, headY + 3.5);
+      pushStone(-9.5, headY - 5.5);
+      for (let i = 0; i <= 8; i++) {
+        const a = Math.PI + (i / 8) * Math.PI;
+        pushStone(Math.cos(a) * 9.5, headY - 5.5 + Math.sin(a) * 6.5);
+      }
+      pushStone(9.5, headY + 3.5);
+      bg.poly(stonePts);
+      bg.fill({ color: 0x868d96, alpha: markerAlpha });
+      bg.stroke({ color: 0x252a32, width: 1.85, alpha: 0.95 * markerAlpha });
+
+      // Bisel claro superior
+      const bevelPts: number[] = [];
+      for (let i = 1; i <= 7; i++) {
+        const a = Math.PI + (i / 8) * Math.PI;
+        const [wx, wy] = rotPt(Math.cos(a) * 7.2, headY - 5.0 + Math.sin(a) * 4.6 + dropOffsetY);
+        bevelPts.push(wx, wy);
+      }
+      if (bevelPts.length >= 4) {
+        bg.moveTo(bevelPts[0], bevelPts[1]);
+        for (let i = 2; i < bevelPts.length; i += 2) {
+          bg.lineTo(bevelPts[i], bevelPts[i + 1]);
+        }
+        bg.stroke({ color: 0xb6bdc7, width: 1.4, alpha: 0.72 * markerAlpha });
+      }
+
+      // Grabado y pequeña grieta en la piedra
+      const [l1x, l1y] = rotPt(-4.8, headY - 4.2 + dropOffsetY);
+      const [l2x, l2y] = rotPt(4.8, headY - 4.2 + dropOffsetY);
+      const [l3x, l3y] = rotPt(-3.5, headY - 1.2 + dropOffsetY);
+      const [l4x, l4y] = rotPt(3.5, headY - 1.2 + dropOffsetY);
+      bg.moveTo(l1x, l1y);
+      bg.lineTo(l2x, l2y);
+      bg.moveTo(l3x, l3y);
+      bg.lineTo(l4x, l4y);
+      bg.stroke({ color: 0x454c57, width: 1.2, alpha: 0.72 * markerAlpha });
+
+      // Pequeño toque de musgo en la base izquierda
+      const [mx, my] = rotPt(-6.8, headY + 2.2 + dropOffsetY);
+      bg.circle(mx, my, 2.0);
+      bg.fill({ color: 0x5c7344, alpha: 0.8 * markerAlpha });
     }
   }
 

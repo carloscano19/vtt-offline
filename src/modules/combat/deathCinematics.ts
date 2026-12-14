@@ -123,9 +123,16 @@ export const DEATH_CINEMATIC_MAP: Record<DeathCinematicType, DeathCinematicMeta>
   {} as Record<DeathCinematicType, DeathCinematicMeta>
 );
 
+export type DeathRemainsMode = 'blood' | 'grave' | 'none';
+
 export interface DeathPreferences {
   removeToken: boolean;
+  /** Retrocompatibilidad con versiones previas (true si al menos un bando deja restos). */
   leaveDecal: boolean;
+  /** Qué restos aparecen al morir un enemigo / PNJ: Sangre, Tumba o Nada. */
+  enemyRemains: DeathRemainsMode;
+  /** Qué restos aparecen al morir un PJ (bando jugador): Sangre, Tumba o Nada. */
+  playerRemains: DeathRemainsMode;
   soundEnabled: boolean;
   cameraShake: boolean;
 }
@@ -135,9 +142,44 @@ const PREFS_STORAGE_KEY = 'vtt_death_cinematic_prefs_v1';
 const DEFAULT_DEATH_PREFS: DeathPreferences = {
   removeToken: true,
   leaveDecal: true,
+  enemyRemains: 'blood',
+  playerRemains: 'blood',
   soundEnabled: true,
   cameraShake: true
 };
+
+function sanitizeRemainsMode(val: unknown, fallback: DeathRemainsMode): DeathRemainsMode {
+  return val === 'blood' || val === 'grave' || val === 'none' ? val : fallback;
+}
+
+export function isPlayerTokenEntity(entity: Pick<Entity, 'side'> | null | undefined): boolean {
+  if (!entity) return false;
+  const side = (entity as { side?: string }).side;
+  return side === 'jugador' || side === 'pj';
+}
+
+export function resolveDeathRemainsForEntity(
+  entity: Pick<Entity, 'side'> | null | undefined,
+  prefs: DeathPreferences,
+  explicitMode?: DeathRemainsMode
+): DeathRemainsMode {
+  if (explicitMode === 'blood' || explicitMode === 'grave' || explicitMode === 'none') {
+    return explicitMode;
+  }
+  return isPlayerTokenEntity(entity) ? prefs.playerRemains : prefs.enemyRemains;
+}
+
+export function shouldReduceGraveAnimation(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      return true;
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
 
 export function loadDeathPreferences(): DeathPreferences {
   if (typeof window === 'undefined' || !window.localStorage) {
@@ -147,9 +189,16 @@ export function loadDeathPreferences(): DeathPreferences {
     const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_DEATH_PREFS };
     const parsed = JSON.parse(raw);
+    const legacyLeaveDecal =
+      typeof parsed.leaveDecal === 'boolean' ? parsed.leaveDecal : DEFAULT_DEATH_PREFS.leaveDecal;
+    const legacyFallback: DeathRemainsMode = legacyLeaveDecal ? 'blood' : 'none';
+    const enemyRemains = sanitizeRemainsMode(parsed.enemyRemains, legacyFallback);
+    const playerRemains = sanitizeRemainsMode(parsed.playerRemains, legacyFallback);
     return {
       removeToken: typeof parsed.removeToken === 'boolean' ? parsed.removeToken : DEFAULT_DEATH_PREFS.removeToken,
-      leaveDecal: typeof parsed.leaveDecal === 'boolean' ? parsed.leaveDecal : DEFAULT_DEATH_PREFS.leaveDecal,
+      leaveDecal: enemyRemains !== 'none' || playerRemains !== 'none',
+      enemyRemains,
+      playerRemains,
       soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : DEFAULT_DEATH_PREFS.soundEnabled,
       cameraShake: typeof parsed.cameraShake === 'boolean' ? parsed.cameraShake : DEFAULT_DEATH_PREFS.cameraShake
     };
@@ -159,9 +208,30 @@ export function loadDeathPreferences(): DeathPreferences {
 }
 
 export function saveDeathPreferences(prefs: Partial<DeathPreferences>): DeathPreferences {
-  const merged = {
-    ...loadDeathPreferences(),
-    ...prefs
+  const current = loadDeathPreferences();
+  const nextEnemy =
+    prefs.enemyRemains !== undefined
+      ? sanitizeRemainsMode(prefs.enemyRemains, current.enemyRemains)
+      : prefs.leaveDecal === false && prefs.playerRemains === undefined
+        ? 'none'
+        : prefs.leaveDecal === true && current.enemyRemains === 'none'
+          ? 'blood'
+          : current.enemyRemains;
+  const nextPlayer =
+    prefs.playerRemains !== undefined
+      ? sanitizeRemainsMode(prefs.playerRemains, current.playerRemains)
+      : prefs.leaveDecal === false && prefs.enemyRemains === undefined
+        ? 'none'
+        : prefs.leaveDecal === true && current.playerRemains === 'none'
+          ? 'blood'
+          : current.playerRemains;
+
+  const merged: DeathPreferences = {
+    ...current,
+    ...prefs,
+    enemyRemains: nextEnemy,
+    playerRemains: nextPlayer,
+    leaveDecal: nextEnemy !== 'none' || nextPlayer !== 'none'
   };
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
@@ -208,6 +278,55 @@ export function createDeathDecalEntity(
       speed: 1,
       emitsLight: false,
       baseLightRadius: 0
+    }
+  };
+}
+
+/**
+ * Crea una entidad ligera de tumba en el suelo (zIndex: 5, mismo ciclo de vida que los restos de sangre).
+ * Tamaño ~1 casilla, con variante aleatoria entre cruz de madera ('cross') y lápida de piedra ('headstone').
+ */
+export function createDeathGraveEntity(
+  sourceEntity: Entity,
+  gridSize: number = 70,
+  radius?: number,
+  variant?: 'cross' | 'headstone'
+): Entity {
+  const safeGrid = gridSize > 0 ? gridSize : 70;
+  // Escala natural de ~1 casilla (con ligero ajuste si el token era grande)
+  const rawScale = radius && radius > 0 ? (radius * 1.85) / safeGrid : 1;
+  const effectiveScale = Math.max(0.85, Math.min(2.4, rawScale));
+  const resolvedVariant: 'cross' | 'headstone' =
+    variant === 'cross' || variant === 'headstone'
+      ? variant
+      : Math.random() < 0.62
+        ? 'cross'
+        : 'headstone';
+
+  return {
+    id: `grave_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+    type: 'effect',
+    name: `Tumba (${sourceEntity.name || 'Caído'})`,
+    x: sourceEntity.x,
+    y: sourceEntity.y,
+    rotation: 0,
+    scaleX: Number(effectiveScale.toFixed(2)),
+    scaleY: Number(effectiveScale.toFixed(2)),
+    zIndex: 5,
+    visibleToPlayers: sourceEntity.visibleToPlayers !== false,
+    locked: false,
+    opacity: 1,
+    snapToGrid: false,
+    effect: {
+      preset: 'death_grave',
+      category: 'decals',
+      color: '#8b6d4b',
+      intensity: 100,
+      speed: 1,
+      emitsLight: false,
+      baseLightRadius: 0,
+      graveVariant: resolvedVariant,
+      createdAt: Date.now()
     }
   };
 }

@@ -3,7 +3,9 @@ import { Skull, Volume2, VolumeX } from 'lucide-react';
 import {
   DEATH_CINEMATICS,
   DeathPreferences,
+  DeathRemainsMode,
   loadDeathPreferences,
+  resolveDeathRemainsForEntity,
   saveDeathPreferences
 } from '../../../modules/combat/deathCinematics';
 import { useGameStore } from '../../../stores/useGameStore';
@@ -27,6 +29,7 @@ export const DeathCinematicPopover: React.FC<DeathCinematicPopoverProps> = ({
   placement = 'below'
 }) => {
   const killTokenWithCinematic = useGameStore((s) => s.killTokenWithCinematic);
+  const targetEntity = useGameStore((s) => s.game.entities.find((e) => e.id === entityId));
   const addToast = useUIStore((s) => s.addToast);
   const [prefs, setPrefs] = useState<DeathPreferences>(() => loadDeathPreferences());
 
@@ -47,9 +50,11 @@ export const DeathCinematicPopover: React.FC<DeathCinematicPopoverProps> = ({
   };
 
   const handleSelectCinematic = (type: DeathCinematicType, label: string) => {
+    const remainsMode = resolveDeathRemainsForEntity(targetEntity, prefs);
     killTokenWithCinematic(entityId, type, {
       removeToken: prefs.removeToken,
-      leaveDecal: prefs.leaveDecal,
+      leaveDecal: remainsMode === 'blood',
+      remainsMode,
       soundEnabled: prefs.soundEnabled,
       cameraShake: prefs.cameraShake,
       radius
@@ -131,15 +136,59 @@ export const DeathCinematicPopover: React.FC<DeathCinematicPopoverProps> = ({
             className="w-3.5 h-3.5 accent-rose-500 cursor-pointer"
           />
         </label>
-        <label className="flex items-center justify-between gap-2 text-[11px] text-slate-300 cursor-pointer hover:text-white">
-          <span>Dejar rastro en el suelo</span>
-          <input
-            type="checkbox"
-            checked={prefs.leaveDecal}
-            onChange={(e) => updatePref({ leaveDecal: e.target.checked })}
-            className="w-3.5 h-3.5 accent-rose-500 cursor-pointer"
-          />
-        </label>
+        <div className="space-y-1">
+          <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+            Restos al morir
+          </div>
+          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
+            <span className="shrink-0">Enemigos</span>
+            <div className="flex items-center gap-0.5 bg-slate-950/80 border border-slate-700/80 rounded p-0.5">
+              {([
+                ['blood', 'Sangre'],
+                ['grave', 'Tumba'],
+                ['none', 'Nada']
+              ] as [DeathRemainsMode, string][]).map(([mode, lbl]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => updatePref({ enemyRemains: mode })}
+                  aria-pressed={prefs.enemyRemains === mode}
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold cursor-pointer transition-colors ${
+                    prefs.enemyRemains === mode
+                      ? 'bg-rose-600 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
+            <span className="shrink-0">PJ</span>
+            <div className="flex items-center gap-0.5 bg-slate-950/80 border border-slate-700/80 rounded p-0.5">
+              {([
+                ['blood', 'Sangre'],
+                ['grave', 'Tumba'],
+                ['none', 'Nada']
+              ] as [DeathRemainsMode, string][]).map(([mode, lbl]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => updatePref({ playerRemains: mode })}
+                  aria-pressed={prefs.playerRemains === mode}
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold cursor-pointer transition-colors ${
+                    prefs.playerRemains === mode
+                      ? 'bg-sky-600 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
         <label className="flex items-center justify-between gap-2 text-[11px] text-slate-300 cursor-pointer hover:text-white">
           <span>Temblor de cámara</span>
           <input

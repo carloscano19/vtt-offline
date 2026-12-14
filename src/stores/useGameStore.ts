@@ -29,7 +29,11 @@ import {
 } from '../modules/dtp/tokenDtpHelpers';
 import {
   DEATH_CINEMATIC_MAP,
+  DeathRemainsMode,
   createDeathDecalEntity,
+  createDeathGraveEntity,
+  loadDeathPreferences,
+  resolveDeathRemainsForEntity,
   scheduleMasterDeathFinalizer,
   cancelAllPendingDeathFinalizers,
   playDeathCinematicSound
@@ -308,7 +312,13 @@ interface GameStoreState {
   finalizeTokenDeath: (
     eventId: string,
     entityId: string,
-    options: { type: DeathCinematicType; removeToken: boolean; leaveDecal: boolean; radius?: number }
+    options: {
+      type: DeathCinematicType;
+      removeToken: boolean;
+      leaveDecal: boolean;
+      remainsMode?: DeathRemainsMode;
+      radius?: number;
+    }
   ) => void;
   killTokenWithCinematic: (
     entityId: string,
@@ -316,6 +326,7 @@ interface GameStoreState {
     options?: {
       removeToken?: boolean;
       leaveDecal?: boolean;
+      remainsMode?: DeathRemainsMode;
       radius?: number;
       soundEnabled?: boolean;
       cameraShake?: boolean;
@@ -1554,7 +1565,17 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         );
       }
 
-      if (options.leaveDecal) {
+      const effectiveRemains: DeathRemainsMode =
+        options.remainsMode ?? (options.leaveDecal ? 'blood' : 'none');
+
+      if (effectiveRemains === 'grave') {
+        const grave = createDeathGraveEntity(
+          targetEntity,
+          state.game.grid.size || 70,
+          options.radius
+        );
+        nextEntities = [...nextEntities, grave];
+      } else if (effectiveRemains === 'blood') {
         const decal = createDeathDecalEntity(
           targetEntity,
           options.type,
@@ -1604,14 +1625,24 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   killTokenWithCinematic: (entityId, type, options) => {
     const removeToken = options?.removeToken ?? true;
-    const leaveDecal = options?.leaveDecal ?? true;
     const soundEnabled = options?.soundEnabled ?? true;
     const cameraShake = options?.cameraShake ?? true;
+
+    const targetEntity = get().game.entities.find((e) => e.id === entityId);
+    const prefs = loadDeathPreferences();
+    const resolvedRemains: DeathRemainsMode =
+      options?.remainsMode !== undefined
+        ? options.remainsMode
+        : options?.leaveDecal === false
+          ? 'none'
+          : resolveDeathRemainsForEntity(targetEntity, prefs);
+    // Si se elige 'grave' o 'none', desactivar el charco de sangre durante la cinemática
+    const leaveBloodDecal = resolvedRemains === 'blood';
 
     const event = get().triggerDeathAnimation(entityId, type, {
       radius: options?.radius,
       cameraShake,
-      leaveDecal
+      leaveDecal: leaveBloodDecal
     });
     if (!event) return null;
 
@@ -1621,7 +1652,8 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       get().finalizeTokenDeath(event.id, entityId, {
         type,
         removeToken,
-        leaveDecal,
+        leaveDecal: leaveBloodDecal,
+        remainsMode: resolvedRemains,
         radius: event.radius
       });
     });

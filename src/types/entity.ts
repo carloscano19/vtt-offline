@@ -378,6 +378,7 @@ export type EffectPresetId =
   | 'death_lightning_crater'
   | 'death_acid_pool'
   | 'death_void_rift'
+  | 'death_grave'
   | 'custom';
 
 export interface EffectConfig {
@@ -404,6 +405,10 @@ export interface EffectConfig {
   crossDirection?: 'cw' | 'ccw'; // Sentido de rotación continua (default 'cw')
   crossPaused?: boolean;   // Si la rotación continua está en pausa (default false)
   crossStartTime?: number; // Marca de tiempo compartida para sincronización
+
+  // Configuración de tumba al morir (death_grave)
+  graveVariant?: 'cross' | 'headstone'; // Variante visual: cruz de madera o lápida de piedra
+  createdAt?: number;      // Marca temporal de creación para reproducir la animación de aparición (~0,8 s)
 }
 
 export type ShowAnimationType = 'fade' | 'pop' | 'flash' | 'fall';
