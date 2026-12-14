@@ -159,9 +159,12 @@ export interface MapPortal {
 export interface MapLight {
   position: Point2D;
   range: number;
+  /** Radio de luz brillante en píxeles locales del mapa (si viene especificado en el .dd2vtt). */
+  brightRange?: number;
   color: string;
   intensity: number;
   shadows?: boolean;
+  flicker?: boolean;
   shape?: 'circle' | 'cone';
   coneAngle?: number;
   directionOffset?: number;

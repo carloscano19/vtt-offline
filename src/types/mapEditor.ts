@@ -247,9 +247,11 @@ export interface EditorLightSource {
 export interface Dd2vttLightEntry {
   position: { x: number; y: number };
   range: number;
+  bright_range?: number;
   intensity: number;
   color: string;
   shadows: boolean;
+  flicker?: boolean;
 }
 
 export type EditorLayerVisibilityKey =

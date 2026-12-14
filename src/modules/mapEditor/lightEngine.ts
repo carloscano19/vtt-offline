@@ -361,16 +361,22 @@ export function toDd2vttLights(
   pixelsPerGrid: number
 ): Dd2vttLightEntry[] {
   const ppg = Math.max(1, pixelsPerGrid);
-  return (lights || []).map((l) => ({
-    position: {
-      x: Number((l.x / ppg).toFixed(4)),
-      y: Number((l.y / ppg).toFixed(4))
-    },
-    range: Number(Math.max(l.brightRadiusCells, l.dimRadiusCells).toFixed(3)),
-    intensity: Number(clamp(l.intensity, 0.1, 2).toFixed(3)),
-    color: hexColorToDd2vttArgb(l.color),
-    shadows: l.shadows !== false
-  }));
+  return (lights || []).map((l) => {
+    const bright = Math.max(0, Number(l.brightRadiusCells) || 0);
+    const total = Math.max(bright, Number(l.dimRadiusCells) || bright);
+    return {
+      position: {
+        x: Number((l.x / ppg).toFixed(4)),
+        y: Number((l.y / ppg).toFixed(4))
+      },
+      range: Number(total.toFixed(3)),
+      bright_range: Number(bright.toFixed(3)),
+      intensity: Number(clamp(l.intensity, 0.1, 2).toFixed(3)),
+      color: hexColorToDd2vttArgb(l.color),
+      shadows: l.shadows !== false,
+      ...(l.flicker ? { flicker: true } : {})
+    };
+  });
 }
 
 /**

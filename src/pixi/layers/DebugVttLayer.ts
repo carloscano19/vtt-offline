@@ -56,8 +56,11 @@ export class DebugVttLayer extends Container {
         }
       }
 
-      // 3. Dibujar luces en amarillo dorado con radio
-      if (mapData.lights && mapData.lights.length > 0) {
+      // 3. Dibujar luces de debug en amarillo solo si este mapa NO tiene ya entidades `light` reales vinculadas
+      const hasLinkedLightEntities = entities.some(
+        (e) => e.type === 'light' && e.mapId === map.id
+      );
+      if (!hasLinkedLightEntities && mapData.lights && mapData.lights.length > 0) {
         for (const light of mapData.lights) {
           const center = localToWorld(light.position, mapPos, rotation, scaleX, scaleY);
           const avgScale = (Math.abs(scaleX) + Math.abs(scaleY)) / 2;

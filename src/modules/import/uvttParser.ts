@@ -1,6 +1,7 @@
 import { UVTTData } from '../../types/uvtt';
 import { Entity, MapData, MapWall, MapPortal, MapLight, MapRoof } from '../../types/entity';
 import { parseColor, colorToHex } from '../../utils/color';
+import { localToWorld } from '../../pixi/utils/coordinates';
 
 export interface ParsedUVTTRoofBlob {
   roofId: string;
@@ -175,15 +176,22 @@ export function parseUVTT(jsonString: string): ParsedUVTTResult {
       const normalizedColor = colorToHex(parsedColor.rgb);
       const rawIntensity = light.intensity ?? 1;
       const intensity = rawIntensity * parsedColor.alpha;
+      const rangePx = Math.max(0, (light.range ?? 1) * ppg);
+      const brightRangePx =
+        typeof light.bright_range === 'number' && Number.isFinite(light.bright_range)
+          ? Math.max(0, Math.min(rangePx, light.bright_range * ppg))
+          : undefined;
       lights.push({
         position: {
           x: (light.position.x - originX) * ppg,
           y: (light.position.y - originY) * ppg
         },
-        range: (light.range ?? 1) * ppg,
+        range: rangePx,
+        ...(brightRangePx !== undefined ? { brightRange: brightRangePx } : {}),
         color: normalizedColor,
         intensity,
-        shadows: light.shadows
+        shadows: light.shadows,
+        ...(light.flicker ? { flicker: true } : {})
       });
     }
   }
@@ -242,6 +250,72 @@ export function parseUVTT(jsonString: string): ParsedUVTTResult {
     heightPx,
     mapData,
     ...(roofImageBlobs.length > 0 ? { roofImageBlobs } : {})
+  };
+}
+
+/**
+ * Convierte una luz parseada de un mapa UVTT (`MapLight`) en una entidad `light` del VTT,
+ * conservando exactamente su posición en mundo (escalada y rotada con el mapa), radio brillante/penumbra
+ * en casillas (sin redondeos destructivos), color, intensidad, parpadeo y sombras.
+ */
+export function buildLightEntityFromMapLight(
+  lgt: MapLight,
+  index: number,
+  mapEntity: Pick<Entity, 'id' | 'x' | 'y' | 'rotation' | 'scaleX' | 'scaleY'>,
+  pixelsPerGrid: number
+): Entity {
+  const ppg = pixelsPerGrid > 0 ? pixelsPerGrid : 70;
+  const totalRangeInSquares = Math.max(0.25, Number((lgt.range / ppg).toFixed(3)));
+  const brightRadiusInSquares =
+    typeof lgt.brightRange === 'number' && Number.isFinite(lgt.brightRange)
+      ? Math.max(0, Math.min(totalRangeInSquares, Number((lgt.brightRange / ppg).toFixed(3))))
+      : Number((totalRangeInSquares * 0.6).toFixed(3));
+  const dimRadiusInSquares = Math.max(
+    0,
+    Number((totalRangeInSquares - brightRadiusInSquares).toFixed(3))
+  );
+
+  const parsedLightColor = parseColor(lgt.color, 0xffaa44);
+  const lightColor = colorToHex(parsedLightColor.rgb);
+  const baseIntensity = lgt.intensity ?? 1;
+  const intensity = Math.min(
+    100,
+    Math.max(10, Math.round(baseIntensity * parsedLightColor.alpha * 100))
+  );
+
+  const worldPos = localToWorld(
+    lgt.position,
+    { x: mapEntity.x, y: mapEntity.y },
+    mapEntity.rotation || 0,
+    mapEntity.scaleX || 1,
+    mapEntity.scaleY || 1
+  );
+
+  return {
+    id: `light_${Date.now()}_${index}_${Math.random().toString(36).substring(2, 6)}`,
+    type: 'light',
+    name: `Luz ${index + 1}`,
+    x: worldPos.x,
+    y: worldPos.y,
+    rotation: 0,
+    scaleX: 1,
+    scaleY: 1,
+    zIndex: 45,
+    visibleToPlayers: true,
+    locked: false,
+    mapId: mapEntity.id,
+    light: {
+      color: lightColor,
+      intensity,
+      brightRadiusInSquares,
+      dimRadiusInSquares,
+      edgeHardness: 0.5,
+      flicker: Boolean(lgt.flicker),
+      castShadows: lgt.shadows !== false,
+      shape: lgt.shape ?? 'circle',
+      coneAngle: lgt.coneAngle ?? 60,
+      directionOffset: lgt.directionOffset ?? 0
+    }
   };
 }
 

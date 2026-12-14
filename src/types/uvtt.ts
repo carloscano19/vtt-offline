@@ -11,9 +11,13 @@ export interface UVTTPortal {
 export interface UVTTLight {
   position: Point2D;
   range: number;
+  /** Extensión opcional del editor: radio de luz brillante en casillas (<= range). */
+  bright_range?: number;
   color: string;
   intensity: number;
   shadows?: boolean;
+  /** Extensión opcional del editor: parpadeo tipo antorcha. */
+  flicker?: boolean;
 }
 
 export interface UVTTResolution {

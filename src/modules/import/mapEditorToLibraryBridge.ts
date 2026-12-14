@@ -249,16 +249,21 @@ export async function importEditorDd2vttToLibrary(params: {
     }
   }
 
-  // Si estamos reemplazando un mapa que ya está colocado en el tablero abierto, actualizar sus tejados in-place
+  // Si estamos reemplazando un mapa que ya está colocado en el tablero abierto, actualizar su mapData y escala in-place
   if (isReplace) {
     try {
       const store = useGameStore.getState();
+      const currentGridSize = store.game.grid.size || 70;
+      const newPpg = mapDataWithRoofAssets.pixelsPerGrid || currentGridSize;
+      const nextScale = newPpg > 0 ? currentGridSize / newPpg : 1;
       const boardMaps = store.game.entities.filter(
         (e) => e.type === 'map' && e.assetId === asset.id
       );
       for (const boardMap of boardMaps) {
         store.updateEntity(boardMap.id, {
           name: finalName,
+          scaleX: nextScale,
+          scaleY: nextScale,
           mapData: {
             ...mapDataWithRoofAssets,
             portals: []

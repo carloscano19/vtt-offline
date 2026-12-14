@@ -9,7 +9,7 @@ import {
 import { AssetItem, GameState } from '../../../types/game';
 import { useGameStore } from '../../../stores/useGameStore';
 import { Search, Upload, Trash2, Edit2, Check, Plus, Film, Cloud, CloudOff, RefreshCw, AlertTriangle, KeyRound, Volume2, Play } from 'lucide-react';
-import { parseUVTT } from '../../../modules/import/uvttParser';
+import { buildLightEntityFromMapLight, parseUVTT } from '../../../modules/import/uvttParser';
 import {
   isRoofAssetTags,
   migrateLegacyBase64RoofsInMapData,
@@ -372,45 +372,12 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
       }
     }
 
-    // Convertir luces UVTT en entidades de luz interactivas
+    // Convertir luces UVTT en entidades de luz interactivas (con posición escalada y radios exactos)
     if (isMap && asset.mapData?.lights && asset.mapData.lights.length > 0) {
+      const ppg = asset.mapData.pixelsPerGrid || 70;
       for (let lIdx = 0; lIdx < asset.mapData.lights.length; lIdx++) {
         const lgt = asset.mapData.lights[lIdx];
-        const ppg = asset.mapData.pixelsPerGrid || 70;
-        const totalRangeInSquares = Math.max(1, Math.round(lgt.range / ppg));
-        const brightRadiusInSquares = Math.max(1, Math.round(totalRangeInSquares * 0.6));
-        const dimRadiusInSquares = Math.max(0, totalRangeInSquares - brightRadiusInSquares);
-
-        const parsedLightColor = parseColor(lgt.color, 0xffaa44);
-        const lightColor = colorToHex(parsedLightColor.rgb);
-        const baseIntensity = lgt.intensity ?? 1;
-        const intensity = Math.min(100, Math.max(10, Math.round(baseIntensity * parsedLightColor.alpha * 100)));
-
-        const lightEntity: Entity = {
-          id: `light_${Date.now()}_${lIdx}_${Math.random().toString(36).substring(2, 6)}`,
-          type: 'light',
-          name: `Luz ${lIdx + 1}`,
-          x: posX + lgt.position.x,
-          y: posY + lgt.position.y,
-          rotation: 0,
-          scaleX: 1,
-          scaleY: 1,
-          zIndex: 45,
-          visibleToPlayers: true,
-          locked: false,
-          mapId: newEntity.id,
-          light: {
-            color: lightColor,
-            intensity,
-            brightRadiusInSquares,
-            dimRadiusInSquares,
-            edgeHardness: 0.5,
-            flicker: false,
-            shape: lgt.shape ?? 'circle',
-            coneAngle: lgt.coneAngle ?? 60,
-            directionOffset: lgt.directionOffset ?? 0
-          }
-        };
+        const lightEntity = buildLightEntityFromMapLight(lgt, lIdx, newEntity, ppg);
         addEntity(lightEntity);
       }
     }

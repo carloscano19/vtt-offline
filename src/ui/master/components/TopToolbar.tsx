@@ -47,7 +47,7 @@ import { DicePanel } from '../../dice/DicePanel';
 import { onlineRoomManager } from '../../../modules/online/onlineRoomManager';
 import { useUIStore, ActiveTool } from '../../../stores/useUIStore';
 import { useGameStore } from '../../../stores/useGameStore';
-import { parseUVTT } from '../../../modules/import/uvttParser';
+import { buildLightEntityFromMapLight, parseUVTT } from '../../../modules/import/uvttParser';
 import { persistParsedUvttRoofAssets } from '../../../modules/import/roofAssets';
 import { saveAsset } from '../../../db/dexie';
 import { AssetItem, AmbientPreset } from '../../../types/game';
@@ -391,45 +391,12 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
             parsed.mapData.portals = [];
           }
 
-          // Convertir luces UVTT en entidades de luz interactivas
+          // Convertir luces UVTT en entidades de luz interactivas (con posición escalada y radios exactos)
           if (parsed.mapData.lights && parsed.mapData.lights.length > 0) {
+            const ppg = parsed.mapData.pixelsPerGrid || 70;
             for (let lIdx = 0; lIdx < parsed.mapData.lights.length; lIdx++) {
               const lgt = parsed.mapData.lights[lIdx];
-              const ppg = parsed.mapData.pixelsPerGrid || 70;
-              const totalRangeInSquares = Math.max(1, Math.round(lgt.range / ppg));
-              const brightRadiusInSquares = Math.max(1, Math.round(totalRangeInSquares * 0.6));
-              const dimRadiusInSquares = Math.max(0, totalRangeInSquares - brightRadiusInSquares);
-
-              const parsedLightColor = parseColor(lgt.color, 0xffaa44);
-              const lightColor = colorToHex(parsedLightColor.rgb);
-              const baseIntensity = lgt.intensity ?? 1;
-              const intensity = Math.min(100, Math.max(10, Math.round(baseIntensity * parsedLightColor.alpha * 100)));
-
-              const lightEntity: Entity = {
-                id: `light_${Date.now()}_${lIdx}_${Math.random().toString(36).substring(2, 6)}`,
-                type: 'light',
-                name: `Luz ${lIdx + 1}`,
-                x: mapX + lgt.position.x,
-                y: mapY + lgt.position.y,
-                rotation: 0,
-                scaleX: 1,
-                scaleY: 1,
-                zIndex: 45,
-                visibleToPlayers: true,
-                locked: false,
-                mapId: entity.id,
-                light: {
-                  color: lightColor,
-                  intensity,
-                  brightRadiusInSquares,
-                  dimRadiusInSquares,
-                  edgeHardness: 0.5,
-                  flicker: false,
-                  shape: lgt.shape ?? 'circle',
-                  coneAngle: lgt.coneAngle ?? 60,
-                  directionOffset: lgt.directionOffset ?? 0
-                }
-              };
+              const lightEntity = buildLightEntityFromMapLight(lgt, lIdx, entity, ppg);
               addEntity(lightEntity);
             }
           }
