@@ -375,6 +375,7 @@ export function cloneEditorMapDocument(doc: EditorMapRecord): EditorMapRecord {
     objects: cloneEditorObjects(doc.objects),
     roofs: cloneEditorRoofs(doc.roofs),
     lights: cloneEditorLights(doc.lights),
+    ...(doc.exportedLibraryAssetId ? { exportedLibraryAssetId: doc.exportedLibraryAssetId } : {}),
     createdAt: doc.createdAt,
     updatedAt: doc.updatedAt
   };
@@ -476,6 +477,7 @@ export async function duplicateEditorMap(
   const copy = cloneEditorMapDocument(original);
   copy.id = `ed_map_${now}_${Math.random().toString(36).slice(2, 8)}`;
   copy.name = (overrideName || '').trim() || `${original.name} (copia)`;
+  delete copy.exportedLibraryAssetId;
   copy.createdAt = now;
   copy.updatedAt = now;
 

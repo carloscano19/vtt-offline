@@ -1,10 +1,12 @@
 /**
  * mapEditorToLibraryBridge.ts — Puente "Jugar este mapa" del Editor de Mapas hacia la Biblioteca del VTT.
  * Pasa el `.dd2vtt` generado por el mismo camino exacto que la importación normal (`parseUVTT` + `saveAsset`
- * + `cloudSync.enqueueUpload`), detectando reexportaciones del mismo mapa para ofrecer Reemplazar o Crear copia.
+ * + `cloudSync.enqueueUpload`), detectando reexportaciones del mismo mapa (por `exportedLibraryAssetId`,
+ * etiqueta `__editor_map_id:` o nombre) para ofrecer Reemplazar o Crear copia.
  */
 
-import { getAllAssets, saveAsset } from '../../db/dexie';
+import { db, getAllAssets, saveAsset } from '../../db/dexie';
+import type { Entity, MapData, MapRoof } from '../../types/entity';
 import type { AssetItem } from '../../types/game';
 import { parseUVTT } from './uvttParser';
 import {
@@ -12,8 +14,11 @@ import {
   persistParsedUvttRoofAssets
 } from './roofAssets';
 import { cloudSync } from '../sync/cloudSync';
+import { extractContentHashFromTags } from '../storage/assetContentHash';
+import { invalidateCachedTexture } from '../../pixi/utils/textureCache';
+import { useGameStore } from '../../stores/useGameStore';
 
-const EDITOR_SOURCE_TAG_PREFIX = '__editor_map_id:';
+export const EDITOR_SOURCE_TAG_PREFIX = '__editor_map_id:';
 
 export type ImportEditorMapMode = 'check' | 'replace' | 'copy';
 
@@ -30,10 +35,120 @@ export type ImportEditorMapToLibraryResult =
       replaced: boolean;
     };
 
+export function extractEditorSourceMapId(tags?: readonly string[] | null): string | null {
+  if (!Array.isArray(tags)) return null;
+  const found = tags.find((t) => t.startsWith(EDITOR_SOURCE_TAG_PREFIX));
+  if (!found) return null;
+  const id = found.slice(EDITOR_SOURCE_TAG_PREFIX.length).trim();
+  return id.length > 0 ? id : null;
+}
+
+/**
+ * Deduplica tejados dentro de un `MapData` para garantizar que nunca existan entradas repetidas.
+ */
+function deduplicateRoofsList(roofs?: readonly MapRoof[]): MapRoof[] | undefined {
+  if (!Array.isArray(roofs)) return undefined;
+  const seenIds = new Set<string>();
+  const out: MapRoof[] = [];
+  for (const r of roofs) {
+    if (!r || !r.id || seenIds.has(r.id)) continue;
+    seenIds.add(r.id);
+    out.push({
+      ...r,
+      contour: Array.isArray(r.contour)
+        ? r.contour.map((pt: { x: number; y: number }) => ({ x: pt.x, y: pt.y }))
+        : []
+    });
+  }
+  return out;
+}
+
+/**
+ * Al poner un mapa en el tablero, garantiza que:
+ * 1. El mapa colocado lleva únicamente sus propios tejados (sin duplicados internos).
+ * 2. Si en el tablero ya había otra copia del MISMO mapa (mismo `assetId`, mismo `__editor_map_id:` o
+ *    mismo `contentHash` SHA-256), limpia los tejados de esa copia previa para que nunca se acumulen
+ *    tejados de otras copias del mismo mapa.
+ */
+export function prepareBoardEntitiesForPlacedMap(params: {
+  existingEntities: readonly Entity[];
+  newMapEntity: Entity;
+  placedAsset: AssetItem;
+  allAssets?: readonly AssetItem[];
+}): {
+  cleanedExistingMapUpdates: Array<{ id: string; mapData: MapData }>;
+  newMapEntity: Entity;
+} {
+  const { existingEntities, newMapEntity, placedAsset, allAssets } = params;
+
+  const cleanNewRoofs = deduplicateRoofsList(newMapEntity.mapData?.roofs);
+  const sanitizedNewMap: Entity = newMapEntity.mapData
+    ? {
+        ...newMapEntity,
+        mapData: {
+          ...newMapEntity.mapData,
+          ...(cleanNewRoofs ? { roofs: cleanNewRoofs } : {})
+        }
+      }
+    : newMapEntity;
+
+  const assetsById = new Map<string, AssetItem>();
+  if (allAssets) {
+    for (const a of allAssets) {
+      assetsById.set(a.id, a);
+    }
+  }
+  assetsById.set(placedAsset.id, placedAsset);
+
+  const placedEditorId = extractEditorSourceMapId(placedAsset.tags);
+  const placedHash =
+    placedAsset.contentHash || extractContentHashFromTags(placedAsset.tags) || null;
+
+  const cleanedExistingMapUpdates: Array<{ id: string; mapData: MapData }> = [];
+
+  for (const ent of existingEntities) {
+    if (ent.type !== 'map' || !ent.mapData?.roofs || ent.mapData.roofs.length === 0) continue;
+
+    let isSameMapCopy = Boolean(ent.assetId && ent.assetId === placedAsset.id);
+    if (!isSameMapCopy && ent.assetId) {
+      const otherAsset = assetsById.get(ent.assetId);
+      if (otherAsset) {
+        const otherEditorId = extractEditorSourceMapId(otherAsset.tags);
+        if (placedEditorId && otherEditorId && placedEditorId === otherEditorId) {
+          isSameMapCopy = true;
+        }
+        if (!isSameMapCopy && placedHash) {
+          const otherHash =
+            otherAsset.contentHash || extractContentHashFromTags(otherAsset.tags) || null;
+          if (otherHash && otherHash === placedHash) {
+            isSameMapCopy = true;
+          }
+        }
+      }
+    }
+
+    if (isSameMapCopy) {
+      cleanedExistingMapUpdates.push({
+        id: ent.id,
+        mapData: {
+          ...ent.mapData,
+          roofs: []
+        }
+      });
+    }
+  }
+
+  return {
+    cleanedExistingMapUpdates,
+    newMapEntity: sanitizedNewMap
+  };
+}
+
 export async function importEditorDd2vttToLibrary(params: {
   editorMapId: string;
   mapName: string;
   dd2vttJson: string;
+  exportedLibraryAssetId?: string;
   mode?: ImportEditorMapMode;
 }): Promise<ImportEditorMapToLibraryResult> {
   const mode = params.mode ?? 'check';
@@ -41,12 +156,14 @@ export async function importEditorDd2vttToLibrary(params: {
   const sourceTag = `${EDITOR_SOURCE_TAG_PREFIX}${params.editorMapId}`;
 
   const existingAssets = await getAllAssets();
-  const existingMap = existingAssets.find(
-    (a) =>
-      a.type === 'map' &&
-      (a.tags?.includes(sourceTag) ||
-        a.name.trim().toLowerCase() === cleanName.toLowerCase())
-  );
+  const existingMap =
+    (params.exportedLibraryAssetId
+      ? existingAssets.find((a) => a.type === 'map' && a.id === params.exportedLibraryAssetId)
+      : undefined) ||
+    existingAssets.find((a) => a.type === 'map' && a.tags?.includes(sourceTag)) ||
+    existingAssets.find(
+      (a) => a.type === 'map' && a.name.trim().toLowerCase() === cleanName.toLowerCase()
+    );
 
   if (mode === 'check' && existingMap) {
     return {
@@ -69,15 +186,34 @@ export async function importEditorDd2vttToLibrary(params: {
     finalName = `${cleanName} (copia)`;
   }
 
-  // Si estamos reemplazando un mapa previo, borrar primero sus assets antiguos de tejados para no dejar huérfanos
-  if (isReplace && existingMap) {
-    const oldRoofIds = await collectRoofAssetIdsForMap(existingMap.id, existingMap);
-    for (const oldRoofId of oldRoofIds) {
-      await cloudSync.deleteAssetComplete(oldRoofId);
-    }
-  }
+  // Recoger assets de tejados anteriores del mapa reemplazado para borrar los que ya no se usen
+  const oldRoofIds =
+    isReplace && existingMap
+      ? await collectRoofAssetIdsForMap(existingMap.id, existingMap)
+      : [];
 
   const mapDataWithRoofAssets = await persistParsedUvttRoofAssets(finalId, finalName, parsed);
+  const newRoofAssetIds = new Set(
+    (mapDataWithRoofAssets.roofs || [])
+      .map((r) => r.imageAssetId)
+      .filter((id): id is string => Boolean(id))
+  );
+
+  // Borrar tejados anteriores del mapa reemplazado que ya no pertenezcan a la nueva versión ni a otros mapas
+  if (isReplace && oldRoofIds.length > 0) {
+    const otherMapsRoofIds = new Set<string>();
+    for (const a of existingAssets) {
+      if (a.type !== 'map' || a.id === finalId) continue;
+      for (const r of a.mapData?.roofs || []) {
+        if (r.imageAssetId) otherMapsRoofIds.add(r.imageAssetId);
+      }
+    }
+    for (const oldRoofId of oldRoofIds) {
+      if (!newRoofAssetIds.has(oldRoofId) && !otherMapsRoofIds.has(oldRoofId)) {
+        await cloudSync.deleteAssetComplete(oldRoofId);
+      }
+    }
+  }
 
   const prevTags = isReplace && Array.isArray(existingMap?.tags) ? existingMap!.tags : [];
   const tags = prevTags.includes(sourceTag) ? prevTags : [...prevTags, sourceTag];
@@ -95,8 +231,44 @@ export async function importEditorDd2vttToLibrary(params: {
     tags
   };
 
-  await saveAsset(asset);
+  await saveAsset(asset, { skipDeduplication: isReplace || mode === 'copy' });
+  invalidateCachedTexture(asset.id);
   cloudSync.enqueueUpload(asset.id);
+
+  // Guardar el ID de Biblioteca en el documento del editor (para reconocerlo siempre aunque se renombre)
+  if (params.editorMapId) {
+    try {
+      const storedEditorMap = await db.editorMaps.get(params.editorMapId);
+      if (storedEditorMap) {
+        await db.editorMaps.update(params.editorMapId, {
+          exportedLibraryAssetId: asset.id
+        });
+      }
+    } catch {
+      // ignore si no existe en editorMaps (p. ej. tests unitarios aislados)
+    }
+  }
+
+  // Si estamos reemplazando un mapa que ya está colocado en el tablero abierto, actualizar sus tejados in-place
+  if (isReplace) {
+    try {
+      const store = useGameStore.getState();
+      const boardMaps = store.game.entities.filter(
+        (e) => e.type === 'map' && e.assetId === asset.id
+      );
+      for (const boardMap of boardMaps) {
+        store.updateEntity(boardMap.id, {
+          name: finalName,
+          mapData: {
+            ...mapDataWithRoofAssets,
+            portals: []
+          }
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }
 
   return {
     status: 'ok',

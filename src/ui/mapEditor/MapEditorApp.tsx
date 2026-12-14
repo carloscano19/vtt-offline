@@ -2741,10 +2741,18 @@ export const MapEditorApp: React.FC = () => {
               editorMapId: mapDoc.id,
               mapName: mapDoc.name,
               dd2vttJson: exported.jsonString,
+              exportedLibraryAssetId: mapDoc.exportedLibraryAssetId,
               mode
             });
             if (res.status === 'conflict') {
               return { status: 'conflict' as const, existingName: res.existingName };
+            }
+            if (mapDoc.exportedLibraryAssetId !== res.assetId) {
+              setMapDoc((prev) =>
+                prev && prev.id === mapDoc.id
+                  ? { ...prev, exportedLibraryAssetId: res.assetId }
+                  : prev
+              );
             }
             showNotice(
               res.replaced

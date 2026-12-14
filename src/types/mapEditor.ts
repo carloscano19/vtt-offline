@@ -339,6 +339,8 @@ export interface EditorMapRecord {
   roofs?: EditorRoofZone[];
   /** Fuentes de luz del Nivel 7 (compatibles con .dd2vtt `lights`). */
   lights?: EditorLightSource[];
+  /** ID del asset en la Biblioteca del VTT si este mapa ya se envió con «Jugar este mapa». */
+  exportedLibraryAssetId?: string;
   createdAt: number;
   updatedAt: number;
 }

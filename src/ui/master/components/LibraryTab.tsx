@@ -15,6 +15,7 @@ import {
   migrateLegacyBase64RoofsInMapData,
   persistParsedUvttRoofAssets
 } from '../../../modules/import/roofAssets';
+import { prepareBoardEntitiesForPlacedMap } from '../../../modules/import/mapEditorToLibraryBridge';
 import { Entity } from '../../../types/entity';
 import { parseColor, colorToHex } from '../../../utils/color';
 import { cloudSync, formatStorageBytes, SyncStatus } from '../../../modules/sync/cloudSync';
@@ -300,7 +301,21 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
       statuses: []
     };
 
-    addEntity(newEntity);
+    if (isMap) {
+      const prepared = prepareBoardEntitiesForPlacedMap({
+        existingEntities: game.entities,
+        newMapEntity: newEntity,
+        placedAsset: asset,
+        allAssets: assets
+      });
+      const updateEntity = useGameStore.getState().updateEntity;
+      for (const upd of prepared.cleanedExistingMapUpdates) {
+        updateEntity(upd.id, { mapData: upd.mapData });
+      }
+      addEntity(prepared.newMapEntity);
+    } else {
+      addEntity(newEntity);
+    }
 
     // Si el token añadido desde la Biblioteca coincide con una criatura del bestiario, sugerir vinculación
     if (!isMap) {
