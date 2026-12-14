@@ -165,13 +165,21 @@ export interface EditorObjectInstance {
   /** Ancho base del sprite en píxeles de mundo (por defecto ~256 px o el tamaño natural). */
   baseWidthPx: number;
   baseHeightPx: number;
-  /** Factor de escala uniforme (> 0). */
+  /** Factor de escala horizontal / uniforme (> 0). */
   scale: number;
+  /** Escala vertical independiente opcional (cuando se escala sin Shift; si se omite, equivale a `scale`). */
+  scaleY?: number;
   rotationRad: number;
   flipX: boolean;
   flipY: boolean;
   castShadow: boolean;
   opacity: number;
+  /** Ajuste de tono en grados (-180..180, por defecto 0). */
+  hueDeg?: number;
+  /** Ajuste de brillo relativo (-60..60 %, por defecto 0). */
+  brightnessPct?: number;
+  /** Ajuste de saturación relativa (-100..100 %, por defecto 0). */
+  saturationPct?: number;
   zIndex: number;
 }
 

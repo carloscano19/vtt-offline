@@ -265,22 +265,43 @@ export function cloneEditorFloorTiles(
 export function cloneEditorObjects(
   objects: readonly EditorObjectInstance[] | undefined
 ): EditorObjectInstance[] {
-  return (objects || []).map((o) => ({
-    id: o.id,
-    layer: o.layer === 'exterior' ? 'exterior' : 'interior',
-    assetRef: sanitizeAssetRef(o.assetRef) || { folderId: '', relativePath: '' },
-    x: Number(o.x) || 0,
-    y: Number(o.y) || 0,
-    baseWidthPx: Number.isFinite(o.baseWidthPx) && o.baseWidthPx > 0 ? o.baseWidthPx : DEFAULT_PIXELS_PER_GRID,
-    baseHeightPx: Number.isFinite(o.baseHeightPx) && o.baseHeightPx > 0 ? o.baseHeightPx : DEFAULT_PIXELS_PER_GRID,
-    scale: Number.isFinite(o.scale) && o.scale > 0 ? o.scale : 1,
-    rotationRad: Number.isFinite(o.rotationRad) ? o.rotationRad : 0,
-    flipX: Boolean(o.flipX),
-    flipY: Boolean(o.flipY),
-    castShadow: o.castShadow !== false,
-    opacity: Number.isFinite(o.opacity) ? Math.max(0.05, Math.min(1, o.opacity)) : 1,
-    zIndex: Number.isFinite(o.zIndex) ? o.zIndex : 0
-  }));
+  return (objects || []).map((o) => {
+    const scale = Number.isFinite(o.scale) && o.scale > 0 ? o.scale : 1;
+    const hasCustomScaleY =
+      typeof o.scaleY === 'number' && Number.isFinite(o.scaleY) && o.scaleY > 0 && Math.abs(o.scaleY - scale) > 1e-4;
+    const hueDeg =
+      typeof o.hueDeg === 'number' && Number.isFinite(o.hueDeg)
+        ? Math.max(-180, Math.min(180, Math.round(o.hueDeg)))
+        : 0;
+    const brightnessPct =
+      typeof o.brightnessPct === 'number' && Number.isFinite(o.brightnessPct)
+        ? Math.max(-60, Math.min(60, Math.round(o.brightnessPct)))
+        : 0;
+    const saturationPct =
+      typeof o.saturationPct === 'number' && Number.isFinite(o.saturationPct)
+        ? Math.max(-100, Math.min(100, Math.round(o.saturationPct)))
+        : 0;
+    return {
+      id: o.id,
+      layer: o.layer === 'exterior' ? 'exterior' : 'interior',
+      assetRef: sanitizeAssetRef(o.assetRef) || { folderId: '', relativePath: '' },
+      x: Number(o.x) || 0,
+      y: Number(o.y) || 0,
+      baseWidthPx: Number.isFinite(o.baseWidthPx) && o.baseWidthPx > 0 ? o.baseWidthPx : DEFAULT_PIXELS_PER_GRID,
+      baseHeightPx: Number.isFinite(o.baseHeightPx) && o.baseHeightPx > 0 ? o.baseHeightPx : DEFAULT_PIXELS_PER_GRID,
+      scale,
+      ...(hasCustomScaleY ? { scaleY: o.scaleY } : {}),
+      rotationRad: Number.isFinite(o.rotationRad) ? o.rotationRad : 0,
+      flipX: Boolean(o.flipX),
+      flipY: Boolean(o.flipY),
+      castShadow: o.castShadow !== false,
+      opacity: Number.isFinite(o.opacity) ? Math.max(0.05, Math.min(1, o.opacity)) : 1,
+      ...(hueDeg !== 0 ? { hueDeg } : {}),
+      ...(brightnessPct !== 0 ? { brightnessPct } : {}),
+      ...(saturationPct !== 0 ? { saturationPct } : {}),
+      zIndex: Number.isFinite(o.zIndex) ? o.zIndex : 0
+    };
+  });
 }
 
 export function cloneEditorBaseImage(
