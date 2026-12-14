@@ -67,9 +67,38 @@ export class MapsLayer extends Container {
           }
         });
 
+        const applyMapSpriteScale = (targetSprite: Sprite, ent: Entity) => {
+          const texW =
+            targetSprite.texture && targetSprite.texture !== Texture.EMPTY
+              ? targetSprite.texture.width
+              : 0;
+          const texH =
+            targetSprite.texture && targetSprite.texture !== Texture.EMPTY
+              ? targetSprite.texture.height
+              : 0;
+          if (
+            ent.mapData &&
+            ent.mapData.gridWidth > 0 &&
+            ent.mapData.gridHeight > 0 &&
+            ent.mapData.pixelsPerGrid > 0 &&
+            texW > 0 &&
+            texH > 0
+          ) {
+            const targetW = ent.mapData.gridWidth * ent.mapData.pixelsPerGrid;
+            const targetH = ent.mapData.gridHeight * ent.mapData.pixelsPerGrid;
+            targetSprite.scale.set(
+              (targetW / texW) * ent.scaleX,
+              (targetH / texH) * ent.scaleY
+            );
+          } else {
+            targetSprite.scale.set(ent.scaleX, ent.scaleY);
+          }
+        };
+
         getTextureForAsset(targetAssetId, ck).then((tex) => {
           if (tex && sprite && !sprite.destroyed) {
             sprite.texture = tex;
+            applyMapSpriteScale(sprite, entity);
             videoManager.syncActiveEntityVideo(entity.id, isAssetPlayingVideo(targetAssetId), targetAssetId);
           }
         });
@@ -96,11 +125,31 @@ export class MapsLayer extends Container {
         sprite.filters = null;
       }
 
-      // Actualizar transformaciones espaciales en el mundo
+      // Actualizar transformaciones espaciales en el mundo (ajustando tamaño exacto a gridWidth × pixelsPerGrid)
       sprite.x = entity.x;
       sprite.y = entity.y;
       sprite.rotation = entity.rotation;
-      sprite.scale.set(entity.scaleX, entity.scaleY);
+      const loadedTexW =
+        sprite.texture && sprite.texture !== Texture.EMPTY ? sprite.texture.width : 0;
+      const loadedTexH =
+        sprite.texture && sprite.texture !== Texture.EMPTY ? sprite.texture.height : 0;
+      if (
+        entity.mapData &&
+        entity.mapData.gridWidth > 0 &&
+        entity.mapData.gridHeight > 0 &&
+        entity.mapData.pixelsPerGrid > 0 &&
+        loadedTexW > 0 &&
+        loadedTexH > 0
+      ) {
+        const expectedW = entity.mapData.gridWidth * entity.mapData.pixelsPerGrid;
+        const expectedH = entity.mapData.gridHeight * entity.mapData.pixelsPerGrid;
+        sprite.scale.set(
+          (expectedW / loadedTexW) * entity.scaleX,
+          (expectedH / loadedTexH) * entity.scaleY
+        );
+      } else {
+        sprite.scale.set(entity.scaleX, entity.scaleY);
+      }
       sprite.zIndex = entity.zIndex ?? 0;
 
       // Opacidad configurable combinada con visibilidad para jugadores en la vista del máster

@@ -769,11 +769,17 @@ class PrivateMessagingManager {
             name: localAsset.name,
             type: localAsset.type,
             mime_type: localAsset.mimeType,
-            size: localAsset.blob.size || 0,
+            size: Math.max(0, Math.round(localAsset.blob.size || 0)),
             tags: localAsset.tags || [],
             storage_path: targetPath,
-            width: localAsset.width || null,
-            height: localAsset.height || null,
+            width:
+              typeof localAsset.width === 'number' && Number.isFinite(localAsset.width)
+                ? Math.round(localAsset.width)
+                : null,
+            height:
+              typeof localAsset.height === 'number' && Number.isFinite(localAsset.height)
+                ? Math.round(localAsset.height)
+                : null,
             updated_at: new Date().toISOString()
           },
           { onConflict: 'id' }

@@ -189,6 +189,8 @@ export interface AssetItem {
   type: AssetType;
   mimeType: string;
   blob: Blob;
+  /** Hash SHA-256 hex del contenido del blob para evitar duplicados en local y en la nube. */
+  contentHash?: string;
   tags?: string[];
   createdAt: number;
   width?: number;

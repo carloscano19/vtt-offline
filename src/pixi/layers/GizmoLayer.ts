@@ -108,7 +108,7 @@ export class GizmoLayer extends Container {
     let posY = entity.y;
     let rotation = entity.rotation ?? 0;
 
-    if (entity.mapId && this.allEntities.length > 0) {
+    if (entity.type === 'door' && entity.mapId && this.allEntities.length > 0) {
       const parentMap = this.allEntities.find((e) => e.id === entity.mapId);
       if (parentMap) {
         const wp = localToWorld(

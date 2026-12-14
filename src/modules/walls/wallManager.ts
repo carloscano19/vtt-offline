@@ -1,4 +1,4 @@
-import { Entity, Point2D } from '../../types/entity';
+import { Entity, MapWallKind, Point2D } from '../../types/entity';
 import { localToWorld } from '../../pixi/utils/coordinates';
 import { doorAnimationManager } from '../doors/doorAnimationManager';
 import { getCrossTrapAngle } from '../traps/crossTrapManager';
@@ -8,14 +8,32 @@ export interface WallSegment {
   p2: Point2D;
   entityId: string;
   source: 'uvtt' | 'drawn' | 'door';
+  kind?: MapWallKind;
+}
+
+export type WallQueryPurpose = 'all' | 'vision' | 'light' | 'movement';
+
+export function wallKindBlocksPurpose(
+  kind: MapWallKind | undefined,
+  purpose: WallQueryPurpose = 'all'
+): boolean {
+  if (purpose === 'all' || purpose === 'movement') return true;
+  // Para visión y luz: solo `'wall'` (o sin especificar, retrocompatible) bloquea.
+  // `'low'` (valla baja/murete) y `'window'` (ventana) dejan pasar la vista y la luz.
+  return kind !== 'low' && kind !== 'window';
 }
 
 /**
  * Devuelve en coordenadas globales del mundo todos los segmentos de paredes
  * existentes en la partida (paredes UVTT + paredes invisibles dibujadas + puertas cerradas).
- * Función consumida directamente por los algoritmos de visión y FoW en la Fase 2.
+ * Con `options.purpose === 'vision' | 'light'`, excluye paredes de tipo `'low'` y `'window'`.
  */
-export function getAllWallSegments(entities: Entity[], now: number = Date.now()): WallSegment[] {
+export function getAllWallSegments(
+  entities: Entity[],
+  now: number = Date.now(),
+  options?: { purpose?: WallQueryPurpose }
+): WallSegment[] {
+  const purpose: WallQueryPurpose = options?.purpose ?? 'all';
   const segments: WallSegment[] = [];
   const mapEntitiesById = new Map<string, Entity>();
 
@@ -30,13 +48,15 @@ export function getAllWallSegments(entities: Entity[], now: number = Date.now())
     if (ent.type === 'map' && ent.mapData?.walls) {
       const mapPos = { x: ent.x, y: ent.y };
       for (const wall of ent.mapData.walls) {
+        if (!wallKindBlocksPurpose(wall.kind, purpose)) continue;
         const p1 = localToWorld(wall.p1, mapPos, ent.rotation, ent.scaleX, ent.scaleY);
         const p2 = localToWorld(wall.p2, mapPos, ent.rotation, ent.scaleX, ent.scaleY);
         segments.push({
           p1,
           p2,
           entityId: ent.id,
-          source: 'uvtt'
+          source: 'uvtt',
+          kind: wall.kind ?? 'wall'
         });
       }
     }

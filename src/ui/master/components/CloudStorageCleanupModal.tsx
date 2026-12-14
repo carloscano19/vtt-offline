@@ -18,6 +18,7 @@ import {
   CloudCleanupTypeFilter,
   LARGE_ASSET_THRESHOLD_BYTES,
   computeEndAdventureCandidates,
+  computeFreedBytesForIds,
   computeSelectedFreedBytes,
   deleteEndAdventureAssets,
   deleteUnusedCloudAssets,
@@ -169,8 +170,12 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
   );
 
   const endAdventureFreedBytes = useMemo(
-    () => endAdventureCandidates.reduce((sum, item) => sum + item.sizeBytes, 0),
-    [endAdventureCandidates]
+    () =>
+      computeFreedBytesForIds(
+        items,
+        new Set(endAdventureCandidates.map((item) => item.id))
+      ),
+    [items, endAdventureCandidates]
   );
 
   const toggleSelect = (item: CloudAssetUsageEntry) => {

@@ -74,6 +74,7 @@ const EFFECT_PRESET_NAMES: Record<string, string> = {
 };
 
 import { useShallow } from 'zustand/react/shallow';
+import { countMapPortalsAndDoors } from '../../../modules/import/uvttParser';
 
 export const PropertiesTab: React.FC = () => {
   const updateEntity = useGameStore((s) => s.updateEntity);
@@ -89,6 +90,11 @@ export const PropertiesTab: React.FC = () => {
     useShallow((s) => s.game.entities.find((e) => selectedEntityIds.includes(e.id)))
   );
   const parentMap = useGameStore((s) => selectedEntity?.mapId ? s.game.entities.find((m) => m.id === selectedEntity.mapId) : undefined);
+  const selectedMapPortalCount = useGameStore((s) =>
+    selectedEntity?.type === 'map'
+      ? countMapPortalsAndDoors(selectedEntity, s.game.entities)
+      : 0
+  );
 
   const [assetDims, setAssetDims] = React.useState<{ width: number; height: number } | null>(null);
   const [showTrimModal, setShowTrimModal] = React.useState(false);
@@ -1440,7 +1446,7 @@ export const PropertiesTab: React.FC = () => {
           <p className="text-slate-400">Casillas: {selectedEntity.mapData.gridWidth} x {selectedEntity.mapData.gridHeight}</p>
           <p className="text-slate-400">Resolución nativa: {selectedEntity.mapData.pixelsPerGrid} px/casilla</p>
           <p className="text-slate-400">Paredes: {selectedEntity.mapData.walls?.length || 0}</p>
-          <p className="text-slate-400">Portales: {selectedEntity.mapData.portals?.length || 0}</p>
+          <p className="text-slate-400">Portales: {selectedMapPortalCount}</p>
           <p className="text-slate-400">Luces: {selectedEntity.mapData.lights?.length || 0}</p>
 
           {selectedEntity.mapData.lights && selectedEntity.mapData.lights.length > 0 && (

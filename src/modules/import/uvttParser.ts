@@ -1,6 +1,14 @@
 import { UVTTData } from '../../types/uvtt';
-import { MapData, MapWall, MapPortal, MapLight } from '../../types/entity';
+import { Entity, MapData, MapWall, MapPortal, MapLight, MapRoof } from '../../types/entity';
 import { parseColor, colorToHex } from '../../utils/color';
+import { localToWorld } from '../../pixi/utils/coordinates';
+
+export interface ParsedUVTTRoofBlob {
+  roofId: string;
+  name: string;
+  blob: Blob;
+  mimeType: string;
+}
 
 export interface ParsedUVTTResult {
   imageBlob: Blob;
@@ -11,6 +19,8 @@ export interface ParsedUVTTResult {
   widthPx: number;
   heightPx: number;
   mapData: MapData;
+  /** Blobs binarios de cada tejado para guardarlos como assets propios (nunca base64 en mapData). */
+  roofImageBlobs?: ParsedUVTTRoofBlob[];
 }
 
 /**
@@ -80,8 +90,9 @@ export function parseUVTT(jsonString: string): ParsedUVTTResult {
 
   const gridWidth = map_size?.x ?? 10;
   const gridHeight = map_size?.y ?? 10;
-  const widthPx = gridWidth * ppg;
-  const heightPx = gridHeight * ppg;
+  // Las dimensiones de la imagen en píxeles siempre son enteras (aunque pixels_per_grid tenga decimales, p. ej. 88.45)
+  const widthPx = Math.max(1, Math.round(gridWidth * ppg));
+  const heightPx = Math.max(1, Math.round(gridHeight * ppg));
 
   // Convertir paredes (line_of_sight y objects_line_of_sight) a píxeles locales del mapa
   const walls: MapWall[] = [];
@@ -109,6 +120,26 @@ export function parseUVTT(jsonString: string): ParsedUVTTResult {
 
   processLineSegments(data.line_of_sight);
   processLineSegments(data.objects_line_of_sight);
+
+  // Extensión opcional: paredes que bloquean el paso pero NO la vista ni la luz ('low' | 'window')
+  if (Array.isArray(data.wall_kinds_ext)) {
+    for (const entry of data.wall_kinds_ext) {
+      if (!entry || !entry.p1 || !entry.p2) continue;
+      const kind = entry.kind === 'low' || entry.kind === 'window' ? entry.kind : null;
+      if (!kind) continue;
+      walls.push({
+        p1: {
+          x: (entry.p1.x - originX) * ppg,
+          y: (entry.p1.y - originY) * ppg
+        },
+        p2: {
+          x: (entry.p2.x - originX) * ppg,
+          y: (entry.p2.y - originY) * ppg
+        },
+        kind
+      });
+    }
+  }
 
   // Convertir portales a coordenadas locales en píxeles
   const portals: MapPortal[] = [];
@@ -145,20 +176,69 @@ export function parseUVTT(jsonString: string): ParsedUVTTResult {
       const normalizedColor = colorToHex(parsedColor.rgb);
       const rawIntensity = light.intensity ?? 1;
       const intensity = rawIntensity * parsedColor.alpha;
+      const rangePx = Math.max(0, (light.range ?? 1) * ppg);
+      const brightRangePx =
+        typeof light.bright_range === 'number' && Number.isFinite(light.bright_range)
+          ? Math.max(0, Math.min(rangePx, light.bright_range * ppg))
+          : undefined;
       lights.push({
         position: {
           x: (light.position.x - originX) * ppg,
           y: (light.position.y - originY) * ppg
         },
-        range: (light.range ?? 1) * ppg,
+        range: rangePx,
+        ...(brightRangePx !== undefined ? { brightRange: brightRangePx } : {}),
         color: normalizedColor,
         intensity,
-        shadows: light.shadows
+        shadows: light.shadows,
+        ...(light.flicker ? { flicker: true } : {})
+      });
+    }
+  }
+
+  // Campo de extensión opcional "roofs": tejados ocultables recortados en PNG base64.
+  // Se extraen como blobs binarios (`roofImageBlobs`) para guardarlos como assets propios;
+  // en `mapData.roofs` NO se deja base64.
+  const roofs: MapRoof[] = [];
+  const roofImageBlobs: ParsedUVTTRoofBlob[] = [];
+  if (Array.isArray(data.roofs)) {
+    for (let rIdx = 0; rIdx < data.roofs.length; rIdx++) {
+      const roof = data.roofs[rIdx];
+      if (!roof || !Array.isArray(roof.contour) || roof.contour.length < 3 || !roof.image) {
+        continue;
+      }
+      const roofId = roof.id || `roof_${rIdx}`;
+      const roofName = roof.name || `Tejado ${rIdx + 1}`;
+      const { blob: roofBlob, mimeType: roofMime } = base64ToBlob(roof.image, 'image/png');
+      roofImageBlobs.push({
+        roofId,
+        name: roofName,
+        blob: roofBlob,
+        mimeType: roofMime
+      });
+      roofs.push({
+        id: roofId,
+        name: roofName,
+        contour: roof.contour.map((pt) => ({
+          x: (pt.x - originX) * ppg,
+          y: (pt.y - originY) * ppg
+        })),
+        manualHidden: false
       });
     }
   }
 
   const { blob: imageBlob, mimeType } = base64ToBlob(data.image, 'image/webp');
+
+  const mapData: MapData = {
+    pixelsPerGrid: ppg,
+    gridWidth,
+    gridHeight,
+    walls,
+    portals,
+    lights,
+    ...(roofs.length > 0 ? { roofs } : {})
+  };
 
   return {
     imageBlob,
@@ -168,13 +248,90 @@ export function parseUVTT(jsonString: string): ParsedUVTTResult {
     gridHeight,
     widthPx,
     heightPx,
-    mapData: {
-      pixelsPerGrid: ppg,
-      gridWidth,
-      gridHeight,
-      walls,
-      portals,
-      lights
+    mapData,
+    ...(roofImageBlobs.length > 0 ? { roofImageBlobs } : {})
+  };
+}
+
+/**
+ * Convierte una luz parseada de un mapa UVTT (`MapLight`) en una entidad `light` del VTT,
+ * conservando exactamente su posición en mundo (escalada y rotada con el mapa), radio brillante/penumbra
+ * en casillas (sin redondeos destructivos), color, intensidad, parpadeo y sombras.
+ */
+export function buildLightEntityFromMapLight(
+  lgt: MapLight,
+  index: number,
+  mapEntity: Pick<Entity, 'id' | 'x' | 'y' | 'rotation' | 'scaleX' | 'scaleY'>,
+  pixelsPerGrid: number
+): Entity {
+  const ppg = pixelsPerGrid > 0 ? pixelsPerGrid : 70;
+  const totalRangeInSquares = Math.max(0.25, Number((lgt.range / ppg).toFixed(3)));
+  const brightRadiusInSquares =
+    typeof lgt.brightRange === 'number' && Number.isFinite(lgt.brightRange)
+      ? Math.max(0, Math.min(totalRangeInSquares, Number((lgt.brightRange / ppg).toFixed(3))))
+      : Number((totalRangeInSquares * 0.6).toFixed(3));
+  const dimRadiusInSquares = Math.max(
+    0,
+    Number((totalRangeInSquares - brightRadiusInSquares).toFixed(3))
+  );
+
+  const parsedLightColor = parseColor(lgt.color, 0xffaa44);
+  const lightColor = colorToHex(parsedLightColor.rgb);
+  const baseIntensity = lgt.intensity ?? 1;
+  const intensity = Math.min(
+    100,
+    Math.max(10, Math.round(baseIntensity * parsedLightColor.alpha * 100))
+  );
+
+  const worldPos = localToWorld(
+    lgt.position,
+    { x: mapEntity.x, y: mapEntity.y },
+    mapEntity.rotation || 0,
+    mapEntity.scaleX || 1,
+    mapEntity.scaleY || 1
+  );
+
+  return {
+    id: `light_${Date.now()}_${index}_${Math.random().toString(36).substring(2, 6)}`,
+    type: 'light',
+    name: `Luz ${index + 1}`,
+    x: worldPos.x,
+    y: worldPos.y,
+    rotation: 0,
+    scaleX: 1,
+    scaleY: 1,
+    zIndex: 45,
+    visibleToPlayers: true,
+    locked: false,
+    mapId: mapEntity.id,
+    light: {
+      color: lightColor,
+      intensity,
+      brightRadiusInSquares,
+      dimRadiusInSquares,
+      edgeHardness: 0.5,
+      flicker: Boolean(lgt.flicker),
+      castShadows: lgt.shadows !== false,
+      shape: lgt.shape ?? 'circle',
+      coneAngle: lgt.coneAngle ?? 60,
+      directionOffset: lgt.directionOffset ?? 0
     }
   };
+}
+
+/**
+ * Cuenta los portales/puertas reales de un mapa en el tablero:
+ * al colocar un mapa .dd2vtt en el tablero sus portales se convierten en entidades `door`
+ * vinculadas por `mapId` (vaciando `mapData.portals` para no duplicar bloqueadores),
+ * así que el contador suma las entidades `door` del mapa más los portales legacy en `mapData.portals`.
+ */
+export function countMapPortalsAndDoors(
+  mapEntity: Pick<Entity, 'id' | 'mapData'>,
+  allEntities: readonly Entity[]
+): number {
+  const linkedDoors = allEntities.filter(
+    (e) => e.type === 'door' && e.mapId === mapEntity.id
+  ).length;
+  const rawPortals = mapEntity.mapData?.portals?.length || 0;
+  return linkedDoors + rawPortals;
 }

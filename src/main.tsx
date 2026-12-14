@@ -9,6 +9,9 @@ import { db } from './db/dexie';
 import './ui/styles/theme.css';
 
 import { videoManager } from './modules/media/videoManager';
+import { installVitePreloadErrorHandler } from './modules/runtime/chunkReloadGuard';
+
+installVitePreloadErrorHandler();
 
 // Solo en desarrollo: acceso a los stores para depuración y verificación automatizada
 if (import.meta.env.DEV) {

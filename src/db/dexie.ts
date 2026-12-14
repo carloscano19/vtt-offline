@@ -1,6 +1,14 @@
 import Dexie, { type Table } from 'dexie';
 import { AssetItem, GameState } from '../types/game';
 import { isInternalMetadataTag } from '../modules/sync/assetProtection';
+import {
+  areMapDataEquivalentForDedup,
+  computeBlobSha256,
+  extractContentHashFromTags
+} from '../modules/storage/assetContentHash';
+import type { EditorAssetToolType, EditorMapRecord } from '../types/mapEditor';
+
+export type { EditorAssetToolType, EditorMapRecord };
 
 export interface StoredGame {
   id: string;
@@ -16,10 +24,75 @@ export interface AutoSaveRecord {
   updatedAt: number;
 }
 
+export type EditorAssetCategory =
+  | 'Terrain'
+  | 'Water'
+  | 'Walls'
+  | 'Structures'
+  | 'Furniture'
+  | 'Nature'
+  | 'Effects'
+  | 'Other';
+
+export type EditorFolderIndexStatus = 'idle' | 'indexing' | 'complete' | 'incomplete';
+
+export interface EditorFolderRecord {
+  id: string;
+  name: string;
+  handle: FileSystemDirectoryHandle;
+  addedAt: number;
+  lastIndexedAt: number | null;
+  assetCount: number;
+  totalBytes: number;
+  indexStatus?: EditorFolderIndexStatus;
+  /** Versión del esquema de clasificación (2 = soporte de packs Dungeondraft + .dungeondraft_tags). */
+  indexSchemaVersion?: number;
+  isDungeondraftPack?: boolean;
+}
+
+export interface EditorAssetRecord {
+  id: string; // `${folderId}::${relativePath}`
+  folderId: string;
+  relativePath: string;
+  fileName: string;
+  cleanName: string;
+  extension: 'png' | 'webp' | 'jpg';
+  sizeBytes: number;
+  lastModified: number;
+  category: EditorAssetCategory;
+  toolType?: EditorAssetToolType;
+  subcategory: string;
+  folderPath: string;
+  tags: string[];
+  ddTags?: string[];
+  /** Nombre del pack al que pertenece el asset (leído de `pack.json`, `.dungeondraft_pack` o nombre de carpeta). */
+  packName?: string;
+  width?: number;
+  height?: number;
+  isFavorite: boolean;
+  lastUsedAt: number | null;
+  indexedAt: number;
+}
+
+export interface EditorThumbnailRecord {
+  assetId: string;
+  blob: Blob;
+  width: number;
+  height: number;
+  sourceWidth: number;
+  sourceHeight: number;
+  lastModified: number;
+  updatedAt: number;
+}
+
 export class VTTOfflineDatabase extends Dexie {
   assets!: Table<AssetItem, string>;
   savedGames!: Table<StoredGame, string>;
   autoSave!: Table<AutoSaveRecord, string>;
+  editorFolders!: Table<EditorFolderRecord, string>;
+  editorAssets!: Table<EditorAssetRecord, string>;
+  editorThumbnails!: Table<EditorThumbnailRecord, string>;
+  editorMaps!: Table<EditorMapRecord, string>;
 
   constructor() {
     super('VTTOfflineDB');
@@ -29,15 +102,143 @@ export class VTTOfflineDatabase extends Dexie {
       savedGames: 'id, name, updatedAt, createdAt',
       autoSave: 'id, updatedAt'
     });
+
+    // Versión 2: tablas locales del Editor de Mapas (sin tocar ni migrar tablas existentes)
+    this.version(2).stores({
+      assets: 'id, name, type, createdAt',
+      savedGames: 'id, name, updatedAt, createdAt',
+      autoSave: 'id, updatedAt',
+      editorFolders: 'id, name, addedAt',
+      editorAssets: 'id, folderId, relativePath, category, cleanName, isFavorite, lastUsedAt, [folderId+relativePath], *tags',
+      editorThumbnails: 'assetId, updatedAt'
+    });
+
+    // Versión 3: Fase 1 del Editor de Mapas (toolType en editorAssets + tabla local editorMaps)
+    this.version(3).stores({
+      assets: 'id, name, type, createdAt',
+      savedGames: 'id, name, updatedAt, createdAt',
+      autoSave: 'id, updatedAt',
+      editorFolders: 'id, name, addedAt',
+      editorAssets:
+        'id, folderId, relativePath, category, toolType, cleanName, isFavorite, lastUsedAt, [folderId+relativePath], *tags',
+      editorThumbnails: 'assetId, updatedAt',
+      editorMaps: 'id, name, updatedAt, createdAt'
+    });
   }
 }
 
 export const db = new VTTOfflineDatabase();
 
+export interface SaveAssetOptions {
+  /** Si es true, guarda siempre bajo `asset.id` sin buscar duplicados por SHA-256 (p. ej. al restaurar un ID concreto desde la nube). */
+  skipDeduplication?: boolean;
+}
+
+export interface SaveAssetResult {
+  id: string;
+  deduplicated: boolean;
+  contentHash?: string;
+}
+
+/**
+ * Guarda un asset calculando su SHA-256 y deduplicando automáticamente si ya existe
+ * otro asset local idéntico (mismo `type` y mismo `contentHash`).
+ */
+export async function saveAssetWithDedupInfo(
+  asset: AssetItem,
+  options?: SaveAssetOptions
+): Promise<SaveAssetResult> {
+  let contentHash = asset.contentHash || extractContentHashFromTags(asset.tags) || undefined;
+  if (!contentHash && asset.blob) {
+    try {
+      contentHash = await computeBlobSha256(asset.blob);
+    } catch {
+      contentHash = undefined;
+    }
+  }
+
+  const normalizedAsset: AssetItem = {
+    ...asset,
+    ...(contentHash ? { contentHash } : {})
+  };
+
+  if (!options?.skipDeduplication && contentHash) {
+    const existingById = await db.assets.get(normalizedAsset.id);
+    if (!existingById) {
+      const sameTypeAssets = await db.assets.where('type').equals(normalizedAsset.type).toArray();
+      for (const candidate of sameTypeAssets) {
+        if (candidate.id === normalizedAsset.id) continue;
+        let candidateHash =
+          candidate.contentHash || extractContentHashFromTags(candidate.tags) || undefined;
+
+        // Backfill perezoso de hash para assets antiguos con mismo tamaño de blob
+        if (
+          !candidateHash &&
+          candidate.blob &&
+          normalizedAsset.blob &&
+          candidate.blob.size === normalizedAsset.blob.size
+        ) {
+          try {
+            candidateHash = await computeBlobSha256(candidate.blob);
+            await db.assets.update(candidate.id, {
+              contentHash: candidateHash
+            });
+          } catch {
+            candidateHash = undefined;
+          }
+        }
+
+        if (candidateHash !== contentHash) continue;
+
+        // Si ambos tienen dimensiones explícitas distintas (p. ej. versión reducida 50 %), no son duplicados
+        if (
+          normalizedAsset.width &&
+          normalizedAsset.height &&
+          candidate.width &&
+          candidate.height &&
+          (normalizedAsset.width !== candidate.width || normalizedAsset.height !== candidate.height)
+        ) {
+          continue;
+        }
+
+        // Para mapas, comprobar también equivalencia de mapData para no mezclar mapas con distintas paredes/tejados
+        if (
+          normalizedAsset.type === 'map' &&
+          !areMapDataEquivalentForDedup(candidate.mapData, normalizedAsset.mapData)
+        ) {
+          continue;
+        }
+
+        // Reutilizar asset existente en vez de crear otro duplicado
+        asset.id = candidate.id;
+        asset.contentHash = contentHash;
+        return {
+          id: candidate.id,
+          deduplicated: true,
+          contentHash
+        };
+      }
+    }
+  }
+
+  await db.assets.put(normalizedAsset);
+  if (contentHash) {
+    asset.contentHash = contentHash;
+  }
+  return {
+    id: normalizedAsset.id,
+    deduplicated: false,
+    contentHash
+  };
+}
+
 // Asset repository helpers
-export async function saveAsset(asset: AssetItem): Promise<string> {
-  await db.assets.put(asset);
-  return asset.id;
+export async function saveAsset(
+  asset: AssetItem,
+  options?: SaveAssetOptions
+): Promise<string> {
+  const res = await saveAssetWithDedupInfo(asset, options);
+  return res.id;
 }
 
 export async function getAsset(id: string): Promise<AssetItem | undefined> {

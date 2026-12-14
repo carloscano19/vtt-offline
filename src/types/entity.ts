@@ -66,10 +66,18 @@ export interface Point2D {
   y: number;
 }
 
+export type MapWallKind = 'wall' | 'low' | 'window';
+
 export interface MapWall {
   p1: Point2D;
   p2: Point2D;
   closed?: boolean;
+  /**
+   * Tipo de pared (por defecto `'wall'`, retrocompatible):
+   * - `'wall'`: bloquea vista, luz y paso.
+   * - `'low'` (valla baja/murete) y `'window'` (ventana): NO bloquean vista ni luz, SÍ bloquean el paso.
+   */
+  kind?: MapWallKind;
 }
 
 export type DoorType = 'normal' | 'revolving' | 'sliding';
@@ -151,13 +159,32 @@ export interface MapPortal {
 export interface MapLight {
   position: Point2D;
   range: number;
+  /** Radio de luz brillante en píxeles locales del mapa (si viene especificado en el .dd2vtt). */
+  brightRange?: number;
   color: string;
   intensity: number;
   shadows?: boolean;
+  flicker?: boolean;
   shape?: 'circle' | 'cone';
   coneAngle?: number;
   directionOffset?: number;
   rotation?: number;
+}
+
+export interface MapRoof {
+  id: string;
+  name?: string;
+  /** Contorno cerrado del tejado en píxeles locales del mapa. */
+  contour: Point2D[];
+  /** ID del asset en la Biblioteca (Dexie / Supabase) con el PNG recortado del tejado. */
+  imageAssetId?: string;
+  /**
+   * Campo legado (solo para migrar mapas antiguos importados antes de extraer tejados a assets).
+   * Nunca debe quedar poblado en el estado activo de la partida ni enviarse por Realtime.
+   */
+  image?: string;
+  /** Si el máster ocultó manualmente este tejado (sincronizado con jugadores/TV). */
+  manualHidden?: boolean;
 }
 
 export interface MapData {
@@ -167,6 +194,7 @@ export interface MapData {
   walls: MapWall[];
   portals: MapPortal[];
   lights: MapLight[];
+  roofs?: MapRoof[];
 }
 
 export interface EntityFilters {

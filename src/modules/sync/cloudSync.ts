@@ -1,8 +1,14 @@
 import { supabase } from '../supabase/supabaseClient';
 import { authManager } from '../auth/authManager';
-import { db, saveAsset, deleteAsset as deleteLocalAsset, getAllAssets } from '../../db/dexie';
+import { db, saveAsset, deleteAsset as deleteLocalAsset, getAllAssets, getAsset } from '../../db/dexie';
 import { AssetItem, AssetType, GameState } from '../../types/game';
 import { invalidateCachedTexture } from '../../pixi/utils/textureCache';
+import {
+  computeBlobSha256,
+  extractContentHashFromTags,
+  makeContentHashTag,
+  withContentHashTag
+} from '../storage/assetContentHash';
 import { syncChannel } from './syncChannel';
 import { useGameStore } from '../../stores/useGameStore';
 import { useUIStore } from '../../stores/useUIStore';
@@ -204,9 +210,40 @@ class CloudSyncManager {
           continue;
         }
 
-        // Subir archivo al bucket vtt-assets bajo ruta compartida
+        // Calcular SHA-256 si aún no está en el asset local (se guarda en contentHash local y como __sha256: en tags de la nube)
+        let contentHash = asset.contentHash || extractContentHashFromTags(asset.tags) || undefined;
+        if (!contentHash && asset.blob) {
+          try {
+            contentHash = await computeBlobSha256(asset.blob);
+            asset.contentHash = contentHash;
+            await db.assets.update(asset.id, { contentHash });
+          } catch {
+            contentHash = undefined;
+          }
+        }
+
+        // Subir archivo al bucket vtt-assets bajo ruta compartida (reutilizando storage_path si ya existe en la nube con el mismo SHA-256)
         const fileExt = asset.mimeType?.split('/')[1] || 'bin';
-        const storagePath = `shared/${asset.type}/${asset.id}.${fileExt}`;
+        let storagePath = `shared/${asset.type}/${asset.id}.${fileExt}`;
+        let reuseCloudBlob = false;
+
+        if (contentHash) {
+          try {
+            const hashTag = makeContentHashTag(contentHash);
+            const { data: existingCloud } = await supabase
+              .from('library_assets')
+              .select('id, storage_path')
+              .eq('type', asset.type)
+              .contains('tags', [hashTag])
+              .limit(1);
+            if (Array.isArray(existingCloud) && existingCloud.length > 0 && existingCloud[0]?.storage_path) {
+              storagePath = existingCloud[0].storage_path;
+              reuseCloudBlob = true;
+            }
+          } catch {
+            // Si falla la consulta de deduplicación en la nube, subir con normalidad
+          }
+        }
 
         const isExceedingSize = asset.blob && asset.blob.size > 50 * 1024 * 1024;
         if (isExceedingSize) {
@@ -217,45 +254,54 @@ class CloudSyncManager {
           throw new Error(errorMsg);
         }
 
-        // Subir blob a Storage
-        const { error: storageError } = await supabase.storage
-          .from('vtt-assets')
-          .upload(storagePath, asset.blob, {
-            contentType: asset.mimeType || 'application/octet-stream',
-            upsert: true
-          });
+        // Subir blob a Storage solo si no existe ya un blob idéntico en la nube
+        if (!reuseCloudBlob) {
+          const { error: storageError } = await supabase.storage
+            .from('vtt-assets')
+            .upload(storagePath, asset.blob, {
+              contentType: asset.mimeType || 'application/octet-stream',
+              upsert: true
+            });
 
-        if (storageError) {
-          console.error(`[cloudSync] Error al subir asset ${asset.id} a Storage:`, storageError);
-          const isSizeError =
-            (asset.blob && asset.blob.size > 50 * 1024 * 1024) ||
-            storageError.message?.toLowerCase().includes('payload too large') ||
-            storageError.message?.toLowerCase().includes('exceeded') ||
-            storageError.message?.toLowerCase().includes('entity too large') ||
-            (storageError as any).statusCode === '413' ||
-            (storageError as any).status === 413;
+          if (storageError) {
+            console.error(`[cloudSync] Error al subir asset ${asset.id} a Storage:`, storageError);
+            const isSizeError =
+              (asset.blob && asset.blob.size > 50 * 1024 * 1024) ||
+              storageError.message?.toLowerCase().includes('payload too large') ||
+              storageError.message?.toLowerCase().includes('exceeded') ||
+              storageError.message?.toLowerCase().includes('entity too large') ||
+              (storageError as any).statusCode === '413' ||
+              (storageError as any).status === 413;
 
-          const errorMsg = isSizeError
-            ? `«${asset.name}» supera el límite de 50 MB de Supabase`
-            : `Error al subir «${asset.name}»: ${storageError.message || 'Error de almacenamiento'}`;
+            const errorMsg = isSizeError
+              ? `«${asset.name}» supera el límite de 50 MB de Supabase`
+              : `Error al subir «${asset.name}»: ${storageError.message || 'Error de almacenamiento'}`;
 
-          this.uploadQueue.shift();
-          this.saveQueueToStorage();
-          throw new Error(errorMsg);
+            this.uploadQueue.shift();
+            this.saveQueueToStorage();
+            throw new Error(errorMsg);
+          }
         }
 
         // Registrar o actualizar metadatos en tabla vtt.library_assets
+        const cloudTags = contentHash ? withContentHashTag(asset.tags, contentHash) : (asset.tags || []);
         const payload: Partial<CloudAssetRecord> = {
           id: asset.id,
           user_id: user.id,
           name: asset.name,
           type: asset.type,
           mime_type: asset.mimeType,
-          size: asset.blob.size || 0,
-          tags: asset.tags || [],
+          size: Math.max(0, Math.round(asset.blob.size || 0)),
+          tags: cloudTags,
           storage_path: storagePath,
-          width: asset.width || null,
-          height: asset.height || null,
+          width:
+            typeof asset.width === 'number' && Number.isFinite(asset.width)
+              ? Math.round(asset.width)
+              : null,
+          height:
+            typeof asset.height === 'number' && Number.isFinite(asset.height)
+              ? Math.round(asset.height)
+              : null,
           updated_at: new Date().toISOString()
         };
 
@@ -312,19 +358,21 @@ class CloudSyncManager {
           if (downloadError || !blobData) {
             console.warn(`[cloudSync] No se pudo descargar archivo para ${cloudItem.id}:`, downloadError);
           } else {
+            const cloudHash = extractContentHashFromTags(cloudItem.tags) || undefined;
             const newLocalAsset: AssetItem = {
               id: cloudItem.id,
               name: cloudItem.name,
               type: cloudItem.type,
               mimeType: cloudItem.mime_type,
               blob: blobData,
+              ...(cloudHash ? { contentHash: cloudHash } : {}),
               tags: cloudItem.tags || [],
               createdAt: cloudItem.created_at ? new Date(cloudItem.created_at).getTime() : Date.now(),
               width: cloudItem.width || undefined,
               height: cloudItem.height || undefined
             };
 
-            await saveAsset(newLocalAsset);
+            await saveAsset(newLocalAsset, { skipDeduplication: true });
             invalidateCachedTexture(newLocalAsset.id);
             syncChannel.sendAssetDownloaded(newLocalAsset.id);
             successCount++;
@@ -613,9 +661,34 @@ class CloudSyncManager {
   }
 
   /**
-   * Elimina un asset tanto en local como en la nube
+   * Elimina un asset tanto en local como en la nube.
+   * Si es un mapa con tejados vinculados (`mapData.roofs[].imageAssetId` o etiqueta `roof-of:<id>`),
+   * borra también en cascada los assets de sus tejados.
    */
   public async deleteAssetComplete(assetId: string): Promise<void> {
+    // 0. Si es un mapa, localizar sus assets de tejado antes de borrarlo
+    const linkedRoofAssetIds = new Set<string>();
+    try {
+      const localAsset = await getAsset(assetId);
+      if (localAsset?.type === 'map') {
+        if (Array.isArray(localAsset.mapData?.roofs)) {
+          for (const roof of localAsset.mapData.roofs) {
+            if (roof.imageAssetId) linkedRoofAssetIds.add(roof.imageAssetId);
+          }
+        }
+        const roofTag = `roof-of:${assetId}`;
+        const allLocal = await getAllAssets();
+        for (const candidate of allLocal) {
+          if (candidate.tags?.includes(roofTag)) {
+            linkedRoofAssetIds.add(candidate.id);
+          }
+        }
+        linkedRoofAssetIds.delete(assetId);
+      }
+    } catch {
+      // ignore lookup error
+    }
+
     // 1. Quitar de la cola de subida si estaba pendiente
     this.uploadQueue = this.uploadQueue.filter((id) => id !== assetId);
     this.saveQueueToStorage();
@@ -623,7 +696,7 @@ class CloudSyncManager {
     // 2. Borrar de IndexedDB local
     await deleteLocalAsset(assetId);
 
-    // 3. Si hay sesión activa en Supabase, borrar de la nube
+    // 3. Si hay sesión activa en Supabase, borrar de la nube respetando storage_path compartidos
     if (supabase && authManager.isAuthenticated()) {
       try {
         const { data } = await supabase
@@ -632,19 +705,62 @@ class CloudSyncManager {
           .eq('id', assetId)
           .maybeSingle();
 
-        if (data?.storage_path) {
-          await supabase.storage.from('vtt-assets').remove([data.storage_path]);
-        }
-
-        // Borrar registro en base de datos
+        // Borrar primero la fila en base de datos para poder comprobar si queda alguna otra referencia al mismo archivo
         await supabase
           .from('library_assets')
           .delete()
           .eq('id', assetId);
+
+        if (data?.storage_path) {
+          await this.removeStoragePathsIfUnused([data.storage_path]);
+        }
       } catch (cloudErr) {
         console.warn(`[cloudSync] Error al borrar de la nube el asset ${assetId}:`, cloudErr);
       }
     }
+
+    // 4. Borrar en cascada los assets de tejados asociados a este mapa
+    for (const roofAssetId of linkedRoofAssetIds) {
+      await this.deleteAssetComplete(roofAssetId);
+    }
+  }
+
+  /**
+   * Elimina de Supabase Storage únicamente los `storage_path` que ya no están referenciados
+   * por ninguna fila en `library_assets` (seguro con deduplicación SHA-256).
+   */
+  public async removeStoragePathsIfUnused(storagePaths: readonly string[]): Promise<string[]> {
+    if (!supabase || !authManager.isAuthenticated()) return [];
+    const uniquePaths = Array.from(
+      new Set(
+        storagePaths
+          .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+      )
+    );
+    if (uniquePaths.length === 0) return [];
+
+    const { data: stillUsedRows, error } = await supabase
+      .from('library_assets')
+      .select('storage_path')
+      .in('storage_path', uniquePaths);
+
+    // Si falla la comprobación, no borrar de Storage por seguridad
+    if (error) {
+      console.warn('[cloudSync] No se pudieron comprobar referencias de storage_path; se omite storage.remove:', error);
+      return [];
+    }
+
+    const stillUsedSet = new Set<string>(
+      (stillUsedRows || [])
+        .map((r: { storage_path?: string | null }) => r.storage_path)
+        .filter((p): p is string => Boolean(p))
+    );
+
+    const safeToRemove = uniquePaths.filter((p) => !stillUsedSet.has(p));
+    if (safeToRemove.length > 0) {
+      await supabase.storage.from('vtt-assets').remove(safeToRemove);
+    }
+    return safeToRemove;
   }
 
   /**

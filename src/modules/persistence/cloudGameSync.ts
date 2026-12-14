@@ -377,11 +377,12 @@ class CloudGameSync {
         .eq('type', 'map');
 
       if (mapAssets && mapAssets.length > 0) {
-        const paths = mapAssets.map((m) => m.storage_path).filter(Boolean);
-        if (paths.length > 0) {
-          await supabase.storage.from('vtt-assets').remove(paths);
-        }
+        const paths = mapAssets.map((m) => m.storage_path).filter((p): p is string => Boolean(p));
         await supabase.from('library_assets').delete().eq('type', 'map');
+        if (paths.length > 0) {
+          const { cloudSync } = await import('../sync/cloudSync');
+          await cloudSync.removeStoragePathsIfUnused(paths);
+        }
       }
     } catch (err) {
       console.warn('[cloudGameSync] Error al borrar aventura de la nube:', err);

@@ -98,7 +98,7 @@ export class VisionManager {
 
     let wallSegments: ReturnType<typeof getAllWallSegments> | null = null;
     const getSegments = () => {
-      if (!wallSegments) wallSegments = getAllWallSegments(entities);
+      if (!wallSegments) wallSegments = getAllWallSegments(entities, undefined, { purpose: 'vision' });
       return wallSegments;
     };
 

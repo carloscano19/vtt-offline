@@ -1,9 +1,21 @@
 import React, { useEffect, useMemo, useState, useRef } from 'react';
-import { getAllAssets, searchAssets, updateAssetName, saveAsset } from '../../../db/dexie';
+import {
+  getAllAssets,
+  searchAssets,
+  updateAssetName,
+  saveAsset,
+  saveAssetWithDedupInfo
+} from '../../../db/dexie';
 import { AssetItem, GameState } from '../../../types/game';
 import { useGameStore } from '../../../stores/useGameStore';
 import { Search, Upload, Trash2, Edit2, Check, Plus, Film, Cloud, CloudOff, RefreshCw, AlertTriangle, KeyRound, Volume2, Play } from 'lucide-react';
-import { parseUVTT } from '../../../modules/import/uvttParser';
+import { buildLightEntityFromMapLight, parseUVTT } from '../../../modules/import/uvttParser';
+import {
+  isRoofAssetTags,
+  migrateLegacyBase64RoofsInMapData,
+  persistParsedUvttRoofAssets
+} from '../../../modules/import/roofAssets';
+import { prepareBoardEntitiesForPlacedMap } from '../../../modules/import/mapEditorToLibraryBridge';
 import { Entity } from '../../../types/entity';
 import { parseColor, colorToHex } from '../../../utils/color';
 import { cloudSync, formatStorageBytes, SyncStatus } from '../../../modules/sync/cloudSync';
@@ -76,9 +88,12 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
 
   const loadAssets = async (query = searchQuery) => {
     const rawList = query.trim() ? await searchAssets(query) : await getAllAssets();
-    // Excluir assets con la etiqueta effect o alguna category:* (criterio idéntico a EffectsTab)
+    // Excluir assets con la etiqueta effect, category:* o map-roof (sub-assets de tejados de mapas)
     const list = rawList.filter(
-      (a) => !a.tags?.includes('effect') && !a.tags?.some((t) => t.startsWith('category:'))
+      (a) =>
+        !a.tags?.includes('effect') &&
+        !a.tags?.some((t) => t.startsWith('category:')) &&
+        !isRoofAssetTags(a.tags)
     );
     setAssets(list);
   };
@@ -198,6 +213,13 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
 
   const handleAddToBoard = async (asset: AssetItem) => {
     const isMap = asset.type === 'map';
+    if (isMap && asset.mapData?.roofs?.some((r) => typeof r.image === 'string' && r.image.length > 0)) {
+      const migrated = await migrateLegacyBase64RoofsInMapData(asset.id, asset.name, asset.mapData);
+      if (migrated.migrated && migrated.mapData) {
+        asset = { ...asset, mapData: migrated.mapData };
+        await saveAsset(asset);
+      }
+    }
     const currentGridSize = game.grid.size || 70;
 
     let posX = game.masterCamera.x;
@@ -279,7 +301,21 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
       statuses: []
     };
 
-    addEntity(newEntity);
+    if (isMap) {
+      const prepared = prepareBoardEntitiesForPlacedMap({
+        existingEntities: game.entities,
+        newMapEntity: newEntity,
+        placedAsset: asset,
+        allAssets: assets
+      });
+      const updateEntity = useGameStore.getState().updateEntity;
+      for (const upd of prepared.cleanedExistingMapUpdates) {
+        updateEntity(upd.id, { mapData: upd.mapData });
+      }
+      addEntity(prepared.newMapEntity);
+    } else {
+      addEntity(newEntity);
+    }
 
     // Si el token añadido desde la Biblioteca coincide con una criatura del bestiario, sugerir vinculación
     if (!isMap) {
@@ -336,45 +372,12 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
       }
     }
 
-    // Convertir luces UVTT en entidades de luz interactivas
+    // Convertir luces UVTT en entidades de luz interactivas (con posición escalada y radios exactos)
     if (isMap && asset.mapData?.lights && asset.mapData.lights.length > 0) {
+      const ppg = asset.mapData.pixelsPerGrid || 70;
       for (let lIdx = 0; lIdx < asset.mapData.lights.length; lIdx++) {
         const lgt = asset.mapData.lights[lIdx];
-        const ppg = asset.mapData.pixelsPerGrid || 70;
-        const totalRangeInSquares = Math.max(1, Math.round(lgt.range / ppg));
-        const brightRadiusInSquares = Math.max(1, Math.round(totalRangeInSquares * 0.6));
-        const dimRadiusInSquares = Math.max(0, totalRangeInSquares - brightRadiusInSquares);
-
-        const parsedLightColor = parseColor(lgt.color, 0xffaa44);
-        const lightColor = colorToHex(parsedLightColor.rgb);
-        const baseIntensity = lgt.intensity ?? 1;
-        const intensity = Math.min(100, Math.max(10, Math.round(baseIntensity * parsedLightColor.alpha * 100)));
-
-        const lightEntity: Entity = {
-          id: `light_${Date.now()}_${lIdx}_${Math.random().toString(36).substring(2, 6)}`,
-          type: 'light',
-          name: `Luz ${lIdx + 1}`,
-          x: posX + lgt.position.x,
-          y: posY + lgt.position.y,
-          rotation: 0,
-          scaleX: 1,
-          scaleY: 1,
-          zIndex: 45,
-          visibleToPlayers: true,
-          locked: false,
-          mapId: newEntity.id,
-          light: {
-            color: lightColor,
-            intensity,
-            brightRadiusInSquares,
-            dimRadiusInSquares,
-            edgeHardness: 0.5,
-            flicker: false,
-            shape: lgt.shape ?? 'circle',
-            coneAngle: lgt.coneAngle ?? 60,
-            directionOffset: lgt.directionOffset ?? 0
-          }
-        };
+        const lightEntity = buildLightEntityFromMapLight(lgt, lIdx, newEntity, ppg);
         addEntity(lightEntity);
       }
     }
@@ -411,19 +414,32 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
         } else if (lower.endsWith('.uvtt') || lower.endsWith('.dd2vtt') || lower.endsWith('.df2vtt')) {
           const text = await file.text();
           const parsed = parseUVTT(text);
+          const mapAssetId = `map_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+          const mapName = name.replace(/\.[^/.]+$/, '');
+          const mapDataWithRoofAssets = await persistParsedUvttRoofAssets(
+            mapAssetId,
+            mapName,
+            parsed
+          );
           const asset: AssetItem = {
-            id: `map_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-            name: name.replace(/\.[^/.]+$/, ''),
+            id: mapAssetId,
+            name: mapName,
             type: 'map',
             mimeType: parsed.mimeType,
             blob: parsed.imageBlob,
             createdAt: Date.now(),
             width: parsed.widthPx,
             height: parsed.heightPx,
-            mapData: parsed.mapData
+            mapData: mapDataWithRoofAssets
           };
-          await saveAsset(asset);
-          cloudSync.enqueueUpload(asset.id);
+          const savedMap = await saveAssetWithDedupInfo(asset);
+          if (!savedMap.deduplicated) {
+            cloudSync.enqueueUpload(savedMap.id);
+          } else {
+            useUIStore
+              .getState()
+              .addToast(`«${mapName}» ya existía en la Biblioteca: reutilizado sin duplicar.`, 'info', 3000);
+          }
         } else {
           let type: 'image' | 'gif' | 'video' = 'image';
           if (file.type.includes('gif') || lower.endsWith('.gif')) type = 'gif';
@@ -469,9 +485,15 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
             width,
             height
           };
-          await saveAsset(asset);
-          if (cloudSync.isCloudEligible(type)) {
-            cloudSync.enqueueUpload(asset.id);
+          const saved = await saveAssetWithDedupInfo(asset);
+          if (!saved.deduplicated) {
+            if (cloudSync.isCloudEligible(type)) {
+              cloudSync.enqueueUpload(saved.id);
+            }
+          } else {
+            useUIStore
+              .getState()
+              .addToast(`«${asset.name}» ya existía en la Biblioteca: reutilizado sin duplicar.`, 'info', 3000);
           }
         }
       } catch (err) {
