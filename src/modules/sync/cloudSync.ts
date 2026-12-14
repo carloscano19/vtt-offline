@@ -210,15 +210,13 @@ class CloudSyncManager {
           continue;
         }
 
-        // Calcular SHA-256 si aún no está en el asset local y añadir tag interno __sha256:
+        // Calcular SHA-256 si aún no está en el asset local (se guarda en contentHash local y como __sha256: en tags de la nube)
         let contentHash = asset.contentHash || extractContentHashFromTags(asset.tags) || undefined;
         if (!contentHash && asset.blob) {
           try {
             contentHash = await computeBlobSha256(asset.blob);
-            const updatedTags = withContentHashTag(asset.tags, contentHash);
             asset.contentHash = contentHash;
-            asset.tags = updatedTags;
-            await db.assets.update(asset.id, { contentHash, tags: updatedTags });
+            await db.assets.update(asset.id, { contentHash });
           } catch {
             contentHash = undefined;
           }
@@ -286,6 +284,7 @@ class CloudSyncManager {
         }
 
         // Registrar o actualizar metadatos en tabla vtt.library_assets
+        const cloudTags = contentHash ? withContentHashTag(asset.tags, contentHash) : (asset.tags || []);
         const payload: Partial<CloudAssetRecord> = {
           id: asset.id,
           user_id: user.id,
@@ -293,7 +292,7 @@ class CloudSyncManager {
           type: asset.type,
           mime_type: asset.mimeType,
           size: asset.blob.size || 0,
-          tags: asset.tags || [],
+          tags: cloudTags,
           storage_path: storagePath,
           width: asset.width || null,
           height: asset.height || null,

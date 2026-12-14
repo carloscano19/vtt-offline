@@ -4,8 +4,7 @@ import { isInternalMetadataTag } from '../modules/sync/assetProtection';
 import {
   areMapDataEquivalentForDedup,
   computeBlobSha256,
-  extractContentHashFromTags,
-  withContentHashTag
+  extractContentHashFromTags
 } from '../modules/storage/assetContentHash';
 import type { EditorAssetToolType, EditorMapRecord } from '../types/mapEditor';
 
@@ -158,11 +157,9 @@ export async function saveAssetWithDedupInfo(
     }
   }
 
-  const nextTags = contentHash ? withContentHashTag(asset.tags, contentHash) : asset.tags;
   const normalizedAsset: AssetItem = {
     ...asset,
-    ...(contentHash ? { contentHash } : {}),
-    ...(nextTags ? { tags: nextTags } : {})
+    ...(contentHash ? { contentHash } : {})
   };
 
   if (!options?.skipDeduplication && contentHash) {
@@ -184,8 +181,7 @@ export async function saveAssetWithDedupInfo(
           try {
             candidateHash = await computeBlobSha256(candidate.blob);
             await db.assets.update(candidate.id, {
-              contentHash: candidateHash,
-              tags: withContentHashTag(candidate.tags, candidateHash)
+              contentHash: candidateHash
             });
           } catch {
             candidateHash = undefined;
@@ -193,6 +189,17 @@ export async function saveAssetWithDedupInfo(
         }
 
         if (candidateHash !== contentHash) continue;
+
+        // Si ambos tienen dimensiones explícitas distintas (p. ej. versión reducida 50 %), no son duplicados
+        if (
+          normalizedAsset.width &&
+          normalizedAsset.height &&
+          candidate.width &&
+          candidate.height &&
+          (normalizedAsset.width !== candidate.width || normalizedAsset.height !== candidate.height)
+        ) {
+          continue;
+        }
 
         // Para mapas, comprobar también equivalencia de mapData para no mezclar mapas con distintas paredes/tejados
         if (
