@@ -12,9 +12,11 @@ export type ActiveTool = 'select' | 'pan' | 'ruler' | 'wall' | 'door' | 'fogReve
 export type WallDrawMode = 'line' | 'rectangle';
 export type SidebarTab = 'properties' | 'layers' | 'library' | 'effects' | 'music';
 export type DtpToolTab = 'attack' | 'bestiary' | 'crits' | 'maneuvers' | 'fumbles';
+export type MasterRoofViewMode = 'transparent' | 'opaque' | 'hidden';
 
 const DTP_PANEL_STORAGE_KEY = 'vtt_dtp_panel_open_v1';
 export const DTP_PANEL_WIDTH_STORAGE_KEY = 'vtt_dtp_panel_width_v1';
+export const MASTER_ROOF_VIEW_STORAGE_KEY = 'vtt_master_roof_view_mode_v1';
 export const DEFAULT_DTP_PANEL_WIDTH = 420;
 export const MIN_DTP_PANEL_WIDTH = 340;
 export const MAX_DTP_PANEL_WIDTH = 760;
@@ -49,6 +51,19 @@ export function readInitialDtpPanelWidth(): number {
   }
 }
 
+export function readInitialMasterRoofViewMode(): MasterRoofViewMode {
+  if (typeof window === 'undefined' || !window.localStorage) return 'transparent';
+  try {
+    const raw = window.localStorage.getItem(MASTER_ROOF_VIEW_STORAGE_KEY);
+    if (raw === 'transparent' || raw === 'opaque' || raw === 'hidden') {
+      return raw;
+    }
+    return 'transparent';
+  } catch {
+    return 'transparent';
+  }
+}
+
 export interface DtpBestiaryPrompt {
   entityId: string;
   entityName: string;
@@ -74,6 +89,8 @@ interface UIStoreState {
   // Modos de visualización
   isPlayerPreviewMode: boolean; // Vista jugadores en la pantalla del máster
   showPlayerFrame: boolean; // Marco TV verde discontinuo
+  /** Preferencia LOCAL del máster para ver a través de tejados (nunca se sincroniza con TV ni remotos). */
+  masterRoofViewMode: MasterRoofViewMode;
 
   // Regla
   ruler: RulerState & { measuring: boolean };
@@ -128,6 +145,8 @@ interface UIStoreState {
   setActiveSidebarTab: (tab: SidebarTab | null) => void;
   setIsPlayerPreviewMode: (preview: boolean) => void;
   setShowPlayerFrame: (show: boolean) => void;
+  setMasterRoofViewMode: (mode: MasterRoofViewMode) => void;
+  cycleMasterRoofViewMode: () => MasterRoofViewMode;
   setShowResetFogConfirm: (show: boolean) => void;
 
   setRulerMode: (mode: RulerMode) => void;
@@ -204,6 +223,7 @@ export const useUIStore = create<UIStoreState>((set) => ({
 
   isPlayerPreviewMode: false,
   showPlayerFrame: true,
+  masterRoofViewMode: readInitialMasterRoofViewMode(),
   showResetFogConfirm: false,
   showAuthModal: false,
   showCreditsModal: false,
@@ -482,5 +502,35 @@ export const useUIStore = create<UIStoreState>((set) => ({
   closePlayerLinkModal: () => set({ playerLinkModalTarget: null }),
   setShowPerformancePanel: (show) => set({ showPerformancePanel: show }),
   togglePerformancePanel: () => set((state) => ({ showPerformancePanel: !state.showPerformancePanel })),
-  setMapEditorOpen: (open) => set({ mapEditorOpen: open })
+  setMapEditorOpen: (open) => set({ mapEditorOpen: open }),
+  setMasterRoofViewMode: (mode) => {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      try {
+        window.localStorage.setItem(MASTER_ROOF_VIEW_STORAGE_KEY, mode);
+      } catch {
+        // ignore
+      }
+    }
+    set({ masterRoofViewMode: mode });
+  },
+  cycleMasterRoofViewMode: () => {
+    let next: MasterRoofViewMode = 'transparent';
+    set((state) => {
+      next =
+        state.masterRoofViewMode === 'transparent'
+          ? 'opaque'
+          : state.masterRoofViewMode === 'opaque'
+            ? 'hidden'
+            : 'transparent';
+      if (typeof window !== 'undefined' && window.localStorage) {
+        try {
+          window.localStorage.setItem(MASTER_ROOF_VIEW_STORAGE_KEY, next);
+        } catch {
+          // ignore
+        }
+      }
+      return { masterRoofViewMode: next };
+    });
+    return next;
+  }
 }));

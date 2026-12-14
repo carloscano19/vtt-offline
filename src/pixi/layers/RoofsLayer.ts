@@ -3,7 +3,49 @@ import type { Entity, MapRoof, Point2D } from '../../types/entity';
 import type { TokenVisibility } from '../../modules/vision/visibilityPolygon';
 import { visionManager } from '../../modules/vision/visionManager';
 import { doorAnimationManager } from '../../modules/doors/doorAnimationManager';
-import { getTextureForAsset } from '../utils/textureCache';
+import {
+  getCachedTexture,
+  getTextureForAsset,
+  onTextureInvalidated
+} from '../utils/textureCache';
+import type { MasterRoofViewMode } from '../../stores/useUIStore';
+
+export type { MasterRoofViewMode };
+
+/** Opacidad por defecto de los tejados en la pantalla del máster para ver el interior. */
+export const MASTER_ROOF_TRANSPARENT_ALPHA = 0.35;
+
+/**
+ * Calcula visibilidad y opacidad efectivas de un tejado según quién mira:
+ * - Si está oculto para jugadores (manual, PJ dentro o PJ viendo interior) -> invisible en todas las pantallas.
+ * - En TV, jugadores remotos o vista previa de jugadores -> siempre opaco (alpha = 1), ignorando la preferencia del máster.
+ * - En la pantalla del máster -> respeta `masterRoofViewMode`:
+ *   · `'transparent'` (por defecto): visible al 35 % (`MASTER_ROOF_TRANSPARENT_ALPHA`).
+ *   · `'opaque'`: visible al 100 % (como los jugadores).
+ *   · `'hidden'`: oculto solo en la pantalla del máster.
+ */
+export function computeRoofDisplayState(params: {
+  isMaster: boolean;
+  isPlayerPreview?: boolean;
+  hiddenForPlayers: boolean;
+  masterRoofViewMode: MasterRoofViewMode;
+}): { visible: boolean; alpha: number } {
+  if (params.hiddenForPlayers) {
+    return { visible: false, alpha: 0 };
+  }
+  if (!params.isMaster || params.isPlayerPreview) {
+    return { visible: true, alpha: 1 };
+  }
+  switch (params.masterRoofViewMode) {
+    case 'hidden':
+      return { visible: false, alpha: 0 };
+    case 'opaque':
+      return { visible: true, alpha: 1 };
+    case 'transparent':
+    default:
+      return { visible: true, alpha: MASTER_ROOF_TRANSPARENT_ALPHA };
+  }
+}
 
 /**
  * Ray-casting 2D para comprobar si un punto `(x, y)` está dentro de un polígono cerrado.
@@ -335,27 +377,107 @@ function getContourBounds(contour: readonly Point2D[]): {
 interface RoofSpriteRuntime {
   sprite: Sprite;
   loadedAssetId: string;
+  appliedTextureAssetId: string;
   legacyImageHash: string;
   legacyTexture: Texture | null;
+  boundsKey: string;
+  boundsWidth: number;
+  boundsHeight: number;
 }
 
 /**
  * Capa de Tejados ocultables en el tablero VTT:
  * - Se dibuja POR ENCIMA del mapa y POR DEBAJO de las fichas (`PlayfieldLayer`).
- * - Idéntica en el máster, la TV y los jugadores remotos.
+ * - En TV y jugadores remotos los tejados son siempre opacos y se ocultan por visión/entrada de PJ o botón manual.
+ * - En la pantalla del máster respeta la preferencia LOCAL `masterRoofViewMode` (transparente 35 % por defecto / opaco / oculto).
+ * - Cachea texturas por `imageAssetId` y deduplica cargas asíncronas para mantener 60 FPS incluso con muchos tejados.
  * - Si ningún mapa trae `mapData.roofs`, no hace nada.
  */
 export class RoofsLayer extends Container {
   private isMaster: boolean;
+  private masterRoofViewMode: MasterRoofViewMode = 'transparent';
+  private lastIsPlayerPreview: boolean = false;
   private mapContainers: Map<string, Container> = new Map();
   private roofSprites: Map<string, RoofSpriteRuntime> = new Map();
   private lastVisibilitySignature: string = '';
   private cachedRoofHidden: Map<string, boolean> = new Map();
+  /** Caché local de texturas ya resueltas por `imageAssetId` (evita recargar en cada frame). */
+  private textureByAssetId: Map<string, Texture> = new Map();
+  /** Promesas en vuelo deduplicadas por `imageAssetId` (evita lanzar decenas de cargas en paralelo). */
+  private pendingAssetLoads: Map<string, Promise<Texture | null>> = new Map();
+  /** Assets que fallaron o no existen, para no reintentar en cada frame. */
+  private failedAssetIds: Set<string> = new Set();
+  private unsubscribeTextureInvalidation: (() => void) | null = null;
 
   constructor(isMaster: boolean) {
     super();
     this.isMaster = isMaster;
     this.sortableChildren = true;
+    this.unsubscribeTextureInvalidation = onTextureInvalidated((assetId) => {
+      this.textureByAssetId.delete(assetId);
+      this.pendingAssetLoads.delete(assetId);
+      this.failedAssetIds.delete(assetId);
+      for (const rt of this.roofSprites.values()) {
+        if (rt.loadedAssetId === assetId) {
+          rt.loadedAssetId = '';
+          rt.appliedTextureAssetId = '';
+        }
+      }
+    });
+  }
+
+  public getMasterRoofViewMode(): MasterRoofViewMode {
+    return this.masterRoofViewMode;
+  }
+
+  public setMasterRoofViewMode(mode: MasterRoofViewMode): void {
+    if (this.masterRoofViewMode === mode) return;
+    this.masterRoofViewMode = mode;
+    if (!this.isMaster) return;
+    for (const [key, rt] of this.roofSprites.entries()) {
+      const hiddenForPlayers = this.cachedRoofHidden.get(key) ?? false;
+      const display = computeRoofDisplayState({
+        isMaster: this.isMaster,
+        isPlayerPreview: this.lastIsPlayerPreview,
+        hiddenForPlayers,
+        masterRoofViewMode: this.masterRoofViewMode
+      });
+      rt.sprite.visible = display.visible;
+      rt.sprite.alpha = display.alpha;
+    }
+  }
+
+  private requestRoofTexture(assetId: string): Promise<Texture | null> {
+    const localHit = this.textureByAssetId.get(assetId);
+    if (localHit && !localHit.destroyed) {
+      return Promise.resolve(localHit);
+    }
+    const globalHit = getCachedTexture(assetId);
+    if (globalHit && !globalHit.destroyed) {
+      this.textureByAssetId.set(assetId, globalHit);
+      return Promise.resolve(globalHit);
+    }
+    const inFlight = this.pendingAssetLoads.get(assetId);
+    if (inFlight) return inFlight;
+
+    const promise = getTextureForAsset(assetId)
+      .then((tex) => {
+        this.pendingAssetLoads.delete(assetId);
+        if (tex && !tex.destroyed) {
+          this.textureByAssetId.set(assetId, tex);
+          this.failedAssetIds.delete(assetId);
+          return tex;
+        }
+        this.failedAssetIds.add(assetId);
+        return null;
+      })
+      .catch(() => {
+        this.pendingAssetLoads.delete(assetId);
+        this.failedAssetIds.add(assetId);
+        return null;
+      });
+    this.pendingAssetLoads.set(assetId, promise);
+    return promise;
   }
 
   /**
@@ -398,8 +520,15 @@ export class RoofsLayer extends Container {
   public syncEntities(
     entities: Entity[],
     visibilities?: readonly TokenVisibility[],
-    gridSize = 70
+    gridSize = 70,
+    isPlayerPreview = false,
+    masterRoofViewMode?: MasterRoofViewMode
   ): void {
+    this.lastIsPlayerPreview = isPlayerPreview;
+    if (masterRoofViewMode && this.isMaster) {
+      this.masterRoofViewMode = masterRoofViewMode;
+    }
+
     const mapsWithRoofs = entities.filter(
       (e) =>
         e.type === 'map' &&
@@ -453,15 +582,30 @@ export class RoofsLayer extends Container {
           const sprite = new Sprite(Texture.EMPTY);
           sprite.label = key;
           mapCont.addChild(sprite);
-          rt = { sprite, loadedAssetId: '', legacyImageHash: '', legacyTexture: null };
+          rt = {
+            sprite,
+            loadedAssetId: '',
+            appliedTextureAssetId: '',
+            legacyImageHash: '',
+            legacyTexture: null,
+            boundsKey: '',
+            boundsWidth: 1,
+            boundsHeight: 1
+          };
           this.roofSprites.set(key, rt);
         }
 
         const bounds = getContourBounds(roof.contour);
-        rt.sprite.x = bounds.minX;
-        rt.sprite.y = bounds.minY;
-        rt.sprite.width = bounds.width;
-        rt.sprite.height = bounds.height;
+        const boundsKey = `${bounds.minX}:${bounds.minY}:${bounds.width}:${bounds.height}`;
+        if (rt.boundsKey !== boundsKey) {
+          rt.boundsKey = boundsKey;
+          rt.boundsWidth = bounds.width;
+          rt.boundsHeight = bounds.height;
+          rt.sprite.x = bounds.minX;
+          rt.sprite.y = bounds.minY;
+          rt.sprite.width = bounds.width;
+          rt.sprite.height = bounds.height;
+        }
 
         let hidden = this.cachedRoofHidden.get(key);
         if (hidden === undefined) {
@@ -474,24 +618,45 @@ export class RoofsLayer extends Container {
           );
           this.cachedRoofHidden.set(key, hidden);
         }
-        rt.sprite.visible = !hidden;
 
-        // Carga preferente desde asset (local en máster/TV, URL firmada del manifest en remotos)
+        const display = computeRoofDisplayState({
+          isMaster: this.isMaster,
+          isPlayerPreview: this.lastIsPlayerPreview,
+          hiddenForPlayers: hidden,
+          masterRoofViewMode: this.masterRoofViewMode
+        });
+        rt.sprite.visible = display.visible;
+        rt.sprite.alpha = display.alpha;
+
+        // Carga preferente desde asset con caché local por imageAssetId (nunca recarga en cada frame)
         if (roof.imageAssetId) {
           const targetAssetId = roof.imageAssetId;
-          if (rt.loadedAssetId !== targetAssetId || rt.sprite.texture === Texture.EMPTY) {
+          const cachedTex =
+            this.textureByAssetId.get(targetAssetId) || getCachedTexture(targetAssetId);
+          if (cachedTex && !cachedTex.destroyed) {
+            this.textureByAssetId.set(targetAssetId, cachedTex);
+            if (rt.appliedTextureAssetId !== targetAssetId || rt.sprite.texture !== cachedTex) {
+              rt.loadedAssetId = targetAssetId;
+              rt.appliedTextureAssetId = targetAssetId;
+              rt.sprite.texture = cachedTex;
+              rt.sprite.width = rt.boundsWidth;
+              rt.sprite.height = rt.boundsHeight;
+            }
+          } else if (
+            rt.loadedAssetId !== targetAssetId &&
+            !this.failedAssetIds.has(targetAssetId)
+          ) {
             rt.loadedAssetId = targetAssetId;
             const targetRt = rt;
-            getTextureForAsset(targetAssetId)
-              .then((tex) => {
-                if (!tex || targetRt.sprite.destroyed || targetRt.loadedAssetId !== targetAssetId) {
-                  return;
-                }
-                targetRt.sprite.texture = tex;
-                targetRt.sprite.width = bounds.width;
-                targetRt.sprite.height = bounds.height;
-              })
-              .catch(() => {});
+            this.requestRoofTexture(targetAssetId).then((tex) => {
+              if (!tex || targetRt.sprite.destroyed || targetRt.loadedAssetId !== targetAssetId) {
+                return;
+              }
+              targetRt.appliedTextureAssetId = targetAssetId;
+              targetRt.sprite.texture = tex;
+              targetRt.sprite.width = targetRt.boundsWidth;
+              targetRt.sprite.height = targetRt.boundsHeight;
+            });
           }
         } else if (roof.image && typeof Image !== 'undefined') {
           // Respaldo únicamente para tejados legados aún no migrados
@@ -510,8 +675,8 @@ export class RoofsLayer extends Container {
                 const nextTex = Texture.from(img);
                 targetRt.legacyTexture = nextTex;
                 targetRt.sprite.texture = nextTex;
-                targetRt.sprite.width = bounds.width;
-                targetRt.sprite.height = bounds.height;
+                targetRt.sprite.width = targetRt.boundsWidth;
+                targetRt.sprite.height = targetRt.boundsHeight;
                 if (prevTex && prevTex !== Texture.EMPTY) {
                   prevTex.destroy(true);
                 }
@@ -552,6 +717,13 @@ export class RoofsLayer extends Container {
   }
 
   public dispose(): void {
+    if (this.unsubscribeTextureInvalidation) {
+      this.unsubscribeTextureInvalidation();
+      this.unsubscribeTextureInvalidation = null;
+    }
+    this.textureByAssetId.clear();
+    this.pendingAssetLoads.clear();
+    this.failedAssetIds.clear();
     for (const rt of this.roofSprites.values()) {
       try {
         if (rt.legacyTexture && rt.legacyTexture !== Texture.EMPTY) {

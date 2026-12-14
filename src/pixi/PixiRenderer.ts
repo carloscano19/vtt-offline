@@ -3,7 +3,7 @@ import { ShockwaveFilter } from 'pixi-filters';
 import { GameState, RulerState } from '../types/game';
 import { Point2D } from '../types/entity';
 import { MapsLayer } from './layers/MapsLayer';
-import { RoofsLayer } from './layers/RoofsLayer';
+import { RoofsLayer, type MasterRoofViewMode } from './layers/RoofsLayer';
 import { DebugVttLayer } from './layers/DebugVttLayer';
 import { GridLayer } from './layers/GridLayer';
 import { TokensLayer } from './layers/TokensLayer';
@@ -99,6 +99,7 @@ export class PixiRenderer {
   private crossVisionThrottleTimer = 0;
   private lastFogEnabled = false;
   private lastIsPlayerPreview = false;
+  private lastMasterRoofViewMode: MasterRoofViewMode = 'transparent';
   private lastFogExplored: any[] = [];
   private lastFogRevealed: any[] = [];
   private lastRememberExplored = false;
@@ -540,7 +541,13 @@ export class PixiRenderer {
             const lights = lightManager.getLightsVisibility(this.lastEntities, currentGrid);
             this.lastVisibilities = visibilities;
             this.lastLights = lights;
-            this.roofsLayer?.syncEntities(this.lastEntities, visibilities, currentGrid);
+            this.roofsLayer?.syncEntities(
+              this.lastEntities,
+              visibilities,
+              currentGrid,
+              this.lastIsPlayerPreview,
+              this.isMaster ? this.lastMasterRoofViewMode : 'opaque'
+            );
 
             if (this.lastAmbient && this.lastWorldBounds) {
               this.ambientLayer?.update(
@@ -786,7 +793,13 @@ export class PixiRenderer {
 
     // Sincronizar capas
     this.mapsLayer.syncEntities(game.entities);
-    this.roofsLayer?.syncEntities(game.entities, visibilities, gridSize);
+    this.roofsLayer?.syncEntities(
+      game.entities,
+      visibilities,
+      gridSize,
+      isPlayerPreview,
+      this.isMaster ? this.lastMasterRoofViewMode : 'opaque'
+    );
     this.debugVttLayer.update(game.entities, showDebugOverlay && !isPlayerPreview);
 
     // Vista de jugadores con niebla: la cuadrícula queda por debajo de la niebla y
@@ -884,6 +897,12 @@ export class PixiRenderer {
     this.lastSyncScreenH = height;
   }
 
+  public setMasterRoofViewMode(mode: MasterRoofViewMode): void {
+    const effectiveMode: MasterRoofViewMode = this.isMaster ? mode : 'opaque';
+    this.lastMasterRoofViewMode = effectiveMode;
+    this.roofsLayer?.setMasterRoofViewMode(effectiveMode);
+  }
+
   public async destroy() {
     if (this.isDestroyed) return;
     this.isDestroyed = true;
@@ -905,6 +924,7 @@ export class PixiRenderer {
 
     this.statusEffectsLayer?.clearAll(this.tokensLayer);
     this.attackAnimationsLayer?.clearAll(this.tokensLayer);
+    this.roofsLayer?.dispose();
     if (this.isMaster) {
       performanceMonitor.setLiveStatusEffectsMetrics(null);
     }

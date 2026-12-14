@@ -92,6 +92,7 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
   const showDebugVttOverlay = useUIStore((s) => s.showDebugVttOverlay);
   const isPlayerPreviewMode = useUIStore((s) => s.isPlayerPreviewMode);
   const showPlayerFrame = useUIStore((s) => s.showPlayerFrame);
+  const masterRoofViewMode = useUIStore((s) => s.masterRoofViewMode);
   const dtpTargetingAttackerId = useUIStore((s) => s.dtpTargetingAttackerId);
   const selectDtpCombatPair = useUIStore((s) => s.selectDtpCombatPair);
   const cancelDtpAttackTargeting = useUIStore((s) => s.cancelDtpAttackTargeting);
@@ -284,6 +285,7 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
       renderer.resize(w, h);
       setCanvasDimensions((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
 
+      renderer.setMasterRoofViewMode(isMaster ? useUIStore.getState().masterRoofViewMode : 'opaque');
       renderer.sync(
         useGameStore.getState().game,
         useUIStore.getState().ruler,
@@ -336,6 +338,13 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
       rendererRef.current.setHoveredEntityId(isMaster ? hoveredDtpEntityId : null);
     }
   }, [isMaster, hoveredDtpEntityId]);
+
+  // 2.c. Preferencia LOCAL del máster para ver a través de tejados (nunca afecta a TV ni remotos)
+  useEffect(() => {
+    if (rendererRef.current) {
+      rendererRef.current.setMasterRoofViewMode(isMaster ? masterRoofViewMode : 'opaque');
+    }
+  }, [isMaster, masterRoofViewMode]);
 
   const revealFogRect = useGameStore((s) => s.revealFogRect);
   const hideFogRect = useGameStore((s) => s.hideFogRect);
