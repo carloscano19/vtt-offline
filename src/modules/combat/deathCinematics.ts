@@ -293,9 +293,10 @@ export function createDeathGraveEntity(
   variant?: 'cross' | 'headstone'
 ): Entity {
   const safeGrid = gridSize > 0 ? gridSize : 70;
-  // Escala natural de ~1 casilla (con ligero ajuste si el token era grande)
-  const rawScale = radius && radius > 0 ? (radius * 1.85) / safeGrid : 1;
-  const effectiveScale = Math.max(0.85, Math.min(2.4, rawScale));
+  // EffectsLayer dibuja la tumba en ~68 px de alto base: escalar al tamaño real de la casilla
+  const cellScale = safeGrid / 70;
+  const radiusBoost = radius && radius > 0 ? Math.max(1, (radius * 1.9) / safeGrid) : 1;
+  const effectiveScale = Math.max(0.95, Math.min(3.5, cellScale * radiusBoost));
   const resolvedVariant: 'cross' | 'headstone' =
     variant === 'cross' || variant === 'headstone'
       ? variant
