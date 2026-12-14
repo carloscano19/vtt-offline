@@ -791,6 +791,10 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const selectedPatternIdRef = useRef(selectedPatternId);
   selectedPatternIdRef.current = selectedPatternId;
   const selectedPathIdRef = useRef(selectedPathId);
+  const selectedPathVertexRef = useRef<number | null>(null);
+  if (selectedPathIdRef.current !== selectedPathId) {
+    selectedPathVertexRef.current = null;
+  }
   selectedPathIdRef.current = selectedPathId;
   const selectedWallIdRef = useRef(selectedWallId);
   selectedWallIdRef.current = selectedWallId;
@@ -2132,7 +2136,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           selPath.segmentCurves,
           0xf59e0b,
           zoom,
-          invStroke
+          invStroke,
+          selectedPathVertexRef.current
         );
       }
     }
@@ -5075,11 +5080,32 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           onFloorPatternsChange(next, true);
           return;
         }
-        if (selectedPathIdRef.current && activeToolRef.current === 'path_select') {
+        if (
+          selectedPathIdRef.current &&
+          (activeToolRef.current === 'path_select' || activeToolRef.current === 'universal_select')
+        ) {
           e.preventDefault();
+          const selPath = (doc.paths || []).find((p) => p.id === selectedPathIdRef.current);
+          if (
+            selPath &&
+            selectedPathVertexRef.current !== null &&
+            selectedPathVertexRef.current >= 0 &&
+            selectedPathVertexRef.current < selPath.points.length &&
+            selPath.points.length > 2
+          ) {
+            const updated = removePointFromShape(selPath, selectedPathVertexRef.current, 2);
+            selectedPathVertexRef.current = null;
+            if (updated) {
+              onPathsChange((doc.paths || []).map((p) => (p.id === selPath.id ? updated : p)), true);
+              redrawOverlay();
+              return;
+            }
+          }
+          selectedPathVertexRef.current = null;
           const next = (doc.paths || []).filter((p) => p.id !== selectedPathIdRef.current);
           onSelectPath(null);
           onPathsChange(next, true);
+          return;
         }
       }
     };
@@ -5311,6 +5337,10 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     if (vIdx >= 0) {
       el.setPointerCapture(pointerId);
       if (shapeType === 'wall') onSelectWall(shape.id, vIdx);
+      if (shapeType === 'path') {
+        selectedPathVertexRef.current = vIdx;
+        redrawOverlay();
+      }
       shapeDragRef.current = {
         shapeType,
         shapeId: shape.id,
@@ -5673,8 +5703,15 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
     if (e.button !== 0) return;
 
-    // ── HERRAMIENTA SELECCIONAR UNIVERSAL (tecla V, prioridad estricta por capa más alta + gizmos de objetos) ──
+    // ── HERRAMIENTA SELECCIONAR UNIVERSAL (tecla V, prioridad estricta por capa más alta + gizmos de objetos/caminos) ──
     if (tool === 'universal_select') {
+      // 0. Si hay un camino seleccionado, permitir arrastrar sus puntos de control o tiradores de curva directamente
+      if (selectedPathIdRef.current) {
+        const selPath = (doc.paths || []).find((p) => p.id === selectedPathIdRef.current);
+        if (selPath && tryStartShapeHandleDrag('path', selPath, rawWorld, e.pointerId, e.currentTarget)) {
+          return;
+        }
+      }
       const allObjects = doc.objects || [];
       const zoom = Math.max(0.05, cameraRef.current.zoom);
       const handleHitR = Math.max(14, 15 / zoom);
@@ -7659,12 +7696,16 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       return;
     }
 
-    if (tool === 'path_select' && selectedPathIdRef.current) {
+    if (
+      (tool === 'path_select' || tool === 'universal_select') &&
+      selectedPathIdRef.current
+    ) {
       const p = (doc.paths || []).find((x) => x.id === selectedPathIdRef.current);
       if (p) {
         const hit = findClosestShapeSegment(p.points, p.closed, p.segmentCurves, world.x, world.y, maxDist);
         if (hit) {
           const updated = insertPointOnShapeSegment(p, hit.segIndex, hit.point, hit.t);
+          selectedPathVertexRef.current = hit.segIndex + 1;
           onPathsChange((doc.paths || []).map((x) => (x.id === p.id ? updated : x)), true);
         }
       }
