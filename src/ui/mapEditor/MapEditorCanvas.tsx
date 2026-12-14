@@ -3847,7 +3847,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           const mesh = new Mesh({ geometry: geom, texture: tex || Texture.WHITE });
           if (!tex) {
             mesh.tint =
-              wallKind === 'low' ? 0xd97706 : wallKind === 'window' ? 0x0284c7 : 0x64748b;
+              wallKind === 'low' ? 0xf59e0b : wallKind === 'window' ? 0x0284c7 : 0x64748b;
           }
           mesh.alpha =
             wallKind === 'wall'
