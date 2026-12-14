@@ -690,7 +690,7 @@ class CloudSyncManager {
     // 2. Borrar de IndexedDB local
     await deleteLocalAsset(assetId);
 
-    // 3. Si hay sesión activa en Supabase, borrar de la nube
+    // 3. Si hay sesión activa en Supabase, borrar de la nube respetando storage_path compartidos
     if (supabase && authManager.isAuthenticated()) {
       try {
         const { data } = await supabase
@@ -699,15 +699,15 @@ class CloudSyncManager {
           .eq('id', assetId)
           .maybeSingle();
 
-        if (data?.storage_path) {
-          await supabase.storage.from('vtt-assets').remove([data.storage_path]);
-        }
-
-        // Borrar registro en base de datos
+        // Borrar primero la fila en base de datos para poder comprobar si queda alguna otra referencia al mismo archivo
         await supabase
           .from('library_assets')
           .delete()
           .eq('id', assetId);
+
+        if (data?.storage_path) {
+          await this.removeStoragePathsIfUnused([data.storage_path]);
+        }
       } catch (cloudErr) {
         console.warn(`[cloudSync] Error al borrar de la nube el asset ${assetId}:`, cloudErr);
       }
@@ -717,6 +717,44 @@ class CloudSyncManager {
     for (const roofAssetId of linkedRoofAssetIds) {
       await this.deleteAssetComplete(roofAssetId);
     }
+  }
+
+  /**
+   * Elimina de Supabase Storage únicamente los `storage_path` que ya no están referenciados
+   * por ninguna fila en `library_assets` (seguro con deduplicación SHA-256).
+   */
+  public async removeStoragePathsIfUnused(storagePaths: readonly string[]): Promise<string[]> {
+    if (!supabase || !authManager.isAuthenticated()) return [];
+    const uniquePaths = Array.from(
+      new Set(
+        storagePaths
+          .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+      )
+    );
+    if (uniquePaths.length === 0) return [];
+
+    const { data: stillUsedRows, error } = await supabase
+      .from('library_assets')
+      .select('storage_path')
+      .in('storage_path', uniquePaths);
+
+    // Si falla la comprobación, no borrar de Storage por seguridad
+    if (error) {
+      console.warn('[cloudSync] No se pudieron comprobar referencias de storage_path; se omite storage.remove:', error);
+      return [];
+    }
+
+    const stillUsedSet = new Set<string>(
+      (stillUsedRows || [])
+        .map((r: { storage_path?: string | null }) => r.storage_path)
+        .filter((p): p is string => Boolean(p))
+    );
+
+    const safeToRemove = uniquePaths.filter((p) => !stillUsedSet.has(p));
+    if (safeToRemove.length > 0) {
+      await supabase.storage.from('vtt-assets').remove(safeToRemove);
+    }
+    return safeToRemove;
   }
 
   /**

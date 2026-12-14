@@ -72,6 +72,7 @@ export interface CloudAssetUsageEntry {
   sizeBytes: number;
   dateIso: string | null;
   tags: string[];
+  storagePath?: string | null;
   inUse: boolean;
   usedIn: string[];
   usedInSourceIds: string[];
@@ -226,6 +227,7 @@ export function buildCloudAssetUsageList(
       sizeBytes,
       dateIso: row.created_at || row.updated_at || null,
       tags,
+      storagePath: row.storage_path ?? null,
       inUse: usedIn.length > 0,
       usedIn,
       usedInSourceIds,
@@ -281,20 +283,65 @@ export function getSelectableUnusedIds(
 }
 
 /**
+ * Calcula los bytes reales que se liberarían en Storage al borrar `candidateIds`:
+ * - Si varias filas comparten el mismo `storagePath`, ese archivo se cuenta UNA sola vez
+ *   y SOLO si todas las filas que lo referencian están incluidas en `candidateIds`
+ *   (si queda otra fila viva usándolo, Storage no libera ese archivo).
+ */
+export function computeFreedBytesForIds(
+  allItems: readonly CloudAssetUsageEntry[],
+  candidateIds: ReadonlySet<string>
+): number {
+  const totalRefsByPath = new Map<string, number>();
+  const deletingRefsByPath = new Map<string, number>();
+  const sizeByPath = new Map<string, number>();
+
+  let unsharedTotal = 0;
+  for (const item of allItems) {
+    const path = item.storagePath?.trim() || '';
+    const isDeleting = candidateIds.has(item.id);
+    if (!path) {
+      if (isDeleting) {
+        unsharedTotal += item.sizeBytes;
+      }
+      continue;
+    }
+    totalRefsByPath.set(path, (totalRefsByPath.get(path) || 0) + 1);
+    if (!sizeByPath.has(path)) {
+      sizeByPath.set(path, item.sizeBytes);
+    }
+    if (isDeleting) {
+      deletingRefsByPath.set(path, (deletingRefsByPath.get(path) || 0) + 1);
+    }
+  }
+
+  let sharedFreed = 0;
+  for (const [path, deletingCount] of deletingRefsByPath.entries()) {
+    const totalCount = totalRefsByPath.get(path) || 0;
+    if (deletingCount > 0 && deletingCount >= totalCount) {
+      sharedFreed += sizeByPath.get(path) || 0;
+    }
+  }
+
+  return unsharedTotal + sharedFreed;
+}
+
+/**
  * Calcula los bytes totales que se liberarían con la selección actual
- * (ignorando por seguridad cualquier asset marcado como "En uso" o "Protegido").
+ * (ignorando por seguridad cualquier asset marcado como "En uso" o "Protegido",
+ * y sin contar dos veces archivos que comparten `storagePath`).
  */
 export function computeSelectedFreedBytes(
   items: readonly CloudAssetUsageEntry[],
   selectedIds: ReadonlySet<string>
 ): number {
-  let total = 0;
+  const validDeleteIds = new Set<string>();
   for (const item of items) {
     if (!item.inUse && !item.isProtected && selectedIds.has(item.id)) {
-      total += item.sizeBytes;
+      validDeleteIds.add(item.id);
     }
   }
-  return total;
+  return computeFreedBytesForIds(items, validDeleteIds);
 }
 
 /**
