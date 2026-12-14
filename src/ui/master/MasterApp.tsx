@@ -350,7 +350,7 @@ export const MasterApp: React.FC = () => {
       {mapEditorOpen && (
         <Suspense
           fallback={
-            <div className="fixed inset-0 z-50 bg-slate-950 text-slate-300 flex items-center justify-center text-sm">
+            <div className="fixed inset-0 z-[60] bg-slate-950 text-slate-300 flex items-center justify-center text-sm">
               Cargando Editor de mapas…
             </div>
           }
@@ -359,8 +359,8 @@ export const MasterApp: React.FC = () => {
         </Suspense>
       )}
 
-      {/* Contador de FPS activado con tecla F */}
-      {showFps && <FpsCounter />}
+      {/* Contador de FPS activado con tecla F (oculto mientras el Editor de mapas está abierto) */}
+      {showFps && !mapEditorOpen && <FpsCounter />}
 
       {/* Aviso a pantalla completa si hay otra pestaña máster activa */}
       {hasConflict && (

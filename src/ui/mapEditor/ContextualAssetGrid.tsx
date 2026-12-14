@@ -291,7 +291,8 @@ export const ContextualAssetGrid: React.FC<ContextualAssetGridProps> = ({
         </div>
       ) : (
         <div
-          className={`grid grid-cols-3 gap-1.5 ${maxHeightClass} overflow-y-auto overflow-x-hidden overscroll-contain pr-0.5`}
+          style={{ contain: 'layout paint' }}
+          className={`isolate grid grid-cols-3 gap-1.5 ${maxHeightClass} overflow-y-auto overflow-x-hidden overscroll-contain pr-0.5`}
         >
           {filtered.slice(0, 180).map((asset) => {
             const key = `${asset.folderId}::${asset.relativePath}`;

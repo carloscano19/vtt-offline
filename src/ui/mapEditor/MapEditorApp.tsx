@@ -2145,7 +2145,7 @@ export const MapEditorApp: React.FC = () => {
       role="region"
       aria-label="Editor de mapas"
       style={{ overflowX: 'clip', overscrollBehavior: 'none' }}
-      className="fixed inset-0 z-50 w-screen max-w-full bg-slate-950 text-slate-100 flex flex-col overflow-hidden"
+      className="fixed inset-0 z-[60] isolate w-screen max-w-full bg-slate-950 text-slate-100 flex flex-col overflow-hidden"
     >
       {/* Barra superior propia del Editor de Mapas (compacta para pantallas desde 1280 px) */}
       <header

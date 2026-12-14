@@ -7753,7 +7753,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         }
       }}
       style={{ overflowX: 'clip', overscrollBehavior: 'none', touchAction: 'none' }}
-      className={`flex-1 min-w-0 h-full relative overflow-hidden ${
+      className={`flex-1 min-w-0 h-full relative z-0 isolate overflow-hidden ${
         mapDoc.voidBackground ? 'bg-[#05070d]' : 'bg-slate-950'
       } select-none ${cursorClass}`}
       onPointerDown={handlePointerDown}

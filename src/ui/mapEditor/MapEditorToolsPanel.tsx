@@ -476,7 +476,7 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
     <aside
       aria-label={`Panel del nivel ${levelDef.title}`}
       style={{ overflowX: 'clip', overscrollBehavior: 'none', touchAction: 'pan-y' }}
-      className="w-[268px] xl:w-[292px] 2xl:w-[320px] max-w-[28vw] min-w-[228px] h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden shrink-0 text-xs text-slate-200 select-none"
+      className="relative z-10 isolate w-[268px] xl:w-[292px] 2xl:w-[320px] max-w-[28vw] min-w-[228px] h-full bg-slate-900 border-l border-slate-800 flex flex-col overflow-hidden shrink-0 text-xs text-slate-200 select-none"
     >
       {/* Cabecera contextual del nivel activo o capa Tejados */}
       <div className="px-3 py-2 bg-slate-950 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
@@ -505,7 +505,7 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
 
       {/* Contenido estrictamente contextual del nivel activo (o capa Tejados) */}
       <div
-        style={{ overflowX: 'clip', overscrollBehavior: 'contain' }}
+        style={{ overscrollBehavior: 'contain' }}
         className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain p-3 space-y-3.5"
       >
         {/* Herramientas rápidas de Imagen Base: Detección automática + Plan B (casillas) + Avanzado */}
