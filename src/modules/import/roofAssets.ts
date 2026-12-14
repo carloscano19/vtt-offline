@@ -7,7 +7,7 @@
  * - Localiza todos los assets de tejado vinculados a un mapa para borrado en cascada.
  */
 
-import { getAllAssets, saveAsset } from '../../db/dexie';
+import { getAllAssets, saveAssetWithDedupInfo } from '../../db/dexie';
 import type { MapData, MapRoof } from '../../types/entity';
 import type { AssetItem, GameState } from '../../types/game';
 import { cloudSync } from '../sync/cloudSync';
@@ -78,13 +78,15 @@ export async function persistParsedUvttRoofAssets(
       tags: makeRoofAssetTags(mapAssetId)
     };
 
-    await saveAsset(roofAsset);
-    cloudSync.enqueueUpload(roofAsset.id);
+    const savedRoof = await saveAssetWithDedupInfo(roofAsset);
+    if (!savedRoof.deduplicated) {
+      cloudSync.enqueueUpload(savedRoof.id);
+    }
 
     const { image: _legacy, ...cleanRoof } = roof;
     updatedRoofs.push({
       ...cleanRoof,
-      imageAssetId: roofAsset.id
+      imageAssetId: savedRoof.id
     });
   }
 
@@ -131,8 +133,11 @@ export async function migrateLegacyBase64RoofsInMapData(
           createdAt: Date.now(),
           tags: makeRoofAssetTags(mapAssetId)
         };
-        await saveAsset(roofAsset);
-        cloudSync.enqueueUpload(roofAsset.id);
+        const savedRoof = await saveAssetWithDedupInfo(roofAsset);
+        imageAssetId = savedRoof.id;
+        if (!savedRoof.deduplicated) {
+          cloudSync.enqueueUpload(savedRoof.id);
+        }
       }
       const { image: _stripped, ...rest } = roof;
       nextRoofs.push({

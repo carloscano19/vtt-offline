@@ -3,6 +3,12 @@ import { authManager } from '../auth/authManager';
 import { db, saveAsset, deleteAsset as deleteLocalAsset, getAllAssets, getAsset } from '../../db/dexie';
 import { AssetItem, AssetType, GameState } from '../../types/game';
 import { invalidateCachedTexture } from '../../pixi/utils/textureCache';
+import {
+  computeBlobSha256,
+  extractContentHashFromTags,
+  makeContentHashTag,
+  withContentHashTag
+} from '../storage/assetContentHash';
 import { syncChannel } from './syncChannel';
 import { useGameStore } from '../../stores/useGameStore';
 import { useUIStore } from '../../stores/useUIStore';
@@ -204,9 +210,42 @@ class CloudSyncManager {
           continue;
         }
 
-        // Subir archivo al bucket vtt-assets bajo ruta compartida
+        // Calcular SHA-256 si aún no está en el asset local y añadir tag interno __sha256:
+        let contentHash = asset.contentHash || extractContentHashFromTags(asset.tags) || undefined;
+        if (!contentHash && asset.blob) {
+          try {
+            contentHash = await computeBlobSha256(asset.blob);
+            const updatedTags = withContentHashTag(asset.tags, contentHash);
+            asset.contentHash = contentHash;
+            asset.tags = updatedTags;
+            await db.assets.update(asset.id, { contentHash, tags: updatedTags });
+          } catch {
+            contentHash = undefined;
+          }
+        }
+
+        // Subir archivo al bucket vtt-assets bajo ruta compartida (reutilizando storage_path si ya existe en la nube con el mismo SHA-256)
         const fileExt = asset.mimeType?.split('/')[1] || 'bin';
-        const storagePath = `shared/${asset.type}/${asset.id}.${fileExt}`;
+        let storagePath = `shared/${asset.type}/${asset.id}.${fileExt}`;
+        let reuseCloudBlob = false;
+
+        if (contentHash) {
+          try {
+            const hashTag = makeContentHashTag(contentHash);
+            const { data: existingCloud } = await supabase
+              .from('library_assets')
+              .select('id, storage_path')
+              .eq('type', asset.type)
+              .contains('tags', [hashTag])
+              .limit(1);
+            if (Array.isArray(existingCloud) && existingCloud.length > 0 && existingCloud[0]?.storage_path) {
+              storagePath = existingCloud[0].storage_path;
+              reuseCloudBlob = true;
+            }
+          } catch {
+            // Si falla la consulta de deduplicación en la nube, subir con normalidad
+          }
+        }
 
         const isExceedingSize = asset.blob && asset.blob.size > 50 * 1024 * 1024;
         if (isExceedingSize) {
@@ -217,31 +256,33 @@ class CloudSyncManager {
           throw new Error(errorMsg);
         }
 
-        // Subir blob a Storage
-        const { error: storageError } = await supabase.storage
-          .from('vtt-assets')
-          .upload(storagePath, asset.blob, {
-            contentType: asset.mimeType || 'application/octet-stream',
-            upsert: true
-          });
+        // Subir blob a Storage solo si no existe ya un blob idéntico en la nube
+        if (!reuseCloudBlob) {
+          const { error: storageError } = await supabase.storage
+            .from('vtt-assets')
+            .upload(storagePath, asset.blob, {
+              contentType: asset.mimeType || 'application/octet-stream',
+              upsert: true
+            });
 
-        if (storageError) {
-          console.error(`[cloudSync] Error al subir asset ${asset.id} a Storage:`, storageError);
-          const isSizeError =
-            (asset.blob && asset.blob.size > 50 * 1024 * 1024) ||
-            storageError.message?.toLowerCase().includes('payload too large') ||
-            storageError.message?.toLowerCase().includes('exceeded') ||
-            storageError.message?.toLowerCase().includes('entity too large') ||
-            (storageError as any).statusCode === '413' ||
-            (storageError as any).status === 413;
+          if (storageError) {
+            console.error(`[cloudSync] Error al subir asset ${asset.id} a Storage:`, storageError);
+            const isSizeError =
+              (asset.blob && asset.blob.size > 50 * 1024 * 1024) ||
+              storageError.message?.toLowerCase().includes('payload too large') ||
+              storageError.message?.toLowerCase().includes('exceeded') ||
+              storageError.message?.toLowerCase().includes('entity too large') ||
+              (storageError as any).statusCode === '413' ||
+              (storageError as any).status === 413;
 
-          const errorMsg = isSizeError
-            ? `«${asset.name}» supera el límite de 50 MB de Supabase`
-            : `Error al subir «${asset.name}»: ${storageError.message || 'Error de almacenamiento'}`;
+            const errorMsg = isSizeError
+              ? `«${asset.name}» supera el límite de 50 MB de Supabase`
+              : `Error al subir «${asset.name}»: ${storageError.message || 'Error de almacenamiento'}`;
 
-          this.uploadQueue.shift();
-          this.saveQueueToStorage();
-          throw new Error(errorMsg);
+            this.uploadQueue.shift();
+            this.saveQueueToStorage();
+            throw new Error(errorMsg);
+          }
         }
 
         // Registrar o actualizar metadatos en tabla vtt.library_assets
@@ -312,19 +353,21 @@ class CloudSyncManager {
           if (downloadError || !blobData) {
             console.warn(`[cloudSync] No se pudo descargar archivo para ${cloudItem.id}:`, downloadError);
           } else {
+            const cloudHash = extractContentHashFromTags(cloudItem.tags) || undefined;
             const newLocalAsset: AssetItem = {
               id: cloudItem.id,
               name: cloudItem.name,
               type: cloudItem.type,
               mimeType: cloudItem.mime_type,
               blob: blobData,
+              ...(cloudHash ? { contentHash: cloudHash } : {}),
               tags: cloudItem.tags || [],
               createdAt: cloudItem.created_at ? new Date(cloudItem.created_at).getTime() : Date.now(),
               width: cloudItem.width || undefined,
               height: cloudItem.height || undefined
             };
 
-            await saveAsset(newLocalAsset);
+            await saveAsset(newLocalAsset, { skipDeduplication: true });
             invalidateCachedTexture(newLocalAsset.id);
             syncChannel.sendAssetDownloaded(newLocalAsset.id);
             successCount++;

@@ -1,6 +1,12 @@
 import Dexie, { type Table } from 'dexie';
 import { AssetItem, GameState } from '../types/game';
 import { isInternalMetadataTag } from '../modules/sync/assetProtection';
+import {
+  areMapDataEquivalentForDedup,
+  computeBlobSha256,
+  extractContentHashFromTags,
+  withContentHashTag
+} from '../modules/storage/assetContentHash';
 import type { EditorAssetToolType, EditorMapRecord } from '../types/mapEditor';
 
 export type { EditorAssetToolType, EditorMapRecord };
@@ -124,10 +130,108 @@ export class VTTOfflineDatabase extends Dexie {
 
 export const db = new VTTOfflineDatabase();
 
+export interface SaveAssetOptions {
+  /** Si es true, guarda siempre bajo `asset.id` sin buscar duplicados por SHA-256 (p. ej. al restaurar un ID concreto desde la nube). */
+  skipDeduplication?: boolean;
+}
+
+export interface SaveAssetResult {
+  id: string;
+  deduplicated: boolean;
+  contentHash?: string;
+}
+
+/**
+ * Guarda un asset calculando su SHA-256 y deduplicando automáticamente si ya existe
+ * otro asset local idéntico (mismo `type` y mismo `contentHash`).
+ */
+export async function saveAssetWithDedupInfo(
+  asset: AssetItem,
+  options?: SaveAssetOptions
+): Promise<SaveAssetResult> {
+  let contentHash = asset.contentHash || extractContentHashFromTags(asset.tags) || undefined;
+  if (!contentHash && asset.blob) {
+    try {
+      contentHash = await computeBlobSha256(asset.blob);
+    } catch {
+      contentHash = undefined;
+    }
+  }
+
+  const nextTags = contentHash ? withContentHashTag(asset.tags, contentHash) : asset.tags;
+  const normalizedAsset: AssetItem = {
+    ...asset,
+    ...(contentHash ? { contentHash } : {}),
+    ...(nextTags ? { tags: nextTags } : {})
+  };
+
+  if (!options?.skipDeduplication && contentHash) {
+    const existingById = await db.assets.get(normalizedAsset.id);
+    if (!existingById) {
+      const sameTypeAssets = await db.assets.where('type').equals(normalizedAsset.type).toArray();
+      for (const candidate of sameTypeAssets) {
+        if (candidate.id === normalizedAsset.id) continue;
+        let candidateHash =
+          candidate.contentHash || extractContentHashFromTags(candidate.tags) || undefined;
+
+        // Backfill perezoso de hash para assets antiguos con mismo tamaño de blob
+        if (
+          !candidateHash &&
+          candidate.blob &&
+          normalizedAsset.blob &&
+          candidate.blob.size === normalizedAsset.blob.size
+        ) {
+          try {
+            candidateHash = await computeBlobSha256(candidate.blob);
+            await db.assets.update(candidate.id, {
+              contentHash: candidateHash,
+              tags: withContentHashTag(candidate.tags, candidateHash)
+            });
+          } catch {
+            candidateHash = undefined;
+          }
+        }
+
+        if (candidateHash !== contentHash) continue;
+
+        // Para mapas, comprobar también equivalencia de mapData para no mezclar mapas con distintas paredes/tejados
+        if (
+          normalizedAsset.type === 'map' &&
+          !areMapDataEquivalentForDedup(candidate.mapData, normalizedAsset.mapData)
+        ) {
+          continue;
+        }
+
+        // Reutilizar asset existente en vez de crear otro duplicado
+        asset.id = candidate.id;
+        asset.contentHash = contentHash;
+        return {
+          id: candidate.id,
+          deduplicated: true,
+          contentHash
+        };
+      }
+    }
+  }
+
+  await db.assets.put(normalizedAsset);
+  if (contentHash) {
+    asset.contentHash = contentHash;
+  }
+  return {
+    id: normalizedAsset.id,
+    deduplicated: false,
+    contentHash
+  };
+}
+
 // Asset repository helpers
-export async function saveAsset(asset: AssetItem): Promise<string> {
-  await db.assets.put(asset);
-  return asset.id;
+export async function saveAsset(
+  asset: AssetItem,
+  options?: SaveAssetOptions
+): Promise<string> {
+  const res = await saveAssetWithDedupInfo(asset, options);
+  return res.id;
 }
 
 export async function getAsset(id: string): Promise<AssetItem | undefined> {

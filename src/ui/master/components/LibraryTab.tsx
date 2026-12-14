@@ -1,5 +1,11 @@
 import React, { useEffect, useMemo, useState, useRef } from 'react';
-import { getAllAssets, searchAssets, updateAssetName, saveAsset } from '../../../db/dexie';
+import {
+  getAllAssets,
+  searchAssets,
+  updateAssetName,
+  saveAsset,
+  saveAssetWithDedupInfo
+} from '../../../db/dexie';
 import { AssetItem, GameState } from '../../../types/game';
 import { useGameStore } from '../../../stores/useGameStore';
 import { Search, Upload, Trash2, Edit2, Check, Plus, Film, Cloud, CloudOff, RefreshCw, AlertTriangle, KeyRound, Volume2, Play } from 'lucide-react';
@@ -444,8 +450,14 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
             height: parsed.heightPx,
             mapData: mapDataWithRoofAssets
           };
-          await saveAsset(asset);
-          cloudSync.enqueueUpload(asset.id);
+          const savedMap = await saveAssetWithDedupInfo(asset);
+          if (!savedMap.deduplicated) {
+            cloudSync.enqueueUpload(savedMap.id);
+          } else {
+            useUIStore
+              .getState()
+              .addToast(`«${mapName}» ya existía en la Biblioteca: reutilizado sin duplicar.`, 'info', 3000);
+          }
         } else {
           let type: 'image' | 'gif' | 'video' = 'image';
           if (file.type.includes('gif') || lower.endsWith('.gif')) type = 'gif';
@@ -491,9 +503,15 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
             width,
             height
           };
-          await saveAsset(asset);
-          if (cloudSync.isCloudEligible(type)) {
-            cloudSync.enqueueUpload(asset.id);
+          const saved = await saveAssetWithDedupInfo(asset);
+          if (!saved.deduplicated) {
+            if (cloudSync.isCloudEligible(type)) {
+              cloudSync.enqueueUpload(saved.id);
+            }
+          } else {
+            useUIStore
+              .getState()
+              .addToast(`«${asset.name}» ya existía en la Biblioteca: reutilizado sin duplicar.`, 'info', 3000);
           }
         }
       } catch (err) {
