@@ -2837,6 +2837,53 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                     />
                   </div>
 
+                  {/* Capa del líquido: Bajo el suelo (río bajo puente) o Sobre el suelo (charco sobre madera) */}
+                  <div className="space-y-1 pt-1 border-t border-slate-800/80">
+                    <div className="text-[11px] font-semibold text-slate-300">Capa del líquido</div>
+                    <div className="grid grid-cols-2 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onChangeLiquidBrushSettings({ placement: 'below_floor' })}
+                        className={`py-1 px-1.5 rounded-md border text-[10px] font-semibold cursor-pointer transition-colors ${
+                          (liquidBrushSettings.placement ?? 'below_floor') === 'below_floor'
+                            ? 'bg-cyan-600/45 border-cyan-400 text-white'
+                            : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                        }`}
+                        title="El líquido se dibuja debajo de suelos y puentes (ideal para ríos y fosos)"
+                      >
+                        Bajo el suelo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChangeLiquidBrushSettings({ placement: 'above_floor' })}
+                        className={`py-1 px-1.5 rounded-md border text-[10px] font-semibold cursor-pointer transition-colors ${
+                          liquidBrushSettings.placement === 'above_floor'
+                            ? 'bg-cyan-600/45 border-cyan-400 text-white'
+                            : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                        }`}
+                        title="El líquido se dibuja encima de los suelos pintados (ideal para charcos o sangre sobre madera)"
+                      >
+                        Sobre el suelo
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Interruptor Respetar paredes */}
+                  <label
+                    className="flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer pt-1 border-t border-slate-800/80"
+                    title="Recorta el pincel de líquido en las paredes de visión para no traspasar muros"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={Boolean(liquidBrushSettings.respectWalls)}
+                      onChange={(e) =>
+                        onChangeLiquidBrushSettings({ respectWalls: e.target.checked })
+                      }
+                      className="accent-cyan-500 w-3.5 h-3.5"
+                    />
+                    <span>Respetar paredes</span>
+                  </label>
+
                   <label className="flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer pt-1 border-t border-slate-800/80">
                     <input
                       type="checkbox"

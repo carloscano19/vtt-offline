@@ -813,37 +813,41 @@ export async function renderEditorMapForDd2vttExport(
     }
   }
 
-  // 3. Líquidos (imagen estática phase = 0, soportando relleno por color o por textura)
-  if (vis.terrain !== false && effective.liquid && hasPaintedLiquidPixels(effective.liquid)) {
+  // Pre-cargar texturas de líquidos una sola vez para reutilizarlas tanto bajo como sobre el suelo
+  const liquidTextures: Partial<Record<import('../../types/mapEditor').EditorLiquidType, LiquidTextureSampler>> = {};
+  if (effective.liquid?.fillModes && effective.liquid?.textureRefs && hasPaintedLiquidPixels(effective.liquid)) {
     const liq = effective.liquid;
-    const liquidTextures: Partial<Record<import('../../types/mapEditor').EditorLiquidType, LiquidTextureSampler>> = {};
-    if (liq.fillModes && liq.textureRefs) {
-      for (const lt of LIQUID_TYPES) {
-        if (liq.fillModes[lt] !== 'texture') continue;
-        const ref = liq.textureRefs[lt];
-        if (!ref) continue;
-        const img = await loadLocalAssetImage(ref, options.folderHandles, imageCache);
-        if (!img) continue;
-        const nw = 'naturalWidth' in img ? img.naturalWidth || img.width : img.width;
-        const nh = 'naturalHeight' in img ? img.naturalHeight || img.height : img.height;
-        if (nw <= 0 || nh <= 0) continue;
-        const tScale = Math.min(1, 256 / Math.max(nw, nh));
-        const tw = Math.max(8, Math.round(nw * tScale));
-        const th = Math.max(8, Math.round(nh * tScale));
-        const tCanvas = document.createElement('canvas');
-        tCanvas.width = tw;
-        tCanvas.height = th;
-        const tCtx = tCanvas.getContext('2d', { willReadFrequently: true });
-        if (tCtx) {
-          tCtx.drawImage(img, 0, 0, tw, th);
-          const tData = tCtx.getImageData(0, 0, tw, th);
-          liquidTextures[lt] = { rgba: tData.data, width: tw, height: th };
-        }
+    for (const lt of LIQUID_TYPES) {
+      if (liq.fillModes![lt] !== 'texture') continue;
+      const ref = liq.textureRefs![lt];
+      if (!ref) continue;
+      const img = await loadLocalAssetImage(ref, options.folderHandles, imageCache);
+      if (!img) continue;
+      const nw = 'naturalWidth' in img ? img.naturalWidth || img.width : img.width;
+      const nh = 'naturalHeight' in img ? img.naturalHeight || img.height : img.height;
+      if (nw <= 0 || nh <= 0) continue;
+      const tScale = Math.min(1, 256 / Math.max(nw, nh));
+      const tw = Math.max(8, Math.round(nw * tScale));
+      const th = Math.max(8, Math.round(nh * tScale));
+      const tCanvas = document.createElement('canvas');
+      tCanvas.width = tw;
+      tCanvas.height = th;
+      const tCtx = tCanvas.getContext('2d', { willReadFrequently: true });
+      if (tCtx) {
+        tCtx.drawImage(img, 0, 0, tw, th);
+        const tData = tCtx.getImageData(0, 0, tw, th);
+        liquidTextures[lt] = { rgba: tData.data, width: tw, height: th };
       }
     }
+  }
+
+  // 3. Líquidos bajo el suelo (imagen estática phase = 0: ríos bajo puentes y suelos de tablones)
+  if (vis.terrain !== false && effective.liquid && hasPaintedLiquidPixels(effective.liquid, 'below_floor')) {
+    const liq = effective.liquid;
     const rgba = renderLiquidToRgba(liq, undefined, 0, {
       maskPxPerCell: liq.maskWidth / Math.max(1, effective.cols),
-      textures: liquidTextures
+      textures: liquidTextures,
+      placement: 'below_floor'
     });
     const lCanvas = document.createElement('canvas');
     lCanvas.width = liq.maskWidth;
@@ -928,6 +932,26 @@ export async function renderEditorMapForDd2vttExport(
         pat.rotationDeg || 0
       );
       ctx.restore();
+    }
+  }
+
+  // 5b. Líquidos sobre el suelo (charcos o sangre encima de madera/baldosas)
+  if (vis.terrain !== false && effective.liquid && hasPaintedLiquidPixels(effective.liquid, 'above_floor')) {
+    const liq = effective.liquid;
+    const rgba = renderLiquidToRgba(liq, undefined, 0, {
+      maskPxPerCell: liq.maskWidth / Math.max(1, effective.cols),
+      textures: liquidTextures,
+      placement: 'above_floor'
+    });
+    const lCanvas = document.createElement('canvas');
+    lCanvas.width = liq.maskWidth;
+    lCanvas.height = liq.maskHeight;
+    const lCtx = lCanvas.getContext('2d');
+    if (lCtx) {
+      const imgData = lCtx.createImageData(liq.maskWidth, liq.maskHeight);
+      imgData.data.set(rgba);
+      lCtx.putImageData(imgData, 0, 0);
+      ctx.drawImage(lCanvas, 0, 0, outW, outH);
     }
   }
 

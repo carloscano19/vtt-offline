@@ -14,7 +14,9 @@ import type {
   EditorAssetRef,
   EditorLiquidData,
   EditorLiquidFillMode,
-  EditorLiquidType
+  EditorLiquidPlacement,
+  EditorLiquidType,
+  SolidSegment
 } from '../../types/mapEditor';
 import type { DirtyMaskRect } from './terrainBrushEngine';
 
@@ -97,6 +99,10 @@ export interface LiquidBrushStampParams {
   hardness: number; // mantenido por compatibilidad de interfaz; la máscara es binaria con contorno suavizado
   opacity: number;
   mode: 'paint' | 'erase';
+  /** Capa donde pinta/borra: `'below_floor'` (bajo el suelo, por defecto) o `'above_floor'` (sobre el suelo). */
+  placement?: EditorLiquidPlacement;
+  /** Segmentos de paredes de visión en coordenadas de máscara cuando "Respetar paredes" está activo. */
+  wallSegmentsInMaskCoords?: readonly SolidSegment[];
 }
 
 export interface LiquidBrushStrokeParams {
@@ -109,6 +115,8 @@ export interface LiquidBrushStrokeParams {
   hardness: number;
   opacity: number;
   mode: 'paint' | 'erase';
+  placement?: EditorLiquidPlacement;
+  wallSegmentsInMaskCoords?: readonly SolidSegment[];
 }
 
 /** 32 px de máscara por casilla para que la línea de orilla de 2-4 px y el antialiasing sean nítidos. */
@@ -159,6 +167,19 @@ export function cloneLiquidData(
       masks[t] = new Uint8Array(buf);
     }
   }
+  let aboveFloorMasks: Partial<Record<EditorLiquidType, Uint8Array>> | undefined;
+  if (data.aboveFloorMasks) {
+    const clonedAbove: Partial<Record<EditorLiquidType, Uint8Array>> = {};
+    let hasAnyAbove = false;
+    for (const t of LIQUID_TYPES) {
+      const buf = data.aboveFloorMasks[t];
+      if (buf && buf.length === total) {
+        clonedAbove[t] = new Uint8Array(buf);
+        hasAnyAbove = true;
+      }
+    }
+    if (hasAnyAbove) aboveFloorMasks = clonedAbove;
+  }
   const fillModes: Partial<Record<EditorLiquidType, EditorLiquidFillMode>> | undefined =
     data.fillModes ? { ...data.fillModes } : undefined;
   const textureRefs: Partial<Record<EditorLiquidType, EditorAssetRef | null>> | undefined =
@@ -171,10 +192,55 @@ export function cloneLiquidData(
     maskWidth: data.maskWidth,
     maskHeight: data.maskHeight,
     masks,
+    ...(aboveFloorMasks ? { aboveFloorMasks } : {}),
     ...(fillModes ? { fillModes } : {}),
     ...(textureRefs ? { textureRefs } : {}),
     animateInEditor: data.animateInEditor !== false
   };
+}
+
+/**
+ * Convierte segmentos sólidos de paredes de mundo (px) a coordenadas de la máscara de líquidos.
+ */
+export function convertSolidSegmentsToLiquidMaskCoords(
+  segments: readonly SolidSegment[],
+  cols: number,
+  rows: number,
+  pixelsPerGrid: number,
+  maskWidth: number,
+  maskHeight: number
+): SolidSegment[] {
+  const mapW = Math.max(1, cols * pixelsPerGrid);
+  const mapH = Math.max(1, rows * pixelsPerGrid);
+  const sx = maskWidth / mapW;
+  const sy = maskHeight / mapH;
+  return segments.map((s) => ({
+    p1: { x: s.p1.x * sx, y: s.p1.y * sy },
+    p2: { x: s.p2.x * sx, y: s.p2.y * sy }
+  }));
+}
+
+function segmentsCrossStrict(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number
+): boolean {
+  const rX = bx - ax;
+  const rY = by - ay;
+  const sX = dx - cx;
+  const sY = dy - cy;
+  const denom = rX * sY - rY * sX;
+  if (Math.abs(denom) < 1e-8) return false;
+  const qpx = cx - ax;
+  const qpy = cy - ay;
+  const t = (qpx * sY - qpy * sX) / denom;
+  const u = (qpx * rY - qpy * rX) / denom;
+  return t > 1e-4 && t <= 1 && u >= -1e-4 && u <= 1 + 1e-4;
 }
 
 export function worldToLiquidMaskCoords(
@@ -194,35 +260,60 @@ export function worldToLiquidMaskCoords(
   };
 }
 
+function getMaskDictForPlacement(
+  data: EditorLiquidData,
+  placement: EditorLiquidPlacement,
+  createIfMissing: boolean
+): Partial<Record<EditorLiquidType, Uint8Array>> | undefined {
+  if (placement === 'above_floor') {
+    if (!data.aboveFloorMasks && createIfMissing) {
+      data.aboveFloorMasks = {};
+    }
+    return data.aboveFloorMasks;
+  }
+  return data.masks;
+}
+
 export function ensureLiquidMask(
   data: EditorLiquidData,
-  liquidType: EditorLiquidType
+  liquidType: EditorLiquidType,
+  placement: EditorLiquidPlacement = 'below_floor'
 ): Uint8Array {
   const total = Math.max(1, data.maskWidth * data.maskHeight);
-  let buf = data.masks[liquidType];
+  const dict = getMaskDictForPlacement(data, placement, true)!;
+  let buf = dict[liquidType];
   if (!buf || buf.length !== total) {
     buf = new Uint8Array(total);
-    data.masks[liquidType] = buf;
+    dict[liquidType] = buf;
   }
   return buf;
 }
 
-export function hasPaintedLiquidPixels(data: EditorLiquidData | undefined): boolean {
-  if (!data || !data.masks) return false;
-  for (const t of LIQUID_TYPES) {
-    const buf = data.masks[t];
-    if (!buf) continue;
-    for (let i = 0; i < buf.length; i++) {
-      if (buf[i] >= 64) return true;
+export function hasPaintedLiquidPixels(
+  data: EditorLiquidData | undefined,
+  placement?: EditorLiquidPlacement
+): boolean {
+  if (!data) return false;
+  const checkDict = (dict?: Partial<Record<EditorLiquidType, Uint8Array>>): boolean => {
+    if (!dict) return false;
+    for (const t of LIQUID_TYPES) {
+      const buf = dict[t];
+      if (!buf) continue;
+      for (let i = 0; i < buf.length; i++) {
+        if (buf[i] >= 64) return true;
+      }
     }
-  }
-  return false;
+    return false;
+  };
+  if (placement === 'below_floor') return checkDict(data.masks);
+  if (placement === 'above_floor') return checkDict(data.aboveFloorMasks);
+  return checkDict(data.masks) || checkDict(data.aboveFloorMasks);
 }
 
 /**
- * Suma (`mode: 'paint'`) o resta (`mode: 'erase'`) un disco binario limpio en `liquid.masks`,
- * con solo ~1 px de rampa en el perímetro para que el suavizado de contorno posterior
- * produzca curvas orgánicas y nítidas sin franjas difuminadas.
+ * Suma (`mode: 'paint'`) o resta (`mode: 'erase'`) un disco binario limpio en `liquid.masks`
+ * (o `liquid.aboveFloorMasks` si `placement === 'above_floor'`), recortando contra las paredes
+ * de visión cuando se proporciona `wallSegmentsInMaskCoords` ("Respetar paredes").
  */
 export function applyLiquidBrushStamp(
   data: EditorLiquidData,
@@ -242,15 +333,32 @@ export function applyLiquidBrushStamp(
   const maxY = Math.min(maskHeight - 1, Math.ceil(params.cy + outerR));
   if (minX > maxX || minY > maxY) return null;
 
+  const placement: EditorLiquidPlacement = params.placement ?? 'below_floor';
   const isErasing = params.mode === 'erase';
-  const targetBuf = isErasing ? null : ensureLiquidMask(data, params.liquidType);
+  const targetDict = getMaskDictForPlacement(data, placement, !isErasing);
+  const targetBuf = isErasing ? null : ensureLiquidMask(data, params.liquidType, placement);
+
+  const nearbyWalls: SolidSegment[] = [];
+  if (!isErasing && params.wallSegmentsInMaskCoords && params.wallSegmentsInMaskCoords.length > 0) {
+    for (const seg of params.wallSegmentsInMaskCoords) {
+      const sMinX = Math.min(seg.p1.x, seg.p2.x);
+      const sMaxX = Math.max(seg.p1.x, seg.p2.x);
+      const sMinY = Math.min(seg.p1.y, seg.p2.y);
+      const sMaxY = Math.max(seg.p1.y, seg.p2.y);
+      if (sMaxX < minX || sMinX > maxX + 1 || sMaxY < minY || sMinY > maxY + 1) continue;
+      nearbyWalls.push(seg);
+    }
+  }
+
   let modified = false;
 
   for (let y = minY; y <= maxY; y++) {
-    const dy = y + 0.5 - params.cy;
+    const py = y + 0.5;
+    const dy = py - params.cy;
     const rowOff = y * maskWidth;
     for (let x = minX; x <= maxX; x++) {
-      const dx = x + 0.5 - params.cx;
+      const px = x + 0.5;
+      const dx = px - params.cx;
       const dist = Math.hypot(dx, dy);
       if (dist > outerR) continue;
 
@@ -258,29 +366,46 @@ export function applyLiquidBrushStamp(
         dist <= innerR ? 1 : Math.max(0, Math.min(1, (outerR - dist) / (outerR - innerR)));
       if (cov <= 0) continue;
 
+      if (nearbyWalls.length > 0) {
+        let blocked = false;
+        for (let w = 0; w < nearbyWalls.length; w++) {
+          const seg = nearbyWalls[w];
+          if (segmentsCrossStrict(params.cx, params.cy, px, py, seg.p1.x, seg.p1.y, seg.p2.x, seg.p2.y)) {
+            blocked = true;
+            break;
+          }
+        }
+        if (blocked) continue;
+      }
+
       const idx = rowOff + x;
       if (isErasing) {
         const eraseTarget = Math.round(255 * (1 - cov));
-        for (const t of LIQUID_TYPES) {
-          const buf = data.masks[t];
-          if (!buf) continue;
-          const prev = buf[idx];
-          if (prev > eraseTarget) {
-            buf[idx] = cov >= 0.5 ? 0 : eraseTarget;
-            modified = true;
+        const dictsToErase = params.placement
+          ? [targetDict]
+          : [data.masks, data.aboveFloorMasks];
+        for (const dict of dictsToErase) {
+          if (!dict) continue;
+          for (const t of LIQUID_TYPES) {
+            const buf = dict[t];
+            if (!buf) continue;
+            const prev = buf[idx];
+            if (prev > eraseTarget) {
+              buf[idx] = cov >= 0.5 ? 0 : eraseTarget;
+              modified = true;
+            }
           }
         }
-      } else if (targetBuf) {
+      } else if (targetBuf && targetDict) {
         const paintVal = cov >= 0.5 ? 255 : Math.round(cov * 255);
         if (paintVal > targetBuf[idx]) {
           targetBuf[idx] = paintVal;
           modified = true;
         }
-        // Reemplazar limpiamente otros líquidos en el interior del trazo
         if (cov >= 0.5) {
           for (const t of LIQUID_TYPES) {
             if (t === params.liquidType) continue;
-            const other = data.masks[t];
+            const other = targetDict[t];
             if (other && other[idx] > 0) {
               other[idx] = 0;
               modified = true;
@@ -314,7 +439,9 @@ export function applyLiquidBrushStroke(
       liquidType: params.liquidType,
       hardness: params.hardness,
       opacity: params.opacity,
-      mode: params.mode
+      mode: params.mode,
+      placement: params.placement,
+      wallSegmentsInMaskCoords: params.wallSegmentsInMaskCoords
     });
     if (rect) {
       if (!dirty) {
@@ -519,12 +646,17 @@ export function renderLiquidToRgba(
   options?: {
     maskPxPerCell?: number;
     textures?: Partial<Record<EditorLiquidType, LiquidTextureSampler>>;
+    placement?: EditorLiquidPlacement;
   }
 ): Uint8ClampedArray {
   const { maskWidth, maskHeight } = data;
   const total = maskWidth * maskHeight;
   const rgba = outRgba && outRgba.length === total * 4 ? outRgba : new Uint8ClampedArray(total * 4);
   rgba.fill(0);
+
+  const placement: EditorLiquidPlacement = options?.placement ?? 'below_floor';
+  const sourceMasks = placement === 'above_floor' ? data.aboveFloorMasks : data.masks;
+  if (!sourceMasks) return rgba;
 
   const pxPerCell = Math.max(8, options?.maskPxPerCell ?? LIQUID_MASK_PX_PER_CELL);
   // Grosor de la línea oscura de orilla (~1.55 px de máscara => 2-4 px visuales)
@@ -540,7 +672,7 @@ export function renderLiquidToRgba(
   }> = [];
 
   for (const type of LIQUID_TYPES) {
-    const mask = data.masks?.[type];
+    const mask = sourceMasks[type];
     if (!mask || mask.length !== total) continue;
     let hasAny = false;
     for (let i = 0; i < total; i++) {

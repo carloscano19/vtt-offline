@@ -210,11 +210,15 @@ export type EditorLiquidType = 'water' | 'lava' | 'acid' | 'quicksand';
 
 export type EditorLiquidFillMode = 'color' | 'texture';
 
+export type EditorLiquidPlacement = 'below_floor' | 'above_floor';
+
 export interface EditorLiquidData {
   maskWidth: number;
   maskHeight: number;
-  /** Máscaras de opacidad (0..255 por píxel) por tipo de líquido. */
+  /** Máscaras de opacidad (0..255 por píxel) por tipo de líquido (bajo el suelo: ríos bajo puentes). */
   masks: Partial<Record<EditorLiquidType, Uint8Array>>;
+  /** Máscaras de líquido pintadas SOBRE el suelo (charcos, sangre, etc. encima de madera/baldosas). */
+  aboveFloorMasks?: Partial<Record<EditorLiquidType, Uint8Array>>;
   /** Modo de relleno por tipo de líquido: 'color' (por defecto) o 'texture'. */
   fillModes?: Partial<Record<EditorLiquidType, EditorLiquidFillMode>>;
   /** Textura de terreno o patrón elegida para rellenar cada tipo de líquido cuando fillMode === 'texture'. */
