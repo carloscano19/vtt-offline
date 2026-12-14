@@ -272,6 +272,10 @@ export interface EditorBaseImage {
 
 export type EditorRoofKind = 'polygon' | 'object';
 
+export type EditorRoofStyle = 'gable' | 'hip' | 'flat';
+
+export type EditorRoofMaterial = 'tiles' | 'slate' | 'thatch' | 'wood' | 'texture';
+
 export interface EditorRoofZone {
   id: string;
   name: string;
@@ -281,6 +285,12 @@ export interface EditorRoofZone {
   assetRef: EditorAssetRef;
   /** Color plano opcional (p. ej. `#6b3e2e`) cuando no se usa textura del pack o sobre mapas desde imagen. */
   fillColor?: string;
+  /** Estilo arquitectónico del generador de tejados ('gable' = dos aguas, 'hip' = cuatro aguas, 'flat' = plano). */
+  roofStyle?: EditorRoofStyle;
+  /** Material del generador ('tiles' = teja, 'slate' = pizarra, 'thatch' = paja, 'wood' = madera, 'texture' = textura del pack). */
+  roofMaterial?: EditorRoofMaterial;
+  /** Tono / color base del tejado generado (#rrggbb). */
+  roofColor?: string;
   /** Propiedades cuando `kind === 'object'`. */
   x?: number;
   y?: number;

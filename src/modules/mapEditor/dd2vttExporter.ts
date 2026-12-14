@@ -30,6 +30,7 @@ import {
   renderLiquidToRgba
 } from './liquidEngine';
 import { DEFAULT_LAYER_VISIBILITY } from './roofAndLayersEngine';
+import { renderGeneratedRoofToCanvas } from './roofGeneratorEngine';
 import { expandShapeToPolyline } from './shapeEditingEngine';
 import { getPolygonBounds } from './floorPatternHelpers';
 import { samplePathSpline } from './pathSplineEngine';
@@ -440,6 +441,7 @@ function drawTexturedPolylineStroke(
 async function renderSingleRoofCroppedPngBase64(
   roof: EditorRoofZone,
   scale: number,
+  pixelsPerGrid: number,
   folderHandles: Record<string, EditorDirectoryHandleLike | undefined>,
   imageCache: Map<string, HTMLImageElement | ImageBitmap | null>
 ): Promise<string | null> {
@@ -448,17 +450,15 @@ async function renderSingleRoofCroppedPngBase64(
   const wPx = Math.max(8, Math.ceil(bounds.width * scale));
   const hPx = Math.max(8, Math.ceil(bounds.height * scale));
 
-  const canvas = document.createElement('canvas');
-  canvas.width = wPx;
-  canvas.height = hPx;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-
-  ctx.clearRect(0, 0, wPx, hPx);
-  ctx.save();
-  ctx.globalAlpha = roof.opacity ?? 1;
-
   if (roof.kind === 'object' && hasValidAssetRef(roof.assetRef)) {
+    const canvas = document.createElement('canvas');
+    canvas.width = wPx;
+    canvas.height = hPx;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.clearRect(0, 0, wPx, hPx);
+    ctx.save();
+    ctx.globalAlpha = roof.opacity ?? 1;
     const img = await loadLocalAssetImage(roof.assetRef, folderHandles, imageCache);
     if (img) {
       const cx = ((roof.x ?? bounds.minX + bounds.width * 0.5) - bounds.minX) * scale;
@@ -471,9 +471,41 @@ async function renderSingleRoofCroppedPngBase64(
       ctx.restore();
       return stripDataUrlPrefix(canvas.toDataURL('image/png'));
     }
+    ctx.restore();
   }
 
-  // Recortar al contorno poligonal exacto
+  // Tejado poligonal: hornear con el generador de tejados (Dos aguas / Cuatro aguas / Plano + material o textura)
+  const texImg =
+    (roof.roofMaterial === 'texture' || (!roof.roofMaterial && hasValidAssetRef(roof.assetRef))) &&
+    hasValidAssetRef(roof.assetRef)
+      ? await loadLocalAssetImage(roof.assetRef, folderHandles, imageCache)
+      : null;
+
+  const generated = renderGeneratedRoofToCanvas(
+    {
+      ...roof,
+      roofMaterial: roof.roofMaterial ?? (texImg ? 'texture' : 'tiles'),
+      roofStyle: roof.roofStyle ?? (roof.roofMaterial ? 'gable' : 'flat')
+    },
+    {
+      pixelsPerGrid,
+      scale,
+      packTexture: (texImg as CanvasImageSource | null) ?? null
+    }
+  );
+  if (generated) {
+    return stripDataUrlPrefix(generated.canvas.toDataURL('image/png'));
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = wPx;
+  canvas.height = hPx;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.clearRect(0, 0, wPx, hPx);
+  ctx.save();
+  ctx.globalAlpha = roof.opacity ?? 1;
   ctx.beginPath();
   roof.contour.forEach((pt, idx) => {
     const lx = (pt.x - bounds.minX) * scale;
@@ -483,10 +515,6 @@ async function renderSingleRoofCroppedPngBase64(
   });
   ctx.closePath();
   ctx.clip();
-
-  const texImg = hasValidAssetRef(roof.assetRef)
-    ? await loadLocalAssetImage(roof.assetRef, folderHandles, imageCache)
-    : null;
   if (texImg) {
     fillTiledPattern(
       ctx,
@@ -841,6 +869,7 @@ export async function renderEditorMapForDd2vttExport(
       const pngB64 = await renderSingleRoofCroppedPngBase64(
         roof,
         scale,
+        effective.pixelsPerGrid,
         options.folderHandles,
         imageCache
       );

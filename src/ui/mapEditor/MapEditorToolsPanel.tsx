@@ -49,6 +49,11 @@ import { getLevelDefinition } from '../../modules/mapEditor/editorLevels';
 import type { ObjectBrushSettings } from '../../modules/mapEditor/objectBrushEngine';
 import { LIGHT_PRESETS } from '../../modules/mapEditor/lightEngine';
 import {
+  DEFAULT_ROOF_COLOR_BY_MATERIAL,
+  ROOF_MATERIAL_OPTIONS,
+  ROOF_STYLE_OPTIONS
+} from '../../modules/mapEditor/roofGeneratorEngine';
+import {
   hasPaintedLiquidPixels,
   LIQUID_PRESETS,
   LIQUID_TYPES
@@ -812,89 +817,182 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
               />
             ) : (
               <>
-                <div className="rounded-lg bg-slate-950/75 border border-slate-800 p-2 space-y-2">
-                  <div className="grid grid-cols-2 gap-1 text-[10px]">
-                    <button
-                      type="button"
-                      onClick={() => onChangeRoofSettings({ useFlatColor: false })}
-                      className={`py-1 px-2 rounded font-semibold cursor-pointer ${
-                        !roofSettings.useFlatColor
-                          ? 'bg-violet-600 text-white'
-                          : 'bg-slate-900 text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      Textura del pack
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onChangeRoofSettings({ useFlatColor: true })}
-                      className={`py-1 px-2 rounded font-semibold cursor-pointer ${
-                        roofSettings.useFlatColor
-                          ? 'bg-violet-600 text-white'
-                          : 'bg-slate-900 text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      Color plano
-                    </button>
-                  </div>
+                {(() => {
+                  const activeRoofStyle = selectedRoof?.roofStyle ?? roofSettings.roofStyle ?? 'gable';
+                  const activeRoofMaterial =
+                    selectedRoof?.roofMaterial ?? roofSettings.roofMaterial ?? 'tiles';
+                  const activeRoofColor =
+                    selectedRoof?.roofColor ||
+                    selectedRoof?.fillColor ||
+                    roofSettings.roofColor ||
+                    DEFAULT_ROOF_COLOR_BY_MATERIAL[activeRoofMaterial];
+                  const roofPackTextureAssets = [...terrainAssets, ...patternAssets];
 
-                  {roofSettings.useFlatColor && (
-                    <div className="flex items-center justify-between gap-2 pt-0.5">
-                      <div className="flex items-center gap-1">
-                        {(['#6b3e2e', '#475569', '#6b4423', '#3f6212'] as const).map((hex) => (
-                          <button
-                            key={hex}
-                            type="button"
-                            onClick={() => {
-                              if (selectedRoof && onUpdateSelectedRoof) {
-                                onUpdateSelectedRoof({ fillColor: hex });
-                              }
-                              onChangeRoofSettings({ fillColor: hex, useFlatColor: true });
-                            }}
-                            style={{ backgroundColor: hex }}
-                            aria-label={`Color de tejado ${hex}`}
-                            className={`w-5 h-5 rounded-full border cursor-pointer ${
-                              (roofSettings.fillColor || '#6b3e2e') === hex
-                                ? 'border-white ring-2 ring-violet-400'
-                                : 'border-slate-600'
-                            }`}
-                          />
-                        ))}
+                  return (
+                    <>
+                      <div className="rounded-lg bg-slate-950/75 border border-slate-800 p-2.5 space-y-2.5">
+                        {/* Estilo: Dos aguas / Cuatro aguas / Plano */}
+                        <div className="space-y-1">
+                          <div className="text-[10px] font-bold text-violet-300 uppercase tracking-wide">
+                            Estilo del tejado
+                          </div>
+                          <div className="grid grid-cols-3 gap-1">
+                            {ROOF_STYLE_OPTIONS.map((st) => {
+                              const active = activeRoofStyle === st.id;
+                              return (
+                                <button
+                                  key={st.id}
+                                  type="button"
+                                  title={st.description}
+                                  onClick={() => {
+                                    if (selectedRoof && onUpdateSelectedRoof) {
+                                      onUpdateSelectedRoof({ roofStyle: st.id });
+                                    }
+                                    onChangeRoofSettings({ roofStyle: st.id });
+                                  }}
+                                  className={`py-1.5 px-1 rounded-md border text-[10px] font-semibold cursor-pointer transition-colors ${
+                                    active
+                                      ? 'bg-violet-600/45 border-violet-400 text-white'
+                                      : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                                  }`}
+                                >
+                                  {st.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Material: Teja / Pizarra / Paja / Madera / Textura pack */}
+                        <div className="space-y-1">
+                          <div className="text-[10px] font-bold text-violet-300 uppercase tracking-wide">
+                            Material
+                          </div>
+                          <div className="grid grid-cols-3 gap-1">
+                            {ROOF_MATERIAL_OPTIONS.map((mat) => {
+                              const active = activeRoofMaterial === mat.id;
+                              return (
+                                <button
+                                  key={mat.id}
+                                  type="button"
+                                  onClick={() => {
+                                    const nextColor = DEFAULT_ROOF_COLOR_BY_MATERIAL[mat.id];
+                                    if (selectedRoof && onUpdateSelectedRoof) {
+                                      onUpdateSelectedRoof({
+                                        roofMaterial: mat.id,
+                                        roofColor: nextColor,
+                                        fillColor: mat.id === 'texture' ? undefined : nextColor
+                                      });
+                                    }
+                                    onChangeRoofSettings({
+                                      roofMaterial: mat.id,
+                                      roofColor: nextColor,
+                                      fillColor: nextColor,
+                                      useFlatColor: mat.id !== 'texture'
+                                    });
+                                  }}
+                                  className={`py-1 px-1.5 rounded-md border text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                                    active
+                                      ? 'bg-violet-600/45 border-violet-400 text-white'
+                                      : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+                                  }`}
+                                >
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-full border border-white/30 shrink-0"
+                                    style={{ backgroundColor: mat.defaultColor }}
+                                  />
+                                  <span className="truncate">{mat.label}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Selector de color / tono */}
+                        {activeRoofMaterial !== 'texture' && (
+                          <div className="flex items-center justify-between gap-2 pt-0.5">
+                            <span className="text-[10px] text-slate-300 font-semibold">Color / tono</span>
+                            <div className="flex items-center gap-1">
+                              {(['#b84a2d', '#475569', '#c4a259', '#7c5338', '#3f6212'] as const).map(
+                                (hex) => (
+                                  <button
+                                    key={hex}
+                                    type="button"
+                                    onClick={() => {
+                                      if (selectedRoof && onUpdateSelectedRoof) {
+                                        onUpdateSelectedRoof({ roofColor: hex, fillColor: hex });
+                                      }
+                                      onChangeRoofSettings({ roofColor: hex, fillColor: hex });
+                                    }}
+                                    style={{ backgroundColor: hex }}
+                                    aria-label={`Tono de tejado ${hex}`}
+                                    className={`w-4 h-4 rounded-full border cursor-pointer ${
+                                      activeRoofColor.toLowerCase() === hex
+                                        ? 'border-white ring-2 ring-violet-400'
+                                        : 'border-slate-600'
+                                    }`}
+                                  />
+                                )
+                              )}
+                              <input
+                                type="color"
+                                aria-label="Selector de color del tejado"
+                                value={activeRoofColor.slice(0, 7)}
+                                onChange={(e) => {
+                                  if (selectedRoof && onUpdateSelectedRoof) {
+                                    onUpdateSelectedRoof({
+                                      roofColor: e.target.value,
+                                      fillColor: e.target.value
+                                    });
+                                  }
+                                  onChangeRoofSettings({
+                                    roofColor: e.target.value,
+                                    fillColor: e.target.value
+                                  });
+                                }}
+                                className="w-7 h-5 rounded border border-slate-700 bg-slate-900 cursor-pointer"
+                              />
+                            </div>
+                          </div>
+                        )}
                       </div>
-                      <input
-                        type="color"
-                        aria-label="Color plano del tejado"
-                        value={
-                          (selectedRoof?.fillColor || roofSettings.fillColor || '#6b3e2e').slice(
-                            0,
-                            7
-                          )
-                        }
-                        onChange={(e) => {
-                          if (selectedRoof && onUpdateSelectedRoof) {
-                            onUpdateSelectedRoof({ fillColor: e.target.value });
-                          }
-                          onChangeRoofSettings({ fillColor: e.target.value, useFlatColor: true });
-                        }}
-                        className="w-8 h-6 rounded border border-slate-700 bg-slate-900 cursor-pointer"
-                      />
-                    </div>
-                  )}
-                </div>
 
-                {!roofSettings.useFlatColor && (
-                  <ContextualAssetGrid
-                    title="Texturas para zonas de tejado"
-                    assets={patternAssets}
-                    toolType="pattern"
-                    folderHandles={folderHandles}
-                    selectedRefs={roofSettings.assetRef ? [roofSettings.assetRef] : []}
-                    onSelectAsset={(asset) => onPickRoofTextureAsset?.(asset)}
-                    onOpenAdvancedLibrary={onOpenAdvancedLibrary}
-                    emptyHint="Elige una textura de tejas/paja/madera o cambia arriba a Color plano."
-                    maxHeightClass="max-h-48"
-                  />
-                )}
+                      {activeRoofMaterial === 'texture' && (
+                        <ContextualAssetGrid
+                          title="Textura del pack (Terreno / Patrón)"
+                          assets={roofPackTextureAssets}
+                          toolType="pattern"
+                          folderHandles={folderHandles}
+                          selectedRefs={
+                            selectedRoof?.assetRef
+                              ? [selectedRoof.assetRef]
+                              : roofSettings.assetRef
+                              ? [roofSettings.assetRef]
+                              : []
+                          }
+                          onSelectAsset={(asset) => {
+                            if (selectedRoof && onUpdateSelectedRoof) {
+                              onUpdateSelectedRoof({
+                                roofMaterial: 'texture',
+                                assetRef: {
+                                  folderId: asset.folderId,
+                                  relativePath: asset.relativePath,
+                                  name: asset.cleanName
+                                },
+                                fillColor: undefined
+                              });
+                            }
+                            onPickRoofTextureAsset?.(asset);
+                            onChangeRoofSettings({ roofMaterial: 'texture', useFlatColor: false });
+                          }}
+                          onOpenAdvancedLibrary={onOpenAdvancedLibrary}
+                          emptyHint="Conecta un pack con texturas de Terreno o Patrones."
+                          maxHeightClass="max-h-44"
+                        />
+                      )}
+                    </>
+                  );
+                })()}
               </>
             )}
 
@@ -1515,15 +1613,60 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                       : 'Haz clic en los vértices y cierra en el 1.er punto (o doble clic / Enter) para crear suelo + paredes cerradas.'}
                   </p>
                   {onToggleRoomCreateRoof && (
-                    <label className="flex items-center gap-2 px-2 py-1.5 rounded-lg bg-violet-950/40 border border-violet-500/40 text-[11px] text-violet-100 cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={roomCreateRoof}
-                        onChange={(e) => onToggleRoomCreateRoof(e.target.checked)}
-                        className="accent-violet-400"
-                      />
-                      <span>Crear también tejado con esta forma</span>
-                    </label>
+                    <div className="space-y-1.5 rounded-lg bg-violet-950/40 border border-violet-500/40 p-2">
+                      <label className="flex items-center gap-2 text-[11px] text-violet-100 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={roomCreateRoof}
+                          onChange={(e) => onToggleRoomCreateRoof(e.target.checked)}
+                          className="accent-violet-400"
+                        />
+                        <span>Crear también tejado con esta forma</span>
+                      </label>
+                      {roomCreateRoof && roofSettings && onChangeRoofSettings && (
+                        <div className="space-y-1.5 pt-1 border-t border-violet-500/30">
+                          <div className="grid grid-cols-3 gap-1">
+                            {ROOF_STYLE_OPTIONS.map((st) => (
+                              <button
+                                key={st.id}
+                                type="button"
+                                onClick={() => onChangeRoofSettings({ roofStyle: st.id })}
+                                className={`py-1 px-1 rounded border text-[9px] font-semibold cursor-pointer ${
+                                  (roofSettings.roofStyle ?? 'gable') === st.id
+                                    ? 'bg-violet-600 border-violet-300 text-white'
+                                    : 'bg-slate-900/80 border-slate-700 text-slate-300 hover:text-white'
+                                }`}
+                              >
+                                {st.label}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="grid grid-cols-5 gap-1">
+                            {ROOF_MATERIAL_OPTIONS.map((mat) => (
+                              <button
+                                key={mat.id}
+                                type="button"
+                                title={mat.label}
+                                onClick={() =>
+                                  onChangeRoofSettings({
+                                    roofMaterial: mat.id,
+                                    roofColor: DEFAULT_ROOF_COLOR_BY_MATERIAL[mat.id],
+                                    fillColor: DEFAULT_ROOF_COLOR_BY_MATERIAL[mat.id]
+                                  })
+                                }
+                                className={`py-1 px-0.5 rounded border text-[9px] font-semibold truncate cursor-pointer ${
+                                  (roofSettings.roofMaterial ?? 'tiles') === mat.id
+                                    ? 'bg-violet-600 border-violet-300 text-white'
+                                    : 'bg-slate-900/80 border-slate-700 text-slate-300 hover:text-white'
+                                }`}
+                              >
+                                {mat.id === 'texture' ? 'Pack' : mat.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   )}
                 </div>
 

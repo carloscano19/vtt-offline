@@ -14,6 +14,8 @@ import type {
   EditorLayerVisibility,
   EditorLayerVisibilityKey,
   EditorPoint2D,
+  EditorRoofMaterial,
+  EditorRoofStyle,
   EditorRoofZone
 } from '../../types/mapEditor';
 
@@ -105,6 +107,9 @@ export function createPolygonRoofZone(options: {
   points: readonly EditorPoint2D[];
   assetRef: EditorAssetRef;
   fillColor?: string;
+  roofStyle?: EditorRoofStyle;
+  roofMaterial?: EditorRoofMaterial;
+  roofColor?: string;
   name?: string;
   rotationDeg?: number;
   scale?: number;
@@ -114,6 +119,10 @@ export function createPolygonRoofZone(options: {
 }): EditorRoofZone | null {
   if (!options.points || options.points.length < 3) return null;
   const contour = options.points.map((p) => ({ x: p.x, y: p.y }));
+  const hasTextureRef = Boolean(options.assetRef.folderId && options.assetRef.relativePath);
+  const resolvedMaterial: EditorRoofMaterial =
+    options.roofMaterial ?? (hasTextureRef ? 'texture' : 'tiles');
+  const resolvedStyle: EditorRoofStyle = options.roofStyle ?? 'gable';
   return {
     id: `ed_roof_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     name: options.name?.trim() || options.assetRef.name || 'Tejado',
@@ -125,6 +134,9 @@ export function createPolygonRoofZone(options: {
       ...(options.assetRef.name ? { name: options.assetRef.name } : {})
     },
     ...(options.fillColor?.trim() ? { fillColor: options.fillColor.trim() } : {}),
+    roofStyle: resolvedStyle,
+    roofMaterial: resolvedMaterial,
+    ...(options.roofColor?.trim() ? { roofColor: options.roofColor.trim() } : {}),
     rotationDeg: Number.isFinite(options.rotationDeg) ? options.rotationDeg! : 0,
     scale: Number.isFinite(options.scale) && options.scale! > 0 ? options.scale! : 1,
     opacity: Number.isFinite(options.opacity) ? Math.max(0.15, Math.min(1, options.opacity!)) : 1,

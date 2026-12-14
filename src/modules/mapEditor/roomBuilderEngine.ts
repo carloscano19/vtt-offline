@@ -11,6 +11,8 @@
 import type {
   EditorAssetRef,
   EditorPoint2D,
+  EditorRoofMaterial,
+  EditorRoofStyle,
   EditorRoofZone,
   EditorWallKind,
   EditorWallShape,
@@ -35,6 +37,9 @@ export interface CreateRoomOptions {
   createRoof?: boolean;
   roofAssetRef?: EditorAssetRef | null;
   roofFillColor?: string;
+  roofStyle?: EditorRoofStyle;
+  roofMaterial?: EditorRoofMaterial;
+  roofColor?: string;
   roofRotationDeg?: number;
   roofScale?: number;
   roofOpacity?: number;
@@ -123,11 +128,16 @@ export function createRoomFloorAndWalls(options: CreateRoomOptions): CreatedRoom
 
   let roof: EditorRoofZone | null = null;
   if (options.createRoof) {
-    const useRoofTex = hasValidRef(options.roofAssetRef);
+    const useRoofTex =
+      (options.roofMaterial === 'texture' || !options.roofMaterial) &&
+      hasValidRef(options.roofAssetRef);
     roof = createPolygonRoofZone({
       points: cleanPoints,
       assetRef: useRoofTex ? options.roofAssetRef! : { folderId: '', relativePath: '' },
-      fillColor: useRoofTex ? undefined : options.roofFillColor || '#6b3e2e',
+      fillColor: useRoofTex ? undefined : options.roofFillColor || '#b84a2d',
+      roofStyle: options.roofStyle ?? 'gable',
+      roofMaterial: options.roofMaterial ?? (useRoofTex ? 'texture' : 'tiles'),
+      roofColor: options.roofColor || options.roofFillColor || '#b84a2d',
       rotationDeg: options.roofRotationDeg ?? 0,
       scale: options.roofScale ?? 1,
       opacity: options.roofOpacity ?? 1,

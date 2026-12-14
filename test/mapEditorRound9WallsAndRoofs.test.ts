@@ -11,6 +11,15 @@ import { parseUVTT } from '../src/modules/import/uvttParser';
 import { createEditorMapDocument } from '../src/modules/mapEditor/editorMapStorage';
 import { createEditorWallShape } from '../src/modules/mapEditor/wallAndPortalEngine';
 import { buildDd2vttDocument } from '../src/modules/mapEditor/dd2vttExporter';
+import {
+  buildRoofGeometry,
+  DEFAULT_ROOF_COLOR_BY_MATERIAL,
+  isPolygonConvex
+} from '../src/modules/mapEditor/roofGeneratorEngine';
+import {
+  createPolygonRoofZone,
+  updateRoofZoneProperties
+} from '../src/modules/mapEditor/roofAndLayersEngine';
 
 describe('Ronda 9 — Punto 1: Tipos de pared (wall / low / window) en Editor y VTT', () => {
   it('visión y luz atraviesan paredes "low" y "window", pero el movimiento queda bloqueado por los tres tipos', () => {
@@ -199,5 +208,118 @@ describe('Ronda 9 — Punto 1: Tipos de pared (wall / low / window) en Editor y 
     expect(parsed.mapData.walls.filter((w) => !w.kind || w.kind === 'wall')).toHaveLength(1);
     expect(parsed.mapData.walls.filter((w) => w.kind === 'low')).toHaveLength(1);
     expect(parsed.mapData.walls.filter((w) => w.kind === 'window')).toHaveLength(1);
+  });
+});
+
+describe('Ronda 9 — Punto 2: Generador procedural de tejados', () => {
+  it('tejado a dos aguas (gable) coloca la cumbrera en el eje largo y da distinto brillo a sus dos caras', () => {
+    // Rectángulo horizontal 400×200 (lado largo = X)
+    const horizRect = [
+      { x: 0, y: 0 },
+      { x: 400, y: 0 },
+      { x: 400, y: 200 },
+      { x: 0, y: 200 }
+    ];
+    const gHoriz = buildRoofGeometry(horizRect, 'gable');
+    expect(gHoriz.effectiveStyle).toBe('gable');
+    expect(gHoriz.faces).toHaveLength(2);
+    expect(gHoriz.ridgeSegments).toHaveLength(1);
+    // Cumbrera horizontal a y=100, longitud 400
+    const [r0, r1] = gHoriz.ridgeSegments[0];
+    expect(Math.abs(r1.y - r0.y)).toBeLessThan(0.01);
+    expect(Math.abs(r1.x - r0.x)).toBeCloseTo(400, 1);
+    expect(r0.y).toBeCloseTo(100, 1);
+
+    // Caras con distinto brillo bajo luz fija desde arriba-izquierda (cara norte > cara sur)
+    const [fA, fB] = gHoriz.faces;
+    expect(Math.abs(fA.shadeFactor - fB.shadeFactor)).toBeGreaterThan(0.2);
+    expect(Math.max(fA.shadeFactor, fB.shadeFactor)).toBeGreaterThan(1.05);
+    expect(Math.min(fA.shadeFactor, fB.shadeFactor)).toBeLessThan(0.95);
+
+    // Rectángulo vertical 200×400 (lado largo = Y)
+    const vertRect = [
+      { x: 0, y: 0 },
+      { x: 200, y: 0 },
+      { x: 200, y: 400 },
+      { x: 0, y: 400 }
+    ];
+    const gVert = buildRoofGeometry(vertRect, 'gable');
+    expect(gVert.ridgeSegments).toHaveLength(1);
+    const [vr0, vr1] = gVert.ridgeSegments[0];
+    expect(Math.abs(vr1.x - vr0.x)).toBeLessThan(0.01);
+    expect(Math.abs(vr1.y - vr0.y)).toBeCloseTo(400, 1);
+    expect(vr0.x).toBeCloseTo(100, 1);
+  });
+
+  it('cuatro aguas (hip) genera 4 caras y 4 limatesas; polígonos convexos aproximan hip y no convexos caen a plano', () => {
+    const rect = [
+      { x: 0, y: 0 },
+      { x: 400, y: 0 },
+      { x: 400, y: 200 },
+      { x: 0, y: 200 }
+    ];
+    const hip = buildRoofGeometry(rect, 'hip');
+    expect(hip.effectiveStyle).toBe('hip');
+    expect(hip.faces).toHaveLength(4);
+    expect(hip.ridgeSegments).toHaveLength(1);
+    expect(hip.hipSegments).toHaveLength(4);
+
+    // Pentágono convexo -> cuatro aguas aproximado (5 caras hacia el centro)
+    const pentagon = [
+      { x: 100, y: 0 },
+      { x: 200, y: 70 },
+      { x: 160, y: 190 },
+      { x: 40, y: 190 },
+      { x: 0, y: 70 }
+    ];
+    expect(isPolygonConvex(pentagon)).toBe(true);
+    const pentRoof = buildRoofGeometry(pentagon, 'hip');
+    expect(pentRoof.effectiveStyle).toBe('hip');
+    expect(pentRoof.faces).toHaveLength(5);
+    expect(pentRoof.hipSegments).toHaveLength(5);
+
+    // Polígono en L (no convexo) -> cae a plano
+    const lShape = [
+      { x: 0, y: 0 },
+      { x: 300, y: 0 },
+      { x: 300, y: 100 },
+      { x: 100, y: 100 },
+      { x: 100, y: 300 },
+      { x: 0, y: 300 }
+    ];
+    expect(isPolygonConvex(lShape)).toBe(false);
+    const lRoof = buildRoofGeometry(lShape, 'gable');
+    expect(lRoof.effectiveStyle).toBe('flat');
+    expect(lRoof.faces).toHaveLength(1);
+  });
+
+  it('permite cambiar estilo, material y tono de un tejado ya creado conservando su contorno', () => {
+    const contour = [
+      { x: 50, y: 50 },
+      { x: 350, y: 50 },
+      { x: 350, y: 250 },
+      { x: 50, y: 250 }
+    ];
+    const roof = createPolygonRoofZone({
+      points: contour,
+      assetRef: { folderId: '', relativePath: '' },
+      roofStyle: 'gable',
+      roofMaterial: 'tiles',
+      roofColor: DEFAULT_ROOF_COLOR_BY_MATERIAL.tiles
+    });
+    expect(roof).not.toBeNull();
+    expect(roof!.roofStyle).toBe('gable');
+    expect(roof!.roofMaterial).toBe('tiles');
+
+    const updated = updateRoofZoneProperties(roof!, {
+      roofStyle: 'hip',
+      roofMaterial: 'slate',
+      roofColor: DEFAULT_ROOF_COLOR_BY_MATERIAL.slate
+    });
+    expect(updated.id).toBe(roof!.id);
+    expect(updated.roofStyle).toBe('hip');
+    expect(updated.roofMaterial).toBe('slate');
+    expect(updated.roofColor).toBe(DEFAULT_ROOF_COLOR_BY_MATERIAL.slate);
+    expect(updated.contour).toEqual(contour);
   });
 });

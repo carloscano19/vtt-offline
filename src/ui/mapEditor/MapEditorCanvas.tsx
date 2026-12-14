@@ -134,6 +134,7 @@ import {
   translateRoofZone,
   updateRoofZoneProperties
 } from '../../modules/mapEditor/roofAndLayersEngine';
+import { renderGeneratedRoofToCanvas } from '../../modules/mapEditor/roofGeneratorEngine';
 import {
   BaseImageRuntimeController,
   type DecodedBaseImagePayload
@@ -288,6 +289,9 @@ export interface RoofDraftSettings {
   objectAssetRef: EditorAssetRef | null;
   fillColor?: string;
   useFlatColor?: boolean;
+  roofStyle?: import('../../types/mapEditor').EditorRoofStyle;
+  roofMaterial?: import('../../types/mapEditor').EditorRoofMaterial;
+  roofColor?: string;
   rotationDeg: number;
   scale: number;
   opacity: number;
@@ -4373,7 +4377,34 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             holder.addChild(shadowGfx);
           }
 
-          if (tex && !roof.fillColor) {
+          const packTexSource =
+            tex && (roof.roofMaterial === 'texture' || (!roof.roofMaterial && !roof.fillColor))
+              ? ((tex.source?.resource as CanvasImageSource | undefined) ?? null)
+              : null;
+
+          const maxDim = Math.max(bounds.width, bounds.height);
+          const renderScale = Math.min(1, 1024 / Math.max(1, maxDim));
+          const generated = renderGeneratedRoofToCanvas(
+            {
+              ...roof,
+              roofMaterial: roof.roofMaterial ?? (packTexSource ? 'texture' : 'tiles'),
+              roofStyle: roof.roofStyle ?? (roof.roofMaterial ? 'gable' : 'flat')
+            },
+            {
+              pixelsPerGrid: mapDoc.pixelsPerGrid,
+              scale: renderScale,
+              packTexture: packTexSource
+            }
+          );
+
+          if (generated) {
+            const genTex = Texture.from(generated.canvas);
+            const spr = new Sprite(genTex);
+            spr.position.set(generated.minX, generated.minY);
+            spr.width = generated.widthWorld;
+            spr.height = generated.heightWorld;
+            holder.addChild(spr);
+          } else if (tex && !roof.fillColor) {
             const tiling = new TilingSprite({
               texture: tex,
               width: bounds.width,
@@ -4819,11 +4850,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         }
         if (roofPolyDraftRef.current.length >= 3) {
           const rs = roofSettingsRef.current;
-          const useFlat = Boolean(rs.useFlatColor || !hasExpectedTextureAsset(rs.assetRef));
+          const useTex = rs.roofMaterial === 'texture' && hasExpectedTextureAsset(rs.assetRef);
           const created = createPolygonRoofZone({
             points: roofPolyDraftRef.current,
-            assetRef: !useFlat && rs.assetRef ? rs.assetRef : { folderId: '', relativePath: '' },
-            fillColor: useFlat ? rs.fillColor || '#6b3e2e' : undefined,
+            assetRef: useTex && rs.assetRef ? rs.assetRef : { folderId: '', relativePath: '' },
+            fillColor: useTex ? undefined : rs.roofColor || rs.fillColor || '#b84a2d',
+            roofStyle: rs.roofStyle ?? 'gable',
+            roofMaterial: rs.roofMaterial ?? 'tiles',
+            roofColor: rs.roofColor || rs.fillColor || '#b84a2d',
             rotationDeg: rs.rotationDeg,
             scale: rs.scale,
             opacity: rs.opacity,
@@ -4850,8 +4884,11 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             wallKind: ws.kind ?? 'wall',
             isBaseImageMap: Boolean(mapDocRef.current.baseImage),
             createRoof: roomCreateRoofRef.current,
-            roofAssetRef: rs.useFlatColor ? null : rs.assetRef,
-            roofFillColor: rs.fillColor || '#6b3e2e',
+            roofAssetRef: rs.roofMaterial === 'texture' ? rs.assetRef : null,
+            roofFillColor: rs.roofColor || rs.fillColor || '#b84a2d',
+            roofStyle: rs.roofStyle ?? 'gable',
+            roofMaterial: rs.roofMaterial ?? 'tiles',
+            roofColor: rs.roofColor || rs.fillColor || '#b84a2d',
             roofRotationDeg: rs.rotationDeg,
             roofScale: rs.scale,
             roofOpacity: rs.opacity,
@@ -5688,11 +5725,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         const closeR = Math.max(18, 18 / Math.max(0.05, cameraRef.current.zoom));
         if (Math.hypot(world.x - pts[0].x, world.y - pts[0].y) <= closeR) {
           const rs = roofSettingsRef.current;
-          const useFlat = Boolean(rs.useFlatColor || !hasExpectedTextureAsset(rs.assetRef));
+          const useTex = rs.roofMaterial === 'texture' && hasExpectedTextureAsset(rs.assetRef);
           const created = createPolygonRoofZone({
             points: pts,
-            assetRef: !useFlat && rs.assetRef ? rs.assetRef : { folderId: '', relativePath: '' },
-            fillColor: useFlat ? rs.fillColor || '#6b3e2e' : undefined,
+            assetRef: useTex && rs.assetRef ? rs.assetRef : { folderId: '', relativePath: '' },
+            fillColor: useTex ? undefined : rs.roofColor || rs.fillColor || '#b84a2d',
+            roofStyle: rs.roofStyle ?? 'gable',
+            roofMaterial: rs.roofMaterial ?? 'tiles',
+            roofColor: rs.roofColor || rs.fillColor || '#b84a2d',
             rotationDeg: rs.rotationDeg,
             scale: rs.scale,
             opacity: rs.opacity,
@@ -6030,8 +6070,11 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             wallKind: ws.kind ?? 'wall',
             isBaseImageMap: Boolean(doc.baseImage),
             createRoof: roomCreateRoofRef.current,
-            roofAssetRef: rs.useFlatColor ? null : rs.assetRef,
-            roofFillColor: rs.fillColor || '#6b3e2e',
+            roofAssetRef: rs.roofMaterial === 'texture' ? rs.assetRef : null,
+            roofFillColor: rs.roofColor || rs.fillColor || '#b84a2d',
+            roofStyle: rs.roofStyle ?? 'gable',
+            roofMaterial: rs.roofMaterial ?? 'tiles',
+            roofColor: rs.roofColor || rs.fillColor || '#b84a2d',
             roofRotationDeg: rs.rotationDeg,
             roofScale: rs.scale,
             roofOpacity: rs.opacity,
@@ -7149,8 +7192,11 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             wallKind: ws.kind ?? 'wall',
             isBaseImageMap: Boolean(mapDocRef.current.baseImage),
             createRoof: roomCreateRoofRef.current,
-            roofAssetRef: rs.useFlatColor ? null : rs.assetRef,
-            roofFillColor: rs.fillColor || '#6b3e2e',
+            roofAssetRef: rs.roofMaterial === 'texture' ? rs.assetRef : null,
+            roofFillColor: rs.roofColor || rs.fillColor || '#b84a2d',
+            roofStyle: rs.roofStyle ?? 'gable',
+            roofMaterial: rs.roofMaterial ?? 'tiles',
+            roofColor: rs.roofColor || rs.fillColor || '#b84a2d',
             roofRotationDeg: rs.rotationDeg,
             roofScale: rs.scale,
             roofOpacity: rs.opacity,
@@ -7173,11 +7219,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           }
         } else if (target === 'roof') {
           const rs = roofSettingsRef.current;
-          const useFlat = Boolean(rs.useFlatColor || !hasExpectedTextureAsset(rs.assetRef));
+          const useTex = rs.roofMaterial === 'texture' && hasExpectedTextureAsset(rs.assetRef);
           const created = createPolygonRoofZone({
             points: createRectanglePoints(x0, y0, x1, y1),
-            assetRef: !useFlat && rs.assetRef ? rs.assetRef : { folderId: '', relativePath: '' },
-            fillColor: useFlat ? rs.fillColor || '#6b3e2e' : undefined,
+            assetRef: useTex && rs.assetRef ? rs.assetRef : { folderId: '', relativePath: '' },
+            fillColor: useTex ? undefined : rs.roofColor || rs.fillColor || '#b84a2d',
+            roofStyle: rs.roofStyle ?? 'gable',
+            roofMaterial: rs.roofMaterial ?? 'tiles',
+            roofColor: rs.roofColor || rs.fillColor || '#b84a2d',
             rotationDeg: rs.rotationDeg,
             scale: rs.scale,
             opacity: rs.opacity,
@@ -7273,11 +7322,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         pts.pop();
       }
       const rs = roofSettingsRef.current;
-      const useFlat = Boolean(rs.useFlatColor || !hasExpectedTextureAsset(rs.assetRef));
+      const useTex = rs.roofMaterial === 'texture' && hasExpectedTextureAsset(rs.assetRef);
       const created = createPolygonRoofZone({
         points: pts,
-        assetRef: !useFlat && rs.assetRef ? rs.assetRef : { folderId: '', relativePath: '' },
-        fillColor: useFlat ? rs.fillColor || '#6b3e2e' : undefined,
+        assetRef: useTex && rs.assetRef ? rs.assetRef : { folderId: '', relativePath: '' },
+        fillColor: useTex ? undefined : rs.roofColor || rs.fillColor || '#b84a2d',
+        roofStyle: rs.roofStyle ?? 'gable',
+        roofMaterial: rs.roofMaterial ?? 'tiles',
+        roofColor: rs.roofColor || rs.fillColor || '#b84a2d',
         rotationDeg: rs.rotationDeg,
         scale: rs.scale,
         opacity: rs.opacity,
@@ -7312,8 +7364,11 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         wallKind: ws.kind ?? 'wall',
         isBaseImageMap: Boolean(doc.baseImage),
         createRoof: roomCreateRoofRef.current,
-        roofAssetRef: rs.useFlatColor ? null : rs.assetRef,
-        roofFillColor: rs.fillColor || '#6b3e2e',
+        roofAssetRef: rs.roofMaterial === 'texture' ? rs.assetRef : null,
+        roofFillColor: rs.roofColor || rs.fillColor || '#b84a2d',
+        roofStyle: rs.roofStyle ?? 'gable',
+        roofMaterial: rs.roofMaterial ?? 'tiles',
+        roofColor: rs.roofColor || rs.fillColor || '#b84a2d',
         roofRotationDeg: rs.rotationDeg,
         roofScale: rs.scale,
         roofOpacity: rs.opacity,
