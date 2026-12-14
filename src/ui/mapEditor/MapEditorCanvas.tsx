@@ -101,6 +101,13 @@ import {
   EditorWheelMode
 } from '../../modules/mapEditor/canvasWheelNavigation';
 import {
+  computeEditorGridStrokeStyle,
+  EditorGridPreferences,
+  EditorGridTone,
+  loadEditorGridPreferences,
+  saveEditorGridPreferences
+} from '../../modules/mapEditor/editorGridPreferences';
+import {
   clientToCanvasLocal,
   clientToWorldPoint
 } from '../../modules/mapEditor/canvasPointerProjection';
@@ -716,6 +723,12 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
   const [pixiReady, setPixiReady] = useState(false);
   const [zoomPercent, setZoomPercent] = useState(15);
+  const [gridPrefs, setGridPrefs] = useState<EditorGridPreferences>(() =>
+    loadEditorGridPreferences()
+  );
+  const updateGridPrefs = useCallback((partial: Partial<EditorGridPreferences>) => {
+    setGridPrefs(saveEditorGridPreferences(partial));
+  }, []);
   const [spacePressed, setSpacePressed] = useState(false);
   const [isPanning, setIsPanning] = useState(false);
   const [noWallHint, setNoWallHint] = useState<{ x: number; y: number; pinned: boolean } | null>(null);
@@ -3357,30 +3370,29 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     const grid = gridGfxRef.current;
     grid.clear();
     const darkSurface = isVoid || hasBaseTexture || Boolean(mapDoc.baseImage);
-    const majorColor = darkSurface ? 0xe2e8f0 : 0x334155;
-    const minorColor = darkSurface ? 0x94a3b8 : 0x64748b;
-    const majorAlpha = isVoid ? 0.32 : hasBaseTexture ? 0.36 : 0.42;
-    const minorAlpha = isVoid ? 0.18 : hasBaseTexture ? 0.22 : 0.26;
+    const gridStyle = computeEditorGridStrokeStyle(gridPrefs, Math.max(0.05, zoomPercent / 100));
     if (mapDoc.showGrid) {
       const step = mapDoc.pixelsPerGrid;
       for (let c = 1; c < mapDoc.cols; c++) {
         const x = c * step;
+        const isMajor = c % 5 === 0;
         grid.moveTo(x, 0);
         grid.lineTo(x, mapH);
         grid.stroke({
-          color: c % 5 === 0 ? majorColor : minorColor,
-          width: c % 5 === 0 ? 3.5 : 1.8,
-          alpha: c % 5 === 0 ? majorAlpha : minorAlpha
+          color: isMajor ? gridStyle.majorColor : gridStyle.minorColor,
+          width: isMajor ? gridStyle.majorWidthWorld : gridStyle.minorWidthWorld,
+          alpha: isMajor ? gridStyle.majorAlpha : gridStyle.minorAlpha
         });
       }
       for (let r = 1; r < mapDoc.rows; r++) {
         const y = r * step;
+        const isMajor = r % 5 === 0;
         grid.moveTo(0, y);
         grid.lineTo(mapW, y);
         grid.stroke({
-          color: r % 5 === 0 ? majorColor : minorColor,
-          width: r % 5 === 0 ? 3.5 : 1.8,
-          alpha: r % 5 === 0 ? majorAlpha : minorAlpha
+          color: isMajor ? gridStyle.majorColor : gridStyle.minorColor,
+          width: isMajor ? gridStyle.majorWidthWorld : gridStyle.minorWidthWorld,
+          alpha: isMajor ? gridStyle.majorAlpha : gridStyle.minorAlpha
         });
       }
     }
@@ -3412,7 +3424,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     mapDoc.baseImage,
     terrainRevision,
     textureReloadVersion,
-    syncVoidGridMask
+    syncVoidGridMask,
+    gridPrefs,
+    zoomPercent
   ]);
 
   // Sincronizar capa base "Imagen" (Mapa desde imagen local PNG/JPG/WEBP + buffer RGBA para la Varita)
@@ -8581,6 +8595,47 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             <GridIcon className="w-3.5 h-3.5" />
             <span>Cuadrícula</span>
           </button>
+
+          {mapDoc.showGrid && (
+            <div
+              className="flex items-center gap-1.5 bg-slate-950/80 border border-slate-700/80 rounded px-1.5 py-0.5 text-[10px]"
+              title="Intensidad y color de la cuadrícula (solo vista del editor; no se exporta)"
+            >
+              <label className="flex items-center gap-1 text-slate-300">
+                <span className="hidden 2xl:inline text-slate-400">Intensidad</span>
+                <input
+                  type="range"
+                  aria-label="Intensidad de cuadrícula"
+                  min={10}
+                  max={100}
+                  step={5}
+                  value={Math.round(gridPrefs.intensity * 100)}
+                  onChange={(e) => updateGridPrefs({ intensity: Number(e.target.value) / 100 })}
+                  className="w-16 h-1.5 accent-sky-400 cursor-pointer"
+                />
+                <span className="font-mono text-[10px] text-slate-300 w-7 text-right">
+                  {Math.round(gridPrefs.intensity * 100)}%
+                </span>
+              </label>
+              <div className="flex items-center gap-0.5 border-l border-slate-700/80 pl-1">
+                {(['dark', 'light'] as EditorGridTone[]).map((tone) => (
+                  <button
+                    key={tone}
+                    type="button"
+                    onClick={() => updateGridPrefs({ tone })}
+                    aria-pressed={gridPrefs.tone === tone}
+                    className={`px-1.5 py-0.5 rounded font-semibold cursor-pointer transition-colors ${
+                      gridPrefs.tone === tone
+                        ? 'bg-sky-600 text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {tone === 'dark' ? 'Oscura' : 'Clara'}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="w-[1px] h-4 bg-slate-700 mx-0.5" />
 
