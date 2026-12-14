@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { BrickWall, Copy, Crosshair, Eraser, MousePointer2, Paintbrush, RotateCw, Trash2 } from 'lucide-react';
+import { BrickWall, Copy, Crosshair, Eraser, MousePointer2, Paintbrush, RotateCcw, RotateCw, Trash2 } from 'lucide-react';
 import type { EditorAssetRecord } from '../../db/dexie';
 import type {
   EditorObjectInstance,
@@ -7,7 +7,11 @@ import type {
 } from '../../types/mapEditor';
 import type { EditorDirectoryHandleLike } from '../../modules/mapEditor/localAssetIndexer';
 import { filterObjectsForPropLevel } from '../../modules/mapEditor/editorLevels';
-import type { ObjectBrushSettings } from '../../modules/mapEditor/objectBrushEngine';
+import {
+  OBJECT_TONE_PRESETS,
+  type ObjectBrushSettings,
+  type ObjectToneValues
+} from '../../modules/mapEditor/objectBrushEngine';
 import type { MapEditorToolId } from './MapEditorCanvas';
 import { ContextualAssetGrid } from './ContextualAssetGrid';
 
@@ -24,6 +28,8 @@ export interface ObjectBrushPanelSectionProps {
   selectedObjectIds: readonly string[];
   onRotateSelectedObjects: (deltaDeg: number) => void;
   onScaleSelectedObject: (scale: number) => void;
+  onChangeSelectedObjectsTone?: (patch: Partial<ObjectToneValues>) => void;
+  onResetSelectedObjectsTone?: () => void;
   onToggleSelectedObjectsShadow: (castShadow: boolean) => void;
   onDuplicateSelectedObjects: () => void;
   onDeleteSelectedObjects: () => void;
@@ -44,6 +50,8 @@ export const ObjectBrushPanelSection: React.FC<ObjectBrushPanelSectionProps> = (
   selectedObjectIds,
   onRotateSelectedObjects,
   onScaleSelectedObject,
+  onChangeSelectedObjectsTone,
+  onResetSelectedObjectsTone,
   onToggleSelectedObjectsShadow,
   onDuplicateSelectedObjects,
   onDeleteSelectedObjects,
@@ -211,8 +219,9 @@ export const ObjectBrushPanelSection: React.FC<ObjectBrushPanelSectionProps> = (
         </p>
       </div>
 
-      {/* 3. Controles según modo: Pincel o Selección */}
-      {activeTool === 'object_select' && selectedObjects.length > 0 ? (
+      {/* 3. Controles según modo: Pincel o Selección (funciona en Editar y en Seleccionar V, individual o múltiple) */}
+      {(activeTool === 'object_select' || activeTool === 'universal_select') &&
+      selectedObjects.length > 0 ? (
         <div className="space-y-2.5 rounded-lg bg-slate-950/75 border border-sky-500/50 p-2.5">
           <div className="text-[10px] font-bold text-sky-300 uppercase">
             {selectedObjects.length === 1
@@ -220,10 +229,10 @@ export const ObjectBrushPanelSection: React.FC<ObjectBrushPanelSectionProps> = (
               : `${selectedObjects.length} objetos seleccionados`}
           </div>
 
-          {/* Giro rápido (Q / E) */}
+          {/* Giro rápido (Q / E) y tirador de rotación (Shift = 15°) */}
           <div className="space-y-1">
             <div className="flex justify-between text-[11px]">
-              <span className="text-slate-300">Girar (Q / E)</span>
+              <span className="text-slate-300">Girar (Q / E · Shift = 15°)</span>
               {singleSelected && (
                 <span className="font-mono text-sky-300">
                   {Math.round((((singleSelected.rotationRad * 180) / Math.PI) % 360 + 360) % 360)}°
@@ -245,25 +254,165 @@ export const ObjectBrushPanelSection: React.FC<ObjectBrushPanelSectionProps> = (
             </div>
           </div>
 
-          {/* Escala (cuando hay 1 objeto seleccionado) */}
-          {singleSelected && (
-            <div className="space-y-1">
-              <div className="flex justify-between text-[11px]">
-                <span className="text-slate-300">Escala</span>
-                <span className="font-mono text-sky-300">{singleSelected.scale.toFixed(2)}×</span>
+          {/* Escala (deslizador + campo numérico; funciona para 1 o varios objetos) */}
+          {(() => {
+            const refObj = singleSelected ?? selectedObjects[0];
+            const currentScale = refObj ? Math.round(refObj.scale * 100) / 100 : 1;
+            return (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-slate-300">Escala (Shift = proporción)</span>
+                  <input
+                    type="number"
+                    aria-label="Escala numérica del objeto seleccionado"
+                    min={0.15}
+                    max={6}
+                    step={0.05}
+                    value={currentScale}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      if (Number.isFinite(val) && val >= 0.15) {
+                        onScaleSelectedObject(val);
+                      }
+                    }}
+                    className="w-16 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 font-mono text-[11px] text-sky-300 text-right focus:outline-none focus:border-sky-400"
+                  />
+                </div>
+                <input
+                  type="range"
+                  aria-label="Escala del objeto seleccionado"
+                  min={0.2}
+                  max={4}
+                  step={0.05}
+                  value={Math.min(4, Math.max(0.2, currentScale))}
+                  onChange={(e) => onScaleSelectedObject(Number(e.target.value))}
+                  className="w-full accent-sky-500"
+                />
               </div>
-              <input
-                type="range"
-                aria-label="Escala del objeto seleccionado"
-                min={0.2}
-                max={4}
-                step={0.05}
-                value={singleSelected.scale}
-                onChange={(e) => onScaleSelectedObject(Number(e.target.value))}
-                className="w-full accent-sky-500"
-              />
-            </div>
-          )}
+            );
+          })()}
+
+          {/* Tono, Brillo y Saturación (individual o en grupo) + muestras rápidas */}
+          {onChangeSelectedObjectsTone && (() => {
+            const refObj = singleSelected ?? selectedObjects[0];
+            const hueDeg = refObj?.hueDeg ?? 0;
+            const brightnessPct = refObj?.brightnessPct ?? 0;
+            const saturationPct = refObj?.saturationPct ?? 0;
+            return (
+              <div className="space-y-2 pt-2 border-t border-slate-800/90">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-bold text-amber-300 uppercase">Tono</span>
+                  {onResetSelectedObjectsTone && (
+                    <button
+                      type="button"
+                      onClick={onResetSelectedObjectsTone}
+                      className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] text-slate-300 hover:text-white flex items-center gap-1 cursor-pointer"
+                      title="Restablecer tono, brillo y saturación a valores normales"
+                    >
+                      <RotateCcw className="w-2.5 h-2.5" />
+                      <span>Restablecer</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Muestras rápidas */}
+                <div className="flex flex-wrap gap-1">
+                  {OBJECT_TONE_PRESETS.map((preset) => {
+                    const isActive =
+                      hueDeg === preset.hueDeg &&
+                      brightnessPct === preset.brightnessPct &&
+                      saturationPct === preset.saturationPct;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() =>
+                          onChangeSelectedObjectsTone({
+                            hueDeg: preset.hueDeg,
+                            brightnessPct: preset.brightnessPct,
+                            saturationPct: preset.saturationPct
+                          })
+                        }
+                        className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold cursor-pointer transition-colors ${
+                          isActive
+                            ? 'bg-amber-600/45 border-amber-400 text-white'
+                            : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Deslizador Tono (hue) */}
+                <div className="space-y-0.5">
+                  <div className="flex justify-between text-[10px]">
+                    <span className="text-slate-300">Tono (Hue)</span>
+                    <span className="font-mono text-amber-300">
+                      {hueDeg > 0 ? `+${hueDeg}°` : `${hueDeg}°`}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Tono del objeto seleccionado"
+                    min={-180}
+                    max={180}
+                    step={2}
+                    value={hueDeg}
+                    onChange={(e) =>
+                      onChangeSelectedObjectsTone({ hueDeg: Number(e.target.value) })
+                    }
+                    className="w-full accent-amber-500"
+                  />
+                </div>
+
+                {/* Deslizador Brillo */}
+                <div className="space-y-0.5">
+                  <div className="flex justify-between text-[10px]">
+                    <span className="text-slate-300">Brillo</span>
+                    <span className="font-mono text-amber-300">
+                      {brightnessPct > 0 ? `+${brightnessPct}%` : `${brightnessPct}%`}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Brillo del objeto seleccionado"
+                    min={-60}
+                    max={60}
+                    step={2}
+                    value={brightnessPct}
+                    onChange={(e) =>
+                      onChangeSelectedObjectsTone({ brightnessPct: Number(e.target.value) })
+                    }
+                    className="w-full accent-amber-500"
+                  />
+                </div>
+
+                {/* Deslizador Saturación */}
+                <div className="space-y-0.5">
+                  <div className="flex justify-between text-[10px]">
+                    <span className="text-slate-300">Saturación</span>
+                    <span className="font-mono text-amber-300">
+                      {saturationPct > 0 ? `+${saturationPct}%` : `${saturationPct}%`}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Saturación del objeto seleccionado"
+                    min={-100}
+                    max={100}
+                    step={2}
+                    value={saturationPct}
+                    onChange={(e) =>
+                      onChangeSelectedObjectsTone({ saturationPct: Number(e.target.value) })
+                    }
+                    className="w-full accent-amber-500"
+                  />
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Sombra suave */}
           <label className="flex items-center gap-2 text-[11px] text-slate-200 cursor-pointer">
@@ -435,6 +584,26 @@ export const ObjectBrushPanelSection: React.FC<ObjectBrushPanelSectionProps> = (
               step={5}
               value={settings.sizeVariationPct}
               onChange={(e) => onChangeSettings({ sizeVariationPct: Number(e.target.value) })}
+              className="w-full accent-emerald-500"
+            />
+          </div>
+
+          {/* Variación de tono al sembrar (0-100 %) */}
+          <div className="space-y-1">
+            <div className="flex justify-between text-[11px]">
+              <span className="text-slate-300">Variación de tono</span>
+              <span className="font-mono text-emerald-300">
+                {Math.round(settings.toneVariationPct ?? 15)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              aria-label="Variación de tono al sembrar"
+              min={0}
+              max={100}
+              step={5}
+              value={settings.toneVariationPct ?? 15}
+              onChange={(e) => onChangeSettings({ toneVariationPct: Number(e.target.value) })}
               className="w-full accent-emerald-500"
             />
           </div>

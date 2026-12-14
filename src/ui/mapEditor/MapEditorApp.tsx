@@ -94,8 +94,11 @@ import {
   deleteObjectsByIds,
   duplicateObjects,
   ObjectBrushSettings,
-  rotateObjectsBy,
-  setObjectScale
+  type ObjectToneValues,
+  resetObjectsTone,
+  rotateObjectsAroundCenter,
+  setObjectsScale,
+  setObjectsTone
 } from '../../modules/mapEditor/objectBrushEngine';
 import {
   cropEditorMapToContent,
@@ -1621,7 +1624,7 @@ export const MapEditorApp: React.FC = () => {
 
   const handleRotateSelectedObjects = (deltaDeg: number) => {
     if (!mapDoc || selectedObjectIds.length === 0) return;
-    const next = rotateObjectsBy(
+    const next = rotateObjectsAroundCenter(
       mapDoc.objects || [],
       selectedObjectIds,
       (deltaDeg * Math.PI) / 180
@@ -1630,8 +1633,20 @@ export const MapEditorApp: React.FC = () => {
   };
 
   const handleScaleSelectedObject = (scale: number) => {
-    if (!mapDoc || selectedObjectIds.length !== 1) return;
-    const next = setObjectScale(mapDoc.objects || [], selectedObjectIds[0], scale);
+    if (!mapDoc || selectedObjectIds.length === 0) return;
+    const next = setObjectsScale(mapDoc.objects || [], selectedObjectIds, scale);
+    handleObjectsChange(next, true);
+  };
+
+  const handleChangeSelectedObjectsTone = (patch: Partial<ObjectToneValues>) => {
+    if (!mapDoc || selectedObjectIds.length === 0) return;
+    const next = setObjectsTone(mapDoc.objects || [], selectedObjectIds, patch);
+    handleObjectsChange(next, true);
+  };
+
+  const handleResetSelectedObjectsTone = () => {
+    if (!mapDoc || selectedObjectIds.length === 0) return;
+    const next = resetObjectsTone(mapDoc.objects || [], selectedObjectIds);
     handleObjectsChange(next, true);
   };
 
@@ -2566,6 +2581,8 @@ export const MapEditorApp: React.FC = () => {
             selectedObjectIds={selectedObjectIds}
             onRotateSelectedObjects={handleRotateSelectedObjects}
             onScaleSelectedObject={handleScaleSelectedObject}
+            onChangeSelectedObjectsTone={handleChangeSelectedObjectsTone}
+            onResetSelectedObjectsTone={handleResetSelectedObjectsTone}
             onToggleSelectedObjectsShadow={handleToggleSelectedObjectsShadow}
             onDuplicateSelectedObjects={handleDuplicateSelectedObjects}
             onDeleteSelectedObjects={handleDeleteSelectedObjects}

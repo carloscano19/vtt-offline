@@ -13,6 +13,7 @@ import type {
   EditorAssetRef,
   EditorLayerVisibility,
   EditorMapRecord,
+  EditorObjectInstance,
   EditorPoint2D,
   EditorRoofZone,
   SolidSegment
@@ -33,6 +34,11 @@ import { DEFAULT_LAYER_VISIBILITY } from './roofAndLayersEngine';
 import { renderGeneratedRoofToCanvas } from './roofGeneratorEngine';
 import { expandShapeToPolyline } from './shapeEditingEngine';
 import { getPolygonBounds } from './floorPatternHelpers';
+import {
+  applyToneToRgbaBuffer,
+  getObjectEffectiveScaleY,
+  hasCustomObjectTone
+} from './objectBrushEngine';
 import { samplePathSpline } from './pathSplineEngine';
 
 export const DD2VTT_MAX_RECOMMENDED_BYTES = 40 * 1024 * 1024; // 40 MB
@@ -552,6 +558,49 @@ function encodeCanvasBestFormatBase64(canvas: HTMLCanvasElement): string {
  * Renderiza el mapa completo (todas las capas visibles menos tejados) y cada tejado recortado
  * en PNG base64, y devuelve el `.dd2vtt` listo para descargar o añadir a la Biblioteca del VTT.
  */
+/**
+ * Dibuja un objeto del editor en el canvas de exportación `.dd2vtt`,
+ * horneando su escala (X/Y), rotación, espejo y ajuste de tono (hue/brillo/saturación).
+ */
+export function drawEditorObjectOnExportCanvas(
+  ctx: CanvasRenderingContext2D,
+  img: CanvasImageSource,
+  obj: EditorObjectInstance,
+  exportScale: number
+): void {
+  const dw = Math.max(1, obj.baseWidthPx * obj.scale * exportScale);
+  const dh = Math.max(1, obj.baseHeightPx * getObjectEffectiveScaleY(obj) * exportScale);
+
+  let sourceToDraw: CanvasImageSource = img;
+  if (hasCustomObjectTone(obj) && typeof document !== 'undefined') {
+    const tw = Math.max(1, Math.min(2048, Math.round(dw)));
+    const th = Math.max(1, Math.min(2048, Math.round(dh)));
+    const tintCanvas = document.createElement('canvas');
+    tintCanvas.width = tw;
+    tintCanvas.height = th;
+    const tCtx = tintCanvas.getContext('2d');
+    if (tCtx) {
+      tCtx.drawImage(img, 0, 0, tw, th);
+      try {
+        const imgData = tCtx.getImageData(0, 0, tw, th);
+        applyToneToRgbaBuffer(imgData.data, obj);
+        tCtx.putImageData(imgData, 0, 0);
+        sourceToDraw = tintCanvas;
+      } catch {
+        // Si getImageData falla (p. ej. canvas tainted), dibujar imagen original
+      }
+    }
+  }
+
+  ctx.save();
+  ctx.globalAlpha = obj.opacity ?? 1;
+  ctx.translate(obj.x * exportScale, obj.y * exportScale);
+  ctx.rotate(obj.rotationRad || 0);
+  ctx.scale(obj.flipX ? -1 : 1, obj.flipY ? -1 : 1);
+  ctx.drawImage(sourceToDraw, -dw * 0.5, -dh * 0.5, dw, dh);
+  ctx.restore();
+}
+
 export async function renderEditorMapForDd2vttExport(
   doc: EditorMapRecord,
   options: RenderDd2vttExportOptions
@@ -670,15 +719,7 @@ export async function renderEditorMapForDd2vttExport(
     for (const obj of extObjs) {
       const img = await loadLocalAssetImage(obj.assetRef, options.folderHandles, imageCache);
       if (!img) continue;
-      ctx.save();
-      ctx.globalAlpha = obj.opacity ?? 1;
-      ctx.translate(obj.x * scale, obj.y * scale);
-      ctx.rotate(obj.rotationRad || 0);
-      ctx.scale(obj.flipX ? -1 : 1, obj.flipY ? -1 : 1);
-      const dw = obj.baseWidthPx * obj.scale * scale;
-      const dh = obj.baseHeightPx * obj.scale * scale;
-      ctx.drawImage(img as CanvasImageSource, -dw * 0.5, -dh * 0.5, dw, dh);
-      ctx.restore();
+      drawEditorObjectOnExportCanvas(ctx, img as CanvasImageSource, obj, scale);
     }
   }
 
@@ -831,15 +872,7 @@ export async function renderEditorMapForDd2vttExport(
     for (const obj of intObjs) {
       const img = await loadLocalAssetImage(obj.assetRef, options.folderHandles, imageCache);
       if (!img) continue;
-      ctx.save();
-      ctx.globalAlpha = obj.opacity ?? 1;
-      ctx.translate(obj.x * scale, obj.y * scale);
-      ctx.rotate(obj.rotationRad || 0);
-      ctx.scale(obj.flipX ? -1 : 1, obj.flipY ? -1 : 1);
-      const dw = obj.baseWidthPx * obj.scale * scale;
-      const dh = obj.baseHeightPx * obj.scale * scale;
-      ctx.drawImage(img as CanvasImageSource, -dw * 0.5, -dh * 0.5, dw, dh);
-      ctx.restore();
+      drawEditorObjectOnExportCanvas(ctx, img as CanvasImageSource, obj, scale);
     }
   }
 

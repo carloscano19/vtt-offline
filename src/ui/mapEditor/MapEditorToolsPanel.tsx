@@ -46,7 +46,11 @@ import type {
   AutoGridDetectionResult
 } from '../../modules/mapEditor/imageMapEngine';
 import { getLevelDefinition } from '../../modules/mapEditor/editorLevels';
-import type { ObjectBrushSettings } from '../../modules/mapEditor/objectBrushEngine';
+import {
+  OBJECT_TONE_PRESETS,
+  type ObjectBrushSettings,
+  type ObjectToneValues
+} from '../../modules/mapEditor/objectBrushEngine';
 import { LIGHT_PRESETS } from '../../modules/mapEditor/lightEngine';
 import {
   DEFAULT_ROOF_COLOR_BY_MATERIAL,
@@ -107,6 +111,8 @@ export interface MapEditorToolsPanelProps {
   selectedObjectIds: readonly string[];
   onRotateSelectedObjects: (deltaDeg: number) => void;
   onScaleSelectedObject: (scale: number) => void;
+  onChangeSelectedObjectsTone?: (patch: Partial<ObjectToneValues>) => void;
+  onResetSelectedObjectsTone?: () => void;
   onToggleSelectedObjectsShadow: (castShadow: boolean) => void;
   onDuplicateSelectedObjects: () => void;
   onDeleteSelectedObjects: () => void;
@@ -224,6 +230,8 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
   selectedObjectIds,
   onRotateSelectedObjects,
   onScaleSelectedObject,
+  onChangeSelectedObjectsTone,
+  onResetSelectedObjectsTone,
   onToggleSelectedObjectsShadow,
   onDuplicateSelectedObjects,
   onDeleteSelectedObjects,
@@ -709,6 +717,127 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
           </div>
         )}
 
+        {activeTool === 'universal_select' && selectedObjectIds.length > 0 && activeLevel !== 2 && activeLevel !== 5 && (() => {
+          const idSet = new Set(selectedObjectIds);
+          const selObjs = allObjects.filter((o) => idSet.has(o.id));
+          if (selObjs.length === 0) return null;
+          const refObj = selObjs[0];
+          const currentScale = Math.round(refObj.scale * 100) / 100;
+          const hueDeg = refObj.hueDeg ?? 0;
+          const brightnessPct = refObj.brightnessPct ?? 0;
+          const saturationPct = refObj.saturationPct ?? 0;
+          return (
+            <div className="rounded-xl bg-slate-950/85 border border-sky-500/50 p-2.5 space-y-2 text-[11px]">
+              <div className="text-[10px] font-bold text-sky-300 uppercase">
+                {selObjs.length === 1
+                  ? `Objeto: ${refObj.assetRef.name || 'Objeto'}`
+                  : `${selObjs.length} objetos seleccionados`}
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-300">Escala</span>
+                <input
+                  type="number"
+                  aria-label="Escala numérica de selección universal"
+                  min={0.15}
+                  max={6}
+                  step={0.05}
+                  value={currentScale}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (Number.isFinite(val) && val >= 0.15) onScaleSelectedObject(val);
+                  }}
+                  className="w-16 bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 font-mono text-sky-300 text-right"
+                />
+              </div>
+              {onChangeSelectedObjectsTone && (
+                <div className="space-y-1.5 pt-1 border-t border-slate-800">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-bold text-amber-300 uppercase">Tono</span>
+                    {onResetSelectedObjectsTone && (
+                      <button
+                        type="button"
+                        onClick={onResetSelectedObjectsTone}
+                        className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[10px] text-slate-300 cursor-pointer"
+                      >
+                        Restablecer
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {OBJECT_TONE_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() =>
+                          onChangeSelectedObjectsTone({
+                            hueDeg: preset.hueDeg,
+                            brightnessPct: preset.brightnessPct,
+                            saturationPct: preset.saturationPct
+                          })
+                        }
+                        className="px-1.5 py-0.5 rounded border bg-slate-900 border-slate-700 hover:border-amber-400 text-[10px] text-slate-200 cursor-pointer"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="space-y-0.5">
+                    <div className="flex justify-between text-[10px]">
+                      <span className="text-slate-300">Tono</span>
+                      <span className="font-mono text-amber-300">{hueDeg}°</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-180}
+                      max={180}
+                      step={2}
+                      value={hueDeg}
+                      onChange={(e) =>
+                        onChangeSelectedObjectsTone({ hueDeg: Number(e.target.value) })
+                      }
+                      className="w-full accent-amber-500"
+                    />
+                  </div>
+                  <div className="space-y-0.5">
+                    <div className="flex justify-between text-[10px]">
+                      <span className="text-slate-300">Brillo</span>
+                      <span className="font-mono text-amber-300">{brightnessPct}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-60}
+                      max={60}
+                      step={2}
+                      value={brightnessPct}
+                      onChange={(e) =>
+                        onChangeSelectedObjectsTone({ brightnessPct: Number(e.target.value) })
+                      }
+                      className="w-full accent-amber-500"
+                    />
+                  </div>
+                  <div className="space-y-0.5">
+                    <div className="flex justify-between text-[10px]">
+                      <span className="text-slate-300">Saturación</span>
+                      <span className="font-mono text-amber-300">{saturationPct}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-100}
+                      max={100}
+                      step={2}
+                      value={saturationPct}
+                      onChange={(e) =>
+                        onChangeSelectedObjectsTone({ saturationPct: Number(e.target.value) })
+                      }
+                      className="w-full accent-amber-500"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
         {activeTool === 'universal_select' && (
           <div className="rounded-xl bg-amber-950/35 border border-amber-400/50 p-2.5 space-y-2">
             <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-200">
@@ -1161,6 +1290,8 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
             selectedObjectIds={selectedObjectIds}
             onRotateSelectedObjects={onRotateSelectedObjects}
             onScaleSelectedObject={onScaleSelectedObject}
+            onChangeSelectedObjectsTone={onChangeSelectedObjectsTone}
+            onResetSelectedObjectsTone={onResetSelectedObjectsTone}
             onToggleSelectedObjectsShadow={onToggleSelectedObjectsShadow}
             onDuplicateSelectedObjects={onDuplicateSelectedObjects}
             onDeleteSelectedObjects={onDeleteSelectedObjects}
@@ -2494,6 +2625,8 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
             selectedObjectIds={selectedObjectIds}
             onRotateSelectedObjects={onRotateSelectedObjects}
             onScaleSelectedObject={onScaleSelectedObject}
+            onChangeSelectedObjectsTone={onChangeSelectedObjectsTone}
+            onResetSelectedObjectsTone={onResetSelectedObjectsTone}
             onToggleSelectedObjectsShadow={onToggleSelectedObjectsShadow}
             onDuplicateSelectedObjects={onDuplicateSelectedObjects}
             onDeleteSelectedObjects={onDeleteSelectedObjects}

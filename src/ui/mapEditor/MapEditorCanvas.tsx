@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Application,
+  ColorMatrixFilter,
   Container,
   Graphics,
   Mesh,
@@ -204,13 +205,16 @@ import {
   findObjectsInSelectionBox,
   findTopmostObjectAt,
   getObjectGizmoHandles,
+  getSelectionGroupGizmoHandles,
+  hasCustomObjectTone,
   LiveObjectScatterState,
   ObjectBrushSettings,
   paintFloorTileAtCell,
   resolveNativeObjectDisplaySize,
-  rotateObjectsBy,
+  rotateObjectsAroundCenter,
+  scaleObjectsFromSnapshot,
   setObjectRotation,
-  setObjectScale,
+  snapAngleToStepRad,
   startLiveObjectScatterStroke,
   stepObjectBrushRadiusCells,
   translateObjects
@@ -905,8 +909,13 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     singleId?: string;
     startWorldX: number;
     startWorldY: number;
+    centerX?: number;
+    centerY?: number;
+    startAngleRad?: number;
     initialObjects: EditorObjectInstance[];
     initialDist?: number;
+    initialHalfW?: number;
+    initialHalfH?: number;
     initialScale?: number;
     pushedUndo: boolean;
   } | null>(null);
@@ -2437,7 +2446,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     const previewMask = brushPreviewMaskRef.current;
     let showingTexturePreview = false;
 
-    // 4a. Objetos seleccionados (marco + asas de esquina para escalar + asa superior para girar)
+    // 4a. Objetos seleccionados (marco individual + asas de esquina para escalar + asa superior para girar, 1 o N objetos)
     if (selectedObjectIdsRef.current.length > 0) {
       const idSet = new Set(selectedObjectIdsRef.current);
       const allObjs = doc.objects || [];
@@ -2453,23 +2462,38 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         g.lineTo(c2.x, c2.y);
         g.lineTo(c3.x, c3.y);
         g.closePath();
-        g.stroke({ color: 0x38bdf8, width: invStroke * 1.35, alpha: 0.95 });
+        g.stroke({
+          color: 0x38bdf8,
+          width: invStroke * (selectedList.length === 1 ? 1.35 : 1.0),
+          alpha: selectedList.length === 1 ? 0.95 : 0.7
+        });
+      }
 
-        if (selectedList.length === 1) {
-          // Tallo y asa de giro superior
-          g.moveTo(gizmo.topCenter.x, gizmo.topCenter.y);
-          g.lineTo(gizmo.rotateHandle.x, gizmo.rotateHandle.y);
-          g.stroke({ color: 0x34d399, width: invStroke * 1.1, alpha: 0.9 });
-          g.circle(gizmo.rotateHandle.x, gizmo.rotateHandle.y, handleSize * 1.05);
-          g.fill({ color: 0x10b981, alpha: 0.96 });
+      const groupGizmo = getSelectionGroupGizmoHandles(selectedList, rotHandleOffset);
+      if (groupGizmo) {
+        if (selectedList.length > 1) {
+          const [gc0, gc1, gc2, gc3] = groupGizmo.corners;
+          g.moveTo(gc0.x, gc0.y);
+          g.lineTo(gc1.x, gc1.y);
+          g.lineTo(gc2.x, gc2.y);
+          g.lineTo(gc3.x, gc3.y);
+          g.closePath();
+          g.stroke({ color: 0x38bdf8, width: invStroke * 1.4, alpha: 0.95 });
+        }
+
+        // Tallo y asa de giro superior (Shift = pasos de 15°)
+        g.moveTo(groupGizmo.topCenter.x, groupGizmo.topCenter.y);
+        g.lineTo(groupGizmo.rotateHandle.x, groupGizmo.rotateHandle.y);
+        g.stroke({ color: 0x34d399, width: invStroke * 1.1, alpha: 0.9 });
+        g.circle(groupGizmo.rotateHandle.x, groupGizmo.rotateHandle.y, handleSize * 1.05);
+        g.fill({ color: 0x10b981, alpha: 0.96 });
+        g.stroke({ color: 0x0f172a, width: invStroke * 0.8 });
+
+        // 4 asas de esquina para escalar (Shift = mantener proporción)
+        for (const corner of groupGizmo.corners) {
+          g.rect(corner.x - handleSize, corner.y - handleSize, handleSize * 2, handleSize * 2);
+          g.fill({ color: 0x38bdf8, alpha: 0.96 });
           g.stroke({ color: 0x0f172a, width: invStroke * 0.8 });
-
-          // 4 asas de esquina para escalar
-          for (const corner of gizmo.corners) {
-            g.rect(corner.x - handleSize, corner.y - handleSize, handleSize * 2, handleSize * 2);
-            g.fill({ color: 0x38bdf8, alpha: 0.96 });
-            g.stroke({ color: 0x0f172a, width: invStroke * 0.8 });
-          }
         }
       }
     }
@@ -4213,6 +4237,26 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           spr.scale.x = -Math.abs(spr.scale.x);
         }
         spr.alpha = obj.opacity ?? 1;
+        if (hasCustomObjectTone(obj)) {
+          try {
+            const cm = new ColorMatrixFilter();
+            let multiply = false;
+            if (obj.hueDeg) {
+              cm.hue(obj.hueDeg, multiply);
+              multiply = true;
+            }
+            if (obj.saturationPct) {
+              cm.saturate(obj.saturationPct / 100, multiply);
+              multiply = true;
+            }
+            if (obj.brightnessPct) {
+              cm.brightness(Math.max(0.2, 1 + obj.brightnessPct / 100), multiply);
+            }
+            spr.filters = [cm];
+          } catch {
+            // Fallback seguro si el renderer no soporta filtros
+          }
+        }
         holder.addChild(spr);
 
         if (obj.layer === 'exterior') {
@@ -4623,8 +4667,11 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         return;
       }
 
-      // Atajos de objetos seleccionados: Q/E (girar -15°/+15°), Ctrl+D (duplicar)
-      if (activeToolRef.current === 'object_select' && selectedObjectIdsRef.current.length > 0) {
+      // Atajos de objetos seleccionados: Q/E (girar -15°/+15° en grupo o individual), Ctrl+D (duplicar)
+      if (
+        (activeToolRef.current === 'object_select' || activeToolRef.current === 'universal_select') &&
+        selectedObjectIdsRef.current.length > 0
+      ) {
         const lower = e.key.toLowerCase();
         if ((e.ctrlKey || e.metaKey) && lower === 'd') {
           e.preventDefault();
@@ -4638,7 +4685,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         if (!e.ctrlKey && !e.metaKey && (lower === 'q' || lower === 'e')) {
           e.preventDefault();
           const deltaRad = ((lower === 'q' ? -15 : 15) * Math.PI) / 180;
-          const next = rotateObjectsBy(
+          const next = rotateObjectsAroundCenter(
             mapDocRef.current.objects || [],
             selectedObjectIdsRef.current,
             deltaRad
@@ -5626,15 +5673,111 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
     if (e.button !== 0) return;
 
-    // ── HERRAMIENTA SELECCIONAR UNIVERSAL (tecla V, prioridad estricta por capa más alta) ──
+    // ── HERRAMIENTA SELECCIONAR UNIVERSAL (tecla V, prioridad estricta por capa más alta + gizmos de objetos) ──
     if (tool === 'universal_select') {
+      const allObjects = doc.objects || [];
+      const zoom = Math.max(0.05, cameraRef.current.zoom);
+      const handleHitR = Math.max(14, 15 / zoom);
+
+      // 1. Si ya hay objetos seleccionados, permitir agarrar su tirador de rotación o asas de esquina
+      if (selectedObjectIdsRef.current.length > 0) {
+        const idSet = new Set(selectedObjectIdsRef.current);
+        const selectedList = allObjects.filter((o) => idSet.has(o.id));
+        const gizmo = getSelectionGroupGizmoHandles(selectedList, Math.max(36, 36 / zoom));
+        if (gizmo) {
+          if (
+            Math.hypot(rawWorld.x - gizmo.rotateHandle.x, rawWorld.y - gizmo.rotateHandle.y) <=
+            handleHitR
+          ) {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            objectDragRef.current = {
+              mode: 'rotate',
+              targetIds: selectedList.map((o) => o.id),
+              singleId: selectedList.length === 1 ? selectedList[0].id : undefined,
+              startWorldX: rawWorld.x,
+              startWorldY: rawWorld.y,
+              centerX: gizmo.centerX,
+              centerY: gizmo.centerY,
+              startAngleRad: Math.atan2(rawWorld.y - gizmo.centerY, rawWorld.x - gizmo.centerX),
+              initialObjects: allObjects,
+              pushedUndo: false
+            };
+            return;
+          }
+          const hitCorner = gizmo.corners.some(
+            (c) => Math.hypot(rawWorld.x - c.x, rawWorld.y - c.y) <= handleHitR
+          );
+          if (hitCorner) {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            objectDragRef.current = {
+              mode: 'scale',
+              targetIds: selectedList.map((o) => o.id),
+              singleId: selectedList.length === 1 ? selectedList[0].id : undefined,
+              startWorldX: rawWorld.x,
+              startWorldY: rawWorld.y,
+              centerX: gizmo.centerX,
+              centerY: gizmo.centerY,
+              initialObjects: allObjects,
+              initialDist: Math.max(
+                12,
+                Math.hypot(rawWorld.x - gizmo.centerX, rawWorld.y - gizmo.centerY)
+              ),
+              initialHalfW: gizmo.halfW,
+              initialHalfH: gizmo.halfH,
+              initialScale: selectedList.length === 1 ? selectedList[0].scale : 1,
+              pushedUndo: false
+            };
+            return;
+          }
+        }
+      }
+
       const hit = hitTestUniversalElement(
         doc,
         rawWorld.x,
         rawWorld.y,
-        cameraRef.current.zoom,
+        zoom,
         layerVisibilityRef.current
       );
+
+      // Si el hit es un objeto: soportar Shift+clic (selección múltiple) y arrastre de grupo
+      if (hit && hit.kind === 'object') {
+        let nextSelectedIds: string[];
+        if (e.shiftKey) {
+          const already = selectedObjectIdsRef.current.includes(hit.id);
+          nextSelectedIds = already
+            ? selectedObjectIdsRef.current.filter((id) => id !== hit.id)
+            : [...selectedObjectIdsRef.current, hit.id];
+          onSelectPattern(null);
+          onSelectPath(null);
+          onSelectWall(null, null);
+          onSelectPortal(null);
+          onSelectLight?.(null);
+          onSelectRoof?.(null);
+          onSelectLiquidBlob?.(null);
+          onSelectObjects(nextSelectedIds);
+        } else if (selectedObjectIdsRef.current.includes(hit.id) && selectedObjectIdsRef.current.length > 1) {
+          nextSelectedIds = [...selectedObjectIdsRef.current];
+        } else {
+          selectUniversalRef(hit);
+          nextSelectedIds = [hit.id];
+        }
+
+        if (nextSelectedIds.length > 0) {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          objectDragRef.current = {
+            mode: 'move',
+            targetIds: nextSelectedIds,
+            startWorldX: rawWorld.x,
+            startWorldY: rawWorld.y,
+            initialObjects: allObjects,
+            pushedUndo: false
+          };
+        }
+        redrawOverlay();
+        return;
+      }
+
       selectUniversalRef(hit);
       if (hit) {
         const initialLiquidBlob =
@@ -5650,6 +5793,15 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           initialLiquidBlob,
           pushedUndo: false,
           moved: false
+        };
+      } else {
+        // Clic en vacío con V -> permitir caja de selección múltiple de objetos
+        e.currentTarget.setPointerCapture(e.pointerId);
+        objectBoxSelectRef.current = {
+          x0: rawWorld.x,
+          y0: rawWorld.y,
+          x1: rawWorld.x,
+          y1: rawWorld.y
         };
       }
       redrawOverlay();
@@ -5914,19 +6066,23 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       const zoom = Math.max(0.05, cameraRef.current.zoom);
       const handleHitR = Math.max(14, 15 / zoom);
 
-      // 1. Comprobar asas del gizmo si hay exactamente 1 objeto seleccionado
-      if (selectedObjectIdsRef.current.length === 1) {
-        const singleObj = allObjects.find((o) => o.id === selectedObjectIdsRef.current[0]);
-        if (singleObj) {
-          const gizmo = getObjectGizmoHandles(singleObj, Math.max(36, 36 / zoom));
+      // 1. Comprobar asas del gizmo para 1 objeto o selección múltiple (N > 1)
+      if (selectedObjectIdsRef.current.length > 0) {
+        const idSet = new Set(selectedObjectIdsRef.current);
+        const selectedList = allObjects.filter((o) => idSet.has(o.id));
+        const gizmo = getSelectionGroupGizmoHandles(selectedList, Math.max(36, 36 / zoom));
+        if (gizmo) {
           if (Math.hypot(rawWorld.x - gizmo.rotateHandle.x, rawWorld.y - gizmo.rotateHandle.y) <= handleHitR) {
             e.currentTarget.setPointerCapture(e.pointerId);
             objectDragRef.current = {
               mode: 'rotate',
-              targetIds: [singleObj.id],
-              singleId: singleObj.id,
+              targetIds: selectedList.map((o) => o.id),
+              singleId: selectedList.length === 1 ? selectedList[0].id : undefined,
               startWorldX: rawWorld.x,
               startWorldY: rawWorld.y,
+              centerX: gizmo.centerX,
+              centerY: gizmo.centerY,
+              startAngleRad: Math.atan2(rawWorld.y - gizmo.centerY, rawWorld.x - gizmo.centerX),
               initialObjects: allObjects,
               pushedUndo: false
             };
@@ -5939,13 +6095,17 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             e.currentTarget.setPointerCapture(e.pointerId);
             objectDragRef.current = {
               mode: 'scale',
-              targetIds: [singleObj.id],
-              singleId: singleObj.id,
+              targetIds: selectedList.map((o) => o.id),
+              singleId: selectedList.length === 1 ? selectedList[0].id : undefined,
               startWorldX: rawWorld.x,
               startWorldY: rawWorld.y,
+              centerX: gizmo.centerX,
+              centerY: gizmo.centerY,
               initialObjects: allObjects,
-              initialDist: Math.max(12, Math.hypot(rawWorld.x - singleObj.x, rawWorld.y - singleObj.y)),
-              initialScale: singleObj.scale,
+              initialDist: Math.max(12, Math.hypot(rawWorld.x - gizmo.centerX, rawWorld.y - gizmo.centerY)),
+              initialHalfW: gizmo.halfW,
+              initialHalfH: gizmo.halfH,
+              initialScale: selectedList.length === 1 ? selectedList[0].scale : 1,
               pushedUndo: false
             };
             return;
@@ -6712,22 +6872,53 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         const dy = rawWorld.y - drag.startWorldY;
         const nextObjs = translateObjects(drag.initialObjects, drag.targetIds, dx, dy);
         onObjectsChange(nextObjs, false);
-      } else if (drag.mode === 'rotate' && drag.singleId) {
-        const base = drag.initialObjects.find((o) => o.id === drag.singleId);
-        if (base) {
-          const angle = Math.atan2(rawWorld.y - base.y, rawWorld.x - base.x) + Math.PI / 2;
-          const nextObjs = setObjectRotation(drag.initialObjects, drag.singleId, angle);
-          onObjectsChange(nextObjs, false);
+      } else if (drag.mode === 'rotate') {
+        const cx = drag.centerX ?? drag.startWorldX;
+        const cy = drag.centerY ?? drag.startWorldY;
+        const curAngle = Math.atan2(rawWorld.y - cy, rawWorld.x - cx);
+        const startAngle = drag.startAngleRad ?? -Math.PI / 2;
+        let deltaAngle = curAngle - startAngle;
+        if (e.shiftKey || shiftRef.current) {
+          deltaAngle = snapAngleToStepRad(deltaAngle, 15);
         }
-      } else if (drag.mode === 'scale' && drag.singleId) {
-        const base = drag.initialObjects.find((o) => o.id === drag.singleId);
-        if (base) {
-          const curDist = Math.max(8, Math.hypot(rawWorld.x - base.x, rawWorld.y - base.y));
+        const nextObjs = rotateObjectsAroundCenter(drag.initialObjects, drag.targetIds, deltaAngle);
+        onObjectsChange(nextObjs, false);
+      } else if (drag.mode === 'scale') {
+        const cx = drag.centerX ?? drag.startWorldX;
+        const cy = drag.centerY ?? drag.startWorldY;
+        const keepAspect = Boolean(e.shiftKey || shiftRef.current);
+        let factorX: number;
+        let factorY: number;
+
+        if (keepAspect) {
+          const curDist = Math.max(8, Math.hypot(rawWorld.x - cx, rawWorld.y - cy));
           const ratio = curDist / Math.max(12, drag.initialDist || 64);
-          const nextScale = (drag.initialScale || 1) * ratio;
-          const nextObjs = setObjectScale(drag.initialObjects, drag.singleId, nextScale);
-          onObjectsChange(nextObjs, false);
+          factorX = ratio;
+          factorY = ratio;
+        } else if (drag.singleId) {
+          const base = drag.initialObjects.find((o) => o.id === drag.singleId);
+          const rot = base?.rotationRad || 0;
+          const cos = Math.cos(-rot);
+          const sin = Math.sin(-rot);
+          const dx = rawWorld.x - cx;
+          const dy = rawWorld.y - cy;
+          const localX = Math.abs(dx * cos - dy * sin);
+          const localY = Math.abs(dx * sin + dy * cos);
+          factorX = localX / Math.max(12, drag.initialHalfW || 64);
+          factorY = localY / Math.max(12, drag.initialHalfH || 64);
+        } else {
+          factorX = Math.abs(rawWorld.x - cx) / Math.max(12, drag.initialHalfW || 64);
+          factorY = Math.abs(rawWorld.y - cy) / Math.max(12, drag.initialHalfH || 64);
         }
+
+        const nextObjs = scaleObjectsFromSnapshot(
+          drag.initialObjects,
+          drag.targetIds,
+          factorX,
+          factorY,
+          keepAspect
+        );
+        onObjectsChange(nextObjs, false);
       }
       redrawOverlay();
       return;
@@ -7106,16 +7297,22 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     if (objectBoxSelectRef.current) {
       const box = objectBoxSelectRef.current;
       objectBoxSelectRef.current = null;
-      const activeLayer = getActiveObjectLayer();
-      const ids = findObjectsInSelectionBox(
-        mapDocRef.current.objects || [],
-        box.x0,
-        box.y0,
-        box.x1,
-        box.y1,
-        activeLayer
-      );
-      onSelectObjects(ids);
+      const boxLayerFilter =
+        activeToolRef.current === 'universal_select' ? null : getActiveObjectLayer();
+      const boxSpan = Math.hypot(box.x1 - box.x0, box.y1 - box.y0);
+      if (boxSpan >= 6) {
+        const ids = findObjectsInSelectionBox(
+          mapDocRef.current.objects || [],
+          box.x0,
+          box.y0,
+          box.x1,
+          box.y1,
+          boxLayerFilter
+        );
+        onSelectObjects(ids);
+      } else if (activeToolRef.current === 'object_select') {
+        onSelectObjects([]);
+      }
       redrawOverlay();
       return;
     }
