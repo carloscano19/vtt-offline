@@ -134,10 +134,10 @@ export function createRoomFloorAndWalls(options: CreateRoomOptions): CreatedRoom
     roof = createPolygonRoofZone({
       points: cleanPoints,
       assetRef: useRoofTex ? options.roofAssetRef! : { folderId: '', relativePath: '' },
-      fillColor: useRoofTex ? undefined : options.roofFillColor || '#b84a2d',
+      fillColor: useRoofTex ? undefined : options.roofFillColor || '#8a4b36',
       roofStyle: options.roofStyle ?? 'gable',
       roofMaterial: options.roofMaterial ?? (useRoofTex ? 'texture' : 'tiles'),
-      roofColor: options.roofColor || options.roofFillColor || '#b84a2d',
+      roofColor: options.roofColor || options.roofFillColor || '#8a4b36',
       rotationDeg: options.roofRotationDeg ?? 0,
       scale: options.roofScale ?? 1,
       opacity: options.roofOpacity ?? 1,

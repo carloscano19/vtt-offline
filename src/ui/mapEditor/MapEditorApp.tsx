@@ -354,11 +354,11 @@ export const MapEditorApp: React.FC = () => {
   const [roofSettings, setRoofSettings] = useState<RoofDraftSettings>({
     assetRef: null,
     objectAssetRef: null,
-    fillColor: '#b84a2d',
+    fillColor: '#8a4b36',
     useFlatColor: false,
     roofStyle: 'gable',
     roofMaterial: 'tiles',
-    roofColor: '#b84a2d',
+    roofColor: '#8a4b36',
     rotationDeg: 0,
     scale: 1,
     opacity: 1,

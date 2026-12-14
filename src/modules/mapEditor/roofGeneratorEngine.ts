@@ -36,20 +36,83 @@ export const ROOF_MATERIAL_OPTIONS: readonly {
   label: string;
   defaultColor: string;
 }[] = [
-  { id: 'tiles', label: 'Teja', defaultColor: '#b84a2d' },
-  { id: 'slate', label: 'Pizarra', defaultColor: '#475569' },
-  { id: 'thatch', label: 'Paja', defaultColor: '#c4a259' },
-  { id: 'wood', label: 'Madera', defaultColor: '#7c5338' },
-  { id: 'texture', label: 'Textura pack', defaultColor: '#8b5e3c' }
+  { id: 'tiles', label: 'Teja', defaultColor: '#8a4b36' },
+  { id: 'slate', label: 'Pizarra', defaultColor: '#4f5864' },
+  { id: 'thatch', label: 'Paja', defaultColor: '#a08a55' },
+  { id: 'wood', label: 'Madera', defaultColor: '#6b4f36' },
+  { id: 'texture', label: 'Textura pack', defaultColor: '#7a5c45' }
 ];
 
 export const DEFAULT_ROOF_COLOR_BY_MATERIAL: Readonly<Record<EditorRoofMaterial, string>> = {
-  tiles: '#b84a2d',
-  slate: '#475569',
-  thatch: '#c4a259',
-  wood: '#7c5338',
-  texture: '#8b5e3c'
+  tiles: '#8a4b36',
+  slate: '#4f5864',
+  thatch: '#a08a55',
+  wood: '#6b4f36',
+  texture: '#7a5c45'
 };
+
+export interface RoofColorSwatch {
+  hex: string;
+  label: string;
+}
+
+/** Muestras apagadas estilo Forgotten Adventures (5-6 por material). */
+export const ROOF_COLOR_SWATCHES_BY_MATERIAL: Readonly<
+  Record<EditorRoofMaterial, readonly RoofColorSwatch[]>
+> = {
+  tiles: [
+    { hex: '#8a4b36', label: 'Terracota oscura' },
+    { hex: '#7a3f34', label: 'Rojo viejo' },
+    { hex: '#734b36', label: 'Marrón teja' },
+    { hex: '#946342', label: 'Arcilla apagada' },
+    { hex: '#5c6352', label: 'Gris musgo' },
+    { hex: '#58565a', label: 'Pizarra cálida' }
+  ],
+  slate: [
+    { hex: '#4f5864', label: 'Pizarra oscura' },
+    { hex: '#3f4752', label: 'Carbón azulado' },
+    { hex: '#5d6670', label: 'Gris piedra' },
+    { hex: '#4b5955', label: 'Pizarra verdosa' },
+    { hex: '#5c5358', label: 'Pizarra violácea' },
+    { hex: '#66635c', label: 'Gris cálido' }
+  ],
+  thatch: [
+    { hex: '#a08a55', label: 'Ocre apagado' },
+    { hex: '#8f7a49', label: 'Paja vieja' },
+    { hex: '#b09a64', label: 'Trigo seco' },
+    { hex: '#7d6e4b', label: 'Paja húmeda' },
+    { hex: '#8a7e5c', label: 'Heno grisáceo' }
+  ],
+  wood: [
+    { hex: '#6b4f36', label: 'Madera media' },
+    { hex: '#573f2c', label: 'Roble oscuro' },
+    { hex: '#7d5e43', label: 'Cedro envejecido' },
+    { hex: '#665a4c', label: 'Madera grisácea' },
+    { hex: '#4d3c2e', label: 'Nogal ahumado' }
+  ],
+  texture: [
+    { hex: '#7a5c45', label: 'Neutro cálido' },
+    { hex: '#4f5864', label: 'Neutro frío' },
+    { hex: '#5c6352', label: 'Musgo' },
+    { hex: '#8a4b36', label: 'Terracota' },
+    { hex: '#6b4f36', label: 'Madera' }
+  ]
+};
+
+/** Calcula la saturación HSL en porcentaje [0..100] de un color hexadecimal `#rrggbb`. */
+export function computeHexHslSaturationPct(hex: string): number {
+  const [r8, g8, b8] = hexToRgb(hex);
+  const r = r8 / 255;
+  const g = g8 / 255;
+  const b = b8 / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const d = max - min;
+  if (d < 1e-6) return 0;
+  const l = (max + min) * 0.5;
+  const s = d / (1 - Math.abs(2 * l - 1));
+  return Math.round(s * 1000) / 10;
+}
 
 export interface RoofFace {
   /** Polígono cerrado de la cara en coordenadas del mundo (px). */
@@ -129,8 +192,9 @@ export function isPolygonConvex(pts: readonly EditorPoint2D[]): boolean {
 }
 
 function computeShadeFactor(outwardNormal: EditorPoint2D): number {
+  // Contraste sutil estilo Forgotten Adventures: cara iluminada ~12-13 % más clara que la cara en sombra
   const ndotl = outwardNormal.x * TOP_LEFT_LIGHT_DIR.x + outwardNormal.y * TOP_LEFT_LIGHT_DIR.y;
-  return Math.round((1.0 + ndotl * 0.24) * 1000) / 1000;
+  return Math.round((1.0 + ndotl * 0.085) * 1000) / 1000;
 }
 
 function outwardNormalForEdge(
@@ -396,11 +460,26 @@ function rgbToCss(rgb: [number, number, number], alpha = 1): string {
     : `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${alpha})`;
 }
 
-/** Hash determinista rápido [0..1] para variación sutil de tejas/pizarras/tablas. */
-function hash2i(ix: number, iy: number): number {
-  let h = (Math.imul(ix, 374761393) + Math.imul(iy, 668265263)) | 0;
+/** Hash determinista rápido [0..1] con semilla fija por tejado para variación orgánica de tejas/pizarras/tablas. */
+function hash2i(ix: number, iy: number, seed = 0): number {
+  let h = (Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041)) | 0;
   h = Math.imul(h ^ (h >>> 13), 1274126177);
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+function computeRoofSeed(id: string | undefined, contour: readonly EditorPoint2D[]): number {
+  let h = 2166136261 | 0;
+  if (id) {
+    for (let i = 0; i < id.length; i++) {
+      h = Math.imul(h ^ id.charCodeAt(i), 16777619);
+    }
+  } else {
+    for (const pt of contour) {
+      h = Math.imul(h ^ Math.round(pt.x), 16777619);
+      h = Math.imul(h ^ Math.round(pt.y), 16777619);
+    }
+  }
+  return h;
 }
 
 export interface RenderGeneratedRoofOptions {
@@ -420,7 +499,7 @@ export function renderGeneratedRoofToCanvas(
   roof: Pick<
     EditorRoofZone,
     'contour' | 'roofStyle' | 'roofMaterial' | 'roofColor' | 'fillColor' | 'scale' | 'opacity'
-  >,
+  > & { id?: string },
   options: RenderGeneratedRoofOptions
 ): { canvas: HTMLCanvasElement; minX: number; minY: number; widthWorld: number; heightWorld: number } | null {
   if (typeof document === 'undefined' || !roof.contour || roof.contour.length < 3) return null;
@@ -454,8 +533,9 @@ export function renderGeneratedRoofToCanvas(
     roof.roofColor ||
     roof.fillColor ||
     DEFAULT_ROOF_COLOR_BY_MATERIAL[material] ||
-    '#b84a2d';
+    '#8a4b36';
   const baseRgb = hexToRgb(baseHex);
+  const roofSeed = computeRoofSeed(roof.id, roof.contour);
   const geom = buildRoofGeometry(roof.contour, style);
 
   const toCanvas = (pt: EditorPoint2D): EditorPoint2D => ({
@@ -464,14 +544,18 @@ export function renderGeneratedRoofToCanvas(
   });
 
   const cellPx = Math.max(18, (options.pixelsPerGrid || 128) * scale * (roof.scale || 1));
+  const inkColor = 'rgba(24, 16, 11, 0.94)';
+  const inkThinColor = 'rgba(26, 17, 12, 0.72)';
 
   ctx.save();
   ctx.globalAlpha = roof.opacity ?? 1;
 
-  // 1. Dibujar cada cara con su material orientado paralelo al alero + sombreado direccional
-  for (const face of geom.faces) {
+  // 1. Dibujar cada cara con su material orientado paralelo al alero + sombreado direccional sutil (10-15 %)
+  for (let faceIdx = 0; faceIdx < geom.faces.length; faceIdx++) {
+    const face = geom.faces[faceIdx];
     if (face.polygon.length < 3) continue;
     const cPoly = face.polygon.map(toCanvas);
+    const faceSeed = roofSeed + faceIdx * 7919;
 
     ctx.save();
     ctx.beginPath();
@@ -521,19 +605,20 @@ export function renderGeneratedRoofToCanvas(
         ctx.fillStyle = pattern;
         ctx.fillRect(lMinX - 8, lMinY - 8, lMaxX - lMinX + 16, lMaxY - lMinY + 16);
       }
-      // Sombreado direccional por cara sobre la textura del pack
+      // Sombreado direccional sutil (10-15 %) por cara sobre la textura del pack
       const delta = face.shadeFactor - 1;
-      if (delta > 0.01) {
-        ctx.fillStyle = `rgba(255,250,235,${Math.min(0.32, delta * 0.95)})`;
+      if (delta > 0.005) {
+        ctx.fillStyle = `rgba(255,248,235,${Math.min(0.14, delta * 1.4)})`;
         ctx.fillRect(lMinX - 8, lMinY - 8, lMaxX - lMinX + 16, lMaxY - lMinY + 16);
-      } else if (delta < -0.01) {
-        ctx.fillStyle = `rgba(10,18,35,${Math.min(0.45, Math.abs(delta) * 1.35)})`;
+      } else if (delta < -0.005) {
+        ctx.fillStyle = `rgba(18,14,12,${Math.min(0.2, Math.abs(delta) * 2.0)})`;
         ctx.fillRect(lMinX - 8, lMinY - 8, lMaxX - lMinX + 16, lMaxY - lMinY + 16);
       }
     } else if (material === 'tiles') {
-      // Teja: filas solapadas paralelas al alero con arcos y sombra inferior
-      const rowH = Math.max(7, cellPx * 0.22);
-      const tileW = Math.max(8, rowH * 1.15);
+      // Teja estilo mano alzada (Forgotten Adventures):
+      // hiladas desplazadas media pieza, variación de tono (#7a4030..#9a5a42), ligera irregularidad y juntas de tinta
+      const rowH = Math.max(7, cellPx * 0.21);
+      const tileW = Math.max(8, rowH * 1.12);
       const startRow = Math.floor(lMinY / rowH) - 1;
       const endRow = Math.ceil(lMaxY / rowH) + 1;
       const startCol = Math.floor(lMinX / tileW) - 1;
@@ -543,27 +628,63 @@ export function renderGeneratedRoofToCanvas(
         const y = r * rowH;
         const xShift = (r & 1) ? tileW * 0.5 : 0;
         for (let c = startCol; c <= endCol; c++) {
-          const x = c * tileW + xShift;
-          const jitter = 0.91 + hash2i(c, r) * 0.18;
-          const tRgb = shadeRgb(faceRgb, jitter);
+          const rnd1 = hash2i(c, r, faceSeed);
+          const rnd2 = hash2i(c + 31, r + 17, faceSeed);
+          const rnd3 = hash2i(c - 13, r + 53, faceSeed);
+
+          // Variación de tono ~±12 % (en torno a #8a4b36 => ~#7a4030..#9a5a42)
+          const toneJitter = 0.88 + rnd1 * 0.24;
+          const x = c * tileW + xShift + (rnd2 - 0.5) * tileW * 0.08;
+          const w = tileW * (0.94 + rnd3 * 0.12);
+          const h = rowH * (0.94 + rnd2 * 0.12);
+          const yTop = y + (rnd3 - 0.5) * rowH * 0.08;
+          const archDrop = h * (0.22 + rnd1 * 0.1);
+
+          const tRgb = shadeRgb(faceRgb, toneJitter);
           ctx.fillStyle = rgbToCss(tRgb);
           ctx.beginPath();
-          ctx.rect(x, y, tileW, rowH * 0.72);
-          ctx.arc(x + tileW * 0.5, y + rowH * 0.72, tileW * 0.5, 0, Math.PI);
+          ctx.moveTo(x, yTop);
+          ctx.lineTo(x + w, yTop);
+          ctx.lineTo(x + w, yTop + h - archDrop);
+          ctx.quadraticCurveTo(x + w * 0.5, yTop + h + archDrop * 0.45, x, yTop + h - archDrop);
+          ctx.closePath();
           ctx.fill();
+
+          // Pequeño trazo de brillo pintado en el lomo de cada teja
+          ctx.strokeStyle = rgbToCss(shadeRgb(tRgb, 1.14), 0.34);
+          ctx.lineWidth = Math.max(0.8, rowH * 0.07);
+          ctx.beginPath();
+          ctx.moveTo(x + w * 0.22, yTop + h * 0.25);
+          ctx.lineTo(x + w * 0.26, yTop + h * 0.72);
+          ctx.stroke();
+
+          // Contorno / junta fina de tinta oscura alrededor de cada teja
+          ctx.strokeStyle = inkThinColor;
+          ctx.lineWidth = Math.max(0.9, rowH * 0.085);
+          ctx.stroke();
         }
-        // Línea de sombra horizontal bajo cada hilada de tejas
-        ctx.strokeStyle = rgbToCss(shadeRgb(faceRgb, 0.52), 0.75);
-        ctx.lineWidth = Math.max(1, rowH * 0.14);
+
+        // Línea oscura fina continua (ligeramente orgánica) entre hiladas
+        ctx.strokeStyle = 'rgba(24, 16, 11, 0.78)';
+        ctx.lineWidth = Math.max(1.1, rowH * 0.11);
         ctx.beginPath();
-        ctx.moveTo(lMinX - 8, y + rowH);
-        ctx.lineTo(lMaxX + 8, y + rowH);
+        const segStep = Math.max(12, tileW * 1.4);
+        let first = true;
+        for (let sx = lMinX - 8; sx <= lMaxX + 8; sx += segStep) {
+          const wob = (hash2i(Math.round(sx / segStep), r, faceSeed + 99) - 0.5) * rowH * 0.1;
+          if (first) {
+            ctx.moveTo(sx, y + rowH + wob);
+            first = false;
+          } else {
+            ctx.lineTo(sx, y + rowH + wob);
+          }
+        }
         ctx.stroke();
       }
     } else if (material === 'slate') {
-      // Pizarra: hiladas rectangulares escalonadas paralelas al alero con bisel claro y juntas oscuras
-      const rowH = Math.max(7, cellPx * 0.24);
-      const tileW = Math.max(10, rowH * 1.55);
+      // Pizarra estilo mano alzada: hiladas desplazadas media pieza, ligera irregularidad y juntas de tinta
+      const rowH = Math.max(7, cellPx * 0.23);
+      const tileW = Math.max(10, rowH * 1.5);
       const startRow = Math.floor(lMinY / rowH) - 1;
       const endRow = Math.ceil(lMaxY / rowH) + 1;
       const startCol = Math.floor(lMinX / tileW) - 1;
@@ -573,37 +694,45 @@ export function renderGeneratedRoofToCanvas(
         const y = r * rowH;
         const xShift = (r & 1) ? tileW * 0.5 : 0;
         for (let c = startCol; c <= endCol; c++) {
-          const x = c * tileW + xShift;
-          const jitter = 0.88 + hash2i(c, r) * 0.24;
-          ctx.fillStyle = rgbToCss(shadeRgb(faceRgb, jitter));
-          ctx.fillRect(x + 0.5, y + 0.5, tileW - 1, rowH - 1);
-          // Borde claro superior
-          ctx.strokeStyle = rgbToCss(shadeRgb(faceRgb, 1.24), 0.45);
-          ctx.lineWidth = Math.max(0.8, rowH * 0.08);
+          const rnd1 = hash2i(c, r, faceSeed);
+          const rnd2 = hash2i(c + 23, r + 11, faceSeed);
+          const x = c * tileW + xShift + (rnd2 - 0.5) * 1.2;
+          const h = rowH * (0.95 + rnd2 * 0.1);
+          const jitter = 0.87 + rnd1 * 0.26;
+          const tRgb = shadeRgb(faceRgb, jitter);
+          ctx.fillStyle = rgbToCss(tRgb);
           ctx.beginPath();
-          ctx.moveTo(x + 1, y + 1);
-          ctx.lineTo(x + tileW - 1, y + 1);
-          ctx.stroke();
-          // Junta vertical oscura
-          ctx.strokeStyle = rgbToCss(shadeRgb(faceRgb, 0.42), 0.8);
-          ctx.lineWidth = Math.max(0.9, rowH * 0.1);
+          ctx.moveTo(x + 0.4, y + 0.4);
+          ctx.lineTo(x + tileW - 0.4, y + 0.4);
+          ctx.lineTo(x + tileW - 0.6, y + h);
+          ctx.lineTo(x + 0.6, y + h);
+          ctx.closePath();
+          ctx.fill();
+
+          // Bisel sutil superior
+          ctx.strokeStyle = rgbToCss(shadeRgb(tRgb, 1.16), 0.35);
+          ctx.lineWidth = Math.max(0.75, rowH * 0.07);
           ctx.beginPath();
-          ctx.moveTo(x, y);
-          ctx.lineTo(x, y + rowH);
+          ctx.moveTo(x + 1.5, y + 1.2);
+          ctx.lineTo(x + tileW - 1.5, y + 1.2);
           ctx.stroke();
+
+          // Juntas oscuras de tinta
+          ctx.strokeStyle = inkThinColor;
+          ctx.lineWidth = Math.max(0.95, rowH * 0.09);
+          ctx.strokeRect(x + 0.4, y + 0.4, tileW - 0.8, h - 0.4);
         }
-        // Junta horizontal de hilada
-        ctx.strokeStyle = rgbToCss(shadeRgb(faceRgb, 0.38), 0.85);
-        ctx.lineWidth = Math.max(1, rowH * 0.13);
+        ctx.strokeStyle = 'rgba(20, 18, 22, 0.82)';
+        ctx.lineWidth = Math.max(1.1, rowH * 0.11);
         ctx.beginPath();
         ctx.moveTo(lMinX - 8, y + rowH);
         ctx.lineTo(lMaxX + 8, y + rowH);
         ctx.stroke();
       }
     } else if (material === 'thatch') {
-      // Paja: capas paralelas al alero con haces orgánicos en dirección de la pendiente
-      const tierH = Math.max(9, cellPx * 0.32);
-      const strandStep = Math.max(3, cellPx * 0.07);
+      // Paja estilo mano alzada: capas paralelas al alero con haces orgánicos y línea de sombra por capa
+      const tierH = Math.max(9, cellPx * 0.3);
+      const strandStep = Math.max(2.6, cellPx * 0.065);
       const startRow = Math.floor(lMinY / tierH) - 1;
       const endRow = Math.ceil(lMaxY / tierH) + 1;
       const startCol = Math.floor(lMinX / strandStep) - 1;
@@ -613,28 +742,28 @@ export function renderGeneratedRoofToCanvas(
         const y = r * tierH;
         for (let c = startCol; c <= endCol; c++) {
           const x = c * strandStep;
-          const rnd = hash2i(c, r);
-          const jitter = 0.82 + rnd * 0.34;
-          const len = tierH * (0.75 + hash2i(c + 17, r) * 0.45);
-          ctx.strokeStyle = rgbToCss(shadeRgb(faceRgb, jitter), 0.85);
-          ctx.lineWidth = Math.max(1.1, strandStep * 0.6);
+          const rnd = hash2i(c, r, faceSeed);
+          const rnd2 = hash2i(c + 17, r + 5, faceSeed);
+          const jitter = 0.82 + rnd * 0.32;
+          const len = tierH * (0.78 + rnd2 * 0.42);
+          ctx.strokeStyle = rgbToCss(shadeRgb(faceRgb, jitter), 0.88);
+          ctx.lineWidth = Math.max(1.0, strandStep * 0.58);
           ctx.beginPath();
           ctx.moveTo(x, y);
-          ctx.lineTo(x + (rnd - 0.5) * strandStep * 0.9, y + len);
+          ctx.lineTo(x + (rnd - 0.5) * strandStep * 1.1, y + len);
           ctx.stroke();
         }
-        // Sombra suave entre capas de paja paralelas al alero
-        ctx.strokeStyle = rgbToCss(shadeRgb(faceRgb, 0.58), 0.5);
-        ctx.lineWidth = Math.max(1.2, tierH * 0.12);
+        ctx.strokeStyle = 'rgba(30, 22, 12, 0.62)';
+        ctx.lineWidth = Math.max(1.2, tierH * 0.11);
         ctx.beginPath();
         ctx.moveTo(lMinX - 8, y + tierH);
         ctx.lineTo(lMaxX + 8, y + tierH);
         ctx.stroke();
       }
     } else if (material === 'wood') {
-      // Madera: tablones / tejuelas paralelos al alero con vetas y juntas
-      const plankH = Math.max(8, cellPx * 0.25);
-      const plankW = Math.max(16, plankH * 2.4);
+      // Madera estilo mano alzada: tejuelas/tablones desplazados media pieza con vetas y juntas de tinta
+      const plankH = Math.max(8, cellPx * 0.24);
+      const plankW = Math.max(15, plankH * 2.2);
       const startRow = Math.floor(lMinY / plankH) - 1;
       const endRow = Math.ceil(lMaxY / plankH) + 1;
       const startCol = Math.floor(lMinX / plankW) - 1;
@@ -642,30 +771,35 @@ export function renderGeneratedRoofToCanvas(
 
       for (let r = startRow; r <= endRow; r++) {
         const y = r * plankH;
-        const xShift = (r & 1) ? plankW * 0.45 : 0;
+        const xShift = (r & 1) ? plankW * 0.5 : 0;
         for (let c = startCol; c <= endCol; c++) {
-          const x = c * plankW + xShift;
-          const jitter = 0.86 + hash2i(c, r) * 0.28;
-          ctx.fillStyle = rgbToCss(shadeRgb(faceRgb, jitter));
+          const rnd1 = hash2i(c, r, faceSeed);
+          const rnd2 = hash2i(c + 19, r + 7, faceSeed);
+          const x = c * plankW + xShift + (rnd2 - 0.5) * 1.2;
+          const jitter = 0.85 + rnd1 * 0.28;
+          const tRgb = shadeRgb(faceRgb, jitter);
+          ctx.fillStyle = rgbToCss(tRgb);
           ctx.fillRect(x, y, plankW, plankH);
-          // Veta sutil longitudinal
-          ctx.strokeStyle = rgbToCss(shadeRgb(faceRgb, jitter * 0.76), 0.45);
+
+          // Vetas orgánicas
+          ctx.strokeStyle = rgbToCss(shadeRgb(tRgb, 0.72), 0.45);
           ctx.lineWidth = Math.max(0.8, plankH * 0.08);
           ctx.beginPath();
-          ctx.moveTo(x + 2, y + plankH * 0.42);
-          ctx.lineTo(x + plankW - 2, y + plankH * 0.48);
+          ctx.moveTo(x + 2, y + plankH * (0.34 + rnd2 * 0.2));
+          ctx.lineTo(x + plankW - 2, y + plankH * (0.44 + rnd1 * 0.2));
           ctx.stroke();
-          // Junta vertical
-          ctx.strokeStyle = rgbToCss(shadeRgb(faceRgb, 0.42), 0.78);
-          ctx.lineWidth = Math.max(1, plankH * 0.1);
+
+          // Junta vertical oscura
+          ctx.strokeStyle = inkThinColor;
+          ctx.lineWidth = Math.max(1, plankH * 0.095);
           ctx.beginPath();
           ctx.moveTo(x, y);
           ctx.lineTo(x, y + plankH);
           ctx.stroke();
         }
         // Junta horizontal paralela al alero
-        ctx.strokeStyle = rgbToCss(shadeRgb(faceRgb, 0.4), 0.82);
-        ctx.lineWidth = Math.max(1, plankH * 0.12);
+        ctx.strokeStyle = 'rgba(24, 16, 11, 0.8)';
+        ctx.lineWidth = Math.max(1.1, plankH * 0.11);
         ctx.beginPath();
         ctx.moveTo(lMinX - 8, y + plankH);
         ctx.lineTo(lMaxX + 8, y + plankH);
@@ -673,62 +807,81 @@ export function renderGeneratedRoofToCanvas(
       }
     }
 
+    // Ruido / grano pintado sutil en toda la cara para evitar apariencia plana
+    if (material !== 'texture') {
+      const speckStep = Math.max(5, Math.round(cellPx * 0.12));
+      for (let sy = lMinY; sy <= lMaxY; sy += speckStep) {
+        const iy = Math.floor(sy / speckStep);
+        for (let sx = lMinX; sx <= lMaxX; sx += speckStep) {
+          const ix = Math.floor(sx / speckStep);
+          const gRnd = hash2i(ix, iy, faceSeed + 4099);
+          if (gRnd < 0.22) {
+            ctx.fillStyle = 'rgba(20, 14, 10, 0.09)';
+            ctx.fillRect(sx, sy, speckStep * 0.65, speckStep * 0.65);
+          } else if (gRnd > 0.82) {
+            ctx.fillStyle = 'rgba(255, 244, 228, 0.06)';
+            ctx.fillRect(sx, sy, speckStep * 0.55, speckStep * 0.55);
+          }
+        }
+      }
+    }
+
     ctx.restore();
   }
 
-  // 2. Limatesas (hipSegments) marcadas
-  const hipLineW = Math.max(2.5, cellPx * 0.09);
+  // 2. Limatesas (hipSegments) con contorno negro/marrón muy oscuro de 2-3 px
+  const hipLineW = Math.max(2.6, Math.min(5, cellPx * 0.075));
   for (const [p1, p2] of geom.hipSegments) {
     const a = toCanvas(p1);
     const b = toCanvas(p2);
-    ctx.strokeStyle = rgbToCss(shadeRgb(baseRgb, 0.35), 0.92);
-    ctx.lineWidth = hipLineW + 1.5;
+    ctx.strokeStyle = inkColor;
+    ctx.lineWidth = hipLineW + 2.4;
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(a.x, a.y);
     ctx.lineTo(b.x, b.y);
     ctx.stroke();
 
-    ctx.strokeStyle = rgbToCss(shadeRgb(baseRgb, 0.95), 0.95);
-    ctx.lineWidth = Math.max(1.5, hipLineW * 0.55);
+    ctx.strokeStyle = rgbToCss(shadeRgb(baseRgb, 0.88), 0.96);
+    ctx.lineWidth = Math.max(1.6, hipLineW * 0.65);
     ctx.beginPath();
     ctx.moveTo(a.x, a.y);
     ctx.lineTo(b.x, b.y);
     ctx.stroke();
   }
 
-  // 3. Cumbrera (ridgeSegments) bien marcada con sombra y caballete
-  const ridgeW = Math.max(4, cellPx * 0.14);
+  // 3. Cumbrera (ridgeSegments) con contorno negro/marrón muy oscuro de 2-3 px y caballete
+  const ridgeW = Math.max(3.5, Math.min(7, cellPx * 0.11));
   for (const [p1, p2] of geom.ridgeSegments) {
     const a = toCanvas(p1);
     const b = toCanvas(p2);
-    // Sombra bajo la cumbrera
-    ctx.strokeStyle = 'rgba(10, 14, 24, 0.55)';
-    ctx.lineWidth = ridgeW + 2.5;
+    // Contorno oscuro grueso de tinta alrededor de la cumbrera
+    ctx.strokeStyle = inkColor;
+    ctx.lineWidth = ridgeW + 2.8;
     ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(a.x + 1.5, a.y + 1.5);
-    ctx.lineTo(b.x + 1.5, b.y + 1.5);
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
     ctx.stroke();
 
     // Caballete principal
-    ctx.strokeStyle = rgbToCss(shadeRgb(baseRgb, 0.62));
+    ctx.strokeStyle = rgbToCss(shadeRgb(baseRgb, 0.78));
     ctx.lineWidth = ridgeW;
     ctx.beginPath();
     ctx.moveTo(a.x, a.y);
     ctx.lineTo(b.x, b.y);
     ctx.stroke();
 
-    // Brillo superior-izquierdo de la cumbrera
-    ctx.strokeStyle = rgbToCss(shadeRgb(baseRgb, 1.28), 0.85);
-    ctx.lineWidth = Math.max(1.5, ridgeW * 0.36);
+    // Brillo sutil superior-izquierdo de la cumbrera
+    ctx.strokeStyle = rgbToCss(shadeRgb(baseRgb, 1.14), 0.75);
+    ctx.lineWidth = Math.max(1.2, ridgeW * 0.32);
     ctx.beginPath();
-    ctx.moveTo(a.x - 0.8, a.y - 0.8);
-    ctx.lineTo(b.x - 0.8, b.y - 0.8);
+    ctx.moveTo(a.x - 0.6, a.y - 0.6);
+    ctx.lineTo(b.x - 0.6, b.y - 0.6);
     ctx.stroke();
   }
 
-  // 4. Contorno oscuro en el alero (eaveContour)
+  // 4. Contorno negro/marrón muy oscuro de 2-3 px en todo el alero (eaveContour)
   if (geom.eaveContour.length >= 3) {
     const cEave = geom.eaveContour.map(toCanvas);
     ctx.beginPath();
@@ -737,8 +890,8 @@ export function renderGeneratedRoofToCanvas(
       else ctx.lineTo(p.x, p.y);
     });
     ctx.closePath();
-    ctx.strokeStyle = 'rgba(15, 23, 42, 0.92)';
-    ctx.lineWidth = Math.max(2.5, cellPx * 0.08);
+    ctx.strokeStyle = inkColor;
+    ctx.lineWidth = Math.max(2.4, Math.min(3.5, cellPx * 0.055));
     ctx.lineJoin = 'round';
     ctx.stroke();
   }

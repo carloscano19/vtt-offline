@@ -13,8 +13,11 @@ import { createEditorWallShape } from '../src/modules/mapEditor/wallAndPortalEng
 import { buildDd2vttDocument } from '../src/modules/mapEditor/dd2vttExporter';
 import {
   buildRoofGeometry,
+  computeHexHslSaturationPct,
   DEFAULT_ROOF_COLOR_BY_MATERIAL,
-  isPolygonConvex
+  isPolygonConvex,
+  renderGeneratedRoofToCanvas,
+  ROOF_COLOR_SWATCHES_BY_MATERIAL
 } from '../src/modules/mapEditor/roofGeneratorEngine';
 import {
   createPolygonRoofZone,
@@ -230,11 +233,14 @@ describe('Ronda 9 — Punto 2: Generador procedural de tejados', () => {
     expect(Math.abs(r1.x - r0.x)).toBeCloseTo(400, 1);
     expect(r0.y).toBeCloseTo(100, 1);
 
-    // Caras con distinto brillo bajo luz fija desde arriba-izquierda (cara norte > cara sur)
+    // Caras con distinto brillo sutil (~10-15 % más clara la iluminada bajo luz arriba-izquierda)
     const [fA, fB] = gHoriz.faces;
-    expect(Math.abs(fA.shadeFactor - fB.shadeFactor)).toBeGreaterThan(0.2);
-    expect(Math.max(fA.shadeFactor, fB.shadeFactor)).toBeGreaterThan(1.05);
-    expect(Math.min(fA.shadeFactor, fB.shadeFactor)).toBeLessThan(0.95);
+    const bright = Math.max(fA.shadeFactor, fB.shadeFactor);
+    const dark = Math.min(fA.shadeFactor, fB.shadeFactor);
+    const ratio = bright / dark;
+    expect(ratio).toBeGreaterThanOrEqual(1.08);
+    expect(ratio).toBeLessThanOrEqual(1.18);
+    expect(gHoriz.eaveContour).toHaveLength(4);
 
     // Rectángulo vertical 200×400 (lado largo = Y)
     const vertRect = [
@@ -321,5 +327,101 @@ describe('Ronda 9 — Punto 2: Generador procedural de tejados', () => {
     expect(updated.roofMaterial).toBe('slate');
     expect(updated.roofColor).toBe(DEFAULT_ROOF_COLOR_BY_MATERIAL.slate);
     expect(updated.contour).toEqual(contour);
+  });
+
+  it('la paleta apagada FA de Teja no supera el 45 % de saturación, existen muestras por material, contorno de alero y regeneración al cambiar color', () => {
+    const tilesSat = computeHexHslSaturationPct(DEFAULT_ROOF_COLOR_BY_MATERIAL.tiles);
+    expect(tilesSat).toBeLessThanOrEqual(45);
+    expect(computeHexHslSaturationPct(DEFAULT_ROOF_COLOR_BY_MATERIAL.slate)).toBeLessThanOrEqual(30);
+    expect(computeHexHslSaturationPct(DEFAULT_ROOF_COLOR_BY_MATERIAL.thatch)).toBeLessThanOrEqual(45);
+    expect(computeHexHslSaturationPct(DEFAULT_ROOF_COLOR_BY_MATERIAL.wood)).toBeLessThanOrEqual(45);
+
+    // 5-6 muestras apagadas por cada material procedural
+    expect(ROOF_COLOR_SWATCHES_BY_MATERIAL.tiles.length).toBeGreaterThanOrEqual(5);
+    expect(ROOF_COLOR_SWATCHES_BY_MATERIAL.slate.length).toBeGreaterThanOrEqual(5);
+    expect(ROOF_COLOR_SWATCHES_BY_MATERIAL.thatch.length).toBeGreaterThanOrEqual(5);
+    expect(ROOF_COLOR_SWATCHES_BY_MATERIAL.wood.length).toBeGreaterThanOrEqual(5);
+
+    // Comprobar con mock de Canvas 2D que dibuja el contorno del alero y regenera con el nuevo color al editarlo
+    const strokeColorsA: string[] = [];
+    const fillColorsA: string[] = [];
+    const strokeColorsB: string[] = [];
+    const fillColorsB: string[] = [];
+
+    const makeMockCanvas = (fills: string[], strokes: string[]) => ({
+      width: 0,
+      height: 0,
+      getContext: () => ({
+        save() {},
+        restore() {},
+        beginPath() {},
+        closePath() {},
+        moveTo() {},
+        lineTo() {},
+        rect() {},
+        quadraticCurveTo() {},
+        clip() {},
+        translate() {},
+        rotate() {},
+        fillRect() {
+          fills.push(String(this.fillStyle));
+        },
+        fill() {
+          fills.push(String(this.fillStyle));
+        },
+        stroke() {
+          strokes.push(String(this.strokeStyle));
+        },
+        strokeRect() {
+          strokes.push(String(this.strokeStyle));
+        },
+        fillStyle: '',
+        strokeStyle: '',
+        lineWidth: 1,
+        lineCap: 'butt',
+        lineJoin: 'miter',
+        globalAlpha: 1
+      })
+    });
+
+    const origDoc = (globalThis as { document?: unknown }).document;
+    try {
+      const contour = [
+        { x: 0, y: 0 },
+        { x: 320, y: 0 },
+        { x: 320, y: 160 },
+        { x: 0, y: 160 }
+      ];
+      const roofA = createPolygonRoofZone({
+        points: contour,
+        assetRef: { folderId: '', relativePath: '' },
+        roofStyle: 'gable',
+        roofMaterial: 'tiles',
+        roofColor: '#8a4b36'
+      })!;
+
+      (globalThis as { document?: unknown }).document = {
+        createElement: () => makeMockCanvas(fillColorsA, strokeColorsA)
+      };
+      const renderedA = renderGeneratedRoofToCanvas(roofA, { pixelsPerGrid: 80 });
+      expect(renderedA).not.toBeNull();
+      // El último trazo corresponde al contorno oscuro del alero
+      expect(strokeColorsA[strokeColorsA.length - 1]).toContain('rgba(24, 16, 11');
+
+      // Cambiar color del tejado existente a gris musgo (#5c6352) y regenerar
+      const roofB = updateRoofZoneProperties(roofA, {
+        roofColor: '#5c6352',
+        fillColor: '#5c6352'
+      });
+      (globalThis as { document?: unknown }).document = {
+        createElement: () => makeMockCanvas(fillColorsB, strokeColorsB)
+      };
+      const renderedB = renderGeneratedRoofToCanvas(roofB, { pixelsPerGrid: 80 });
+      expect(renderedB).not.toBeNull();
+      expect(fillColorsB[0]).not.toBe(fillColorsA[0]);
+      expect(strokeColorsB[strokeColorsB.length - 1]).toContain('rgba(24, 16, 11');
+    } finally {
+      (globalThis as { document?: unknown }).document = origDoc;
+    }
   });
 });

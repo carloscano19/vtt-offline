@@ -50,6 +50,7 @@ import type { ObjectBrushSettings } from '../../modules/mapEditor/objectBrushEng
 import { LIGHT_PRESETS } from '../../modules/mapEditor/lightEngine';
 import {
   DEFAULT_ROOF_COLOR_BY_MATERIAL,
+  ROOF_COLOR_SWATCHES_BY_MATERIAL,
   ROOF_MATERIAL_OPTIONS,
   ROOF_STYLE_OPTIONS
 } from '../../modules/mapEditor/roofGeneratorEngine';
@@ -863,12 +864,12 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                           </div>
                         </div>
 
-                        {/* Material: Teja / Pizarra / Paja / Madera / Textura pack */}
+                        {/* Material: Teja / Pizarra / Paja / Madera / Textura pack (con wrap para no recortar) */}
                         <div className="space-y-1">
                           <div className="text-[10px] font-bold text-violet-300 uppercase tracking-wide">
                             Material
                           </div>
-                          <div className="grid grid-cols-3 gap-1">
+                          <div className="flex flex-wrap gap-1">
                             {ROOF_MATERIAL_OPTIONS.map((mat) => {
                               const active = activeRoofMaterial === mat.id;
                               return (
@@ -891,7 +892,7 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                                       useFlatColor: mat.id !== 'texture'
                                     });
                                   }}
-                                  className={`py-1 px-1.5 rounded-md border text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                                  className={`py-1 px-2 rounded-md border text-[10px] font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
                                     active
                                       ? 'bg-violet-600/45 border-violet-400 text-white'
                                       : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
@@ -901,42 +902,55 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                                     className="w-2.5 h-2.5 rounded-full border border-white/30 shrink-0"
                                     style={{ backgroundColor: mat.defaultColor }}
                                   />
-                                  <span className="truncate">{mat.label}</span>
+                                  <span>{mat.label}</span>
                                 </button>
                               );
                             })}
                           </div>
                         </div>
 
-                        {/* Selector de color / tono */}
+                        {/* Selector de color / tono (5-6 muestras apagadas por material + selector libre) */}
                         {activeRoofMaterial !== 'texture' && (
-                          <div className="flex items-center justify-between gap-2 pt-0.5">
-                            <span className="text-[10px] text-slate-300 font-semibold">Color / tono</span>
-                            <div className="flex items-center gap-1">
-                              {(['#b84a2d', '#475569', '#c4a259', '#7c5338', '#3f6212'] as const).map(
-                                (hex) => (
+                          <div className="space-y-1 pt-0.5">
+                            <div className="flex items-center justify-between text-[10px]">
+                              <span className="text-slate-300 font-semibold">Color / tono</span>
+                              <span className="font-mono text-[9px] text-slate-400">
+                                {activeRoofColor.toLowerCase()}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {(ROOF_COLOR_SWATCHES_BY_MATERIAL[activeRoofMaterial] || []).map(
+                                (sw) => (
                                   <button
-                                    key={hex}
+                                    key={sw.hex}
                                     type="button"
+                                    title={sw.label}
                                     onClick={() => {
                                       if (selectedRoof && onUpdateSelectedRoof) {
-                                        onUpdateSelectedRoof({ roofColor: hex, fillColor: hex });
+                                        onUpdateSelectedRoof({
+                                          roofColor: sw.hex,
+                                          fillColor: sw.hex
+                                        });
                                       }
-                                      onChangeRoofSettings({ roofColor: hex, fillColor: hex });
+                                      onChangeRoofSettings({
+                                        roofColor: sw.hex,
+                                        fillColor: sw.hex
+                                      });
                                     }}
-                                    style={{ backgroundColor: hex }}
-                                    aria-label={`Tono de tejado ${hex}`}
-                                    className={`w-4 h-4 rounded-full border cursor-pointer ${
-                                      activeRoofColor.toLowerCase() === hex
-                                        ? 'border-white ring-2 ring-violet-400'
-                                        : 'border-slate-600'
+                                    style={{ backgroundColor: sw.hex }}
+                                    aria-label={`${sw.label} (${sw.hex})`}
+                                    className={`w-5 h-5 rounded-full border cursor-pointer shrink-0 transition-transform ${
+                                      activeRoofColor.toLowerCase() === sw.hex.toLowerCase()
+                                        ? 'border-white ring-2 ring-violet-400 scale-110'
+                                        : 'border-slate-500 hover:border-white'
                                     }`}
                                   />
                                 )
                               )}
                               <input
                                 type="color"
-                                aria-label="Selector de color del tejado"
+                                aria-label="Selector libre de color del tejado"
+                                title="Elegir color personalizado"
                                 value={activeRoofColor.slice(0, 7)}
                                 onChange={(e) => {
                                   if (selectedRoof && onUpdateSelectedRoof) {
@@ -950,7 +964,7 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                                     fillColor: e.target.value
                                   });
                                 }}
-                                className="w-7 h-5 rounded border border-slate-700 bg-slate-900 cursor-pointer"
+                                className="w-7 h-5 rounded border border-slate-600 bg-slate-900 cursor-pointer shrink-0"
                               />
                             </div>
                           </div>
@@ -1623,49 +1637,94 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                         />
                         <span>Crear también tejado con esta forma</span>
                       </label>
-                      {roomCreateRoof && roofSettings && onChangeRoofSettings && (
-                        <div className="space-y-1.5 pt-1 border-t border-violet-500/30">
-                          <div className="grid grid-cols-3 gap-1">
-                            {ROOF_STYLE_OPTIONS.map((st) => (
-                              <button
-                                key={st.id}
-                                type="button"
-                                onClick={() => onChangeRoofSettings({ roofStyle: st.id })}
-                                className={`py-1 px-1 rounded border text-[9px] font-semibold cursor-pointer ${
-                                  (roofSettings.roofStyle ?? 'gable') === st.id
-                                    ? 'bg-violet-600 border-violet-300 text-white'
-                                    : 'bg-slate-900/80 border-slate-700 text-slate-300 hover:text-white'
-                                }`}
-                              >
-                                {st.label}
-                              </button>
-                            ))}
+                      {roomCreateRoof && roofSettings && onChangeRoofSettings && (() => {
+                        const roomMat = roofSettings.roofMaterial ?? 'tiles';
+                        const roomColor =
+                          roofSettings.roofColor ||
+                          roofSettings.fillColor ||
+                          DEFAULT_ROOF_COLOR_BY_MATERIAL[roomMat];
+                        return (
+                          <div className="space-y-1.5 pt-1 border-t border-violet-500/30">
+                            <div className="flex flex-wrap gap-1">
+                              {ROOF_STYLE_OPTIONS.map((st) => (
+                                <button
+                                  key={st.id}
+                                  type="button"
+                                  onClick={() => onChangeRoofSettings({ roofStyle: st.id })}
+                                  className={`py-1 px-2 rounded border text-[10px] font-semibold cursor-pointer ${
+                                    (roofSettings.roofStyle ?? 'gable') === st.id
+                                      ? 'bg-violet-600 border-violet-300 text-white'
+                                      : 'bg-slate-900/80 border-slate-700 text-slate-300 hover:text-white'
+                                  }`}
+                                >
+                                  {st.label}
+                                </button>
+                              ))}
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {ROOF_MATERIAL_OPTIONS.map((mat) => (
+                                <button
+                                  key={mat.id}
+                                  type="button"
+                                  title={mat.label}
+                                  onClick={() =>
+                                    onChangeRoofSettings({
+                                      roofMaterial: mat.id,
+                                      roofColor: DEFAULT_ROOF_COLOR_BY_MATERIAL[mat.id],
+                                      fillColor: DEFAULT_ROOF_COLOR_BY_MATERIAL[mat.id]
+                                    })
+                                  }
+                                  className={`py-1 px-2 rounded border text-[10px] font-semibold flex items-center gap-1 cursor-pointer ${
+                                    roomMat === mat.id
+                                      ? 'bg-violet-600 border-violet-300 text-white'
+                                      : 'bg-slate-900/80 border-slate-700 text-slate-300 hover:text-white'
+                                  }`}
+                                >
+                                  <span
+                                    className="w-2 h-2 rounded-full border border-white/30 shrink-0"
+                                    style={{ backgroundColor: mat.defaultColor }}
+                                  />
+                                  <span>{mat.label}</span>
+                                </button>
+                              ))}
+                            </div>
+                            {roomMat !== 'texture' && (
+                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                {(ROOF_COLOR_SWATCHES_BY_MATERIAL[roomMat] || []).map((sw) => (
+                                  <button
+                                    key={sw.hex}
+                                    type="button"
+                                    title={sw.label}
+                                    aria-label={`Color tejado sala ${sw.label}`}
+                                    onClick={() =>
+                                      onChangeRoofSettings({ roofColor: sw.hex, fillColor: sw.hex })
+                                    }
+                                    style={{ backgroundColor: sw.hex }}
+                                    className={`w-4 h-4 rounded-full border cursor-pointer shrink-0 ${
+                                      roomColor.toLowerCase() === sw.hex.toLowerCase()
+                                        ? 'border-white ring-2 ring-violet-400'
+                                        : 'border-slate-500 hover:border-white'
+                                    }`}
+                                  />
+                                ))}
+                                <input
+                                  type="color"
+                                  aria-label="Color libre del tejado de la sala"
+                                  title="Elegir color personalizado"
+                                  value={roomColor.slice(0, 7)}
+                                  onChange={(e) =>
+                                    onChangeRoofSettings({
+                                      roofColor: e.target.value,
+                                      fillColor: e.target.value
+                                    })
+                                  }
+                                  className="w-6 h-5 rounded border border-slate-600 bg-slate-900 cursor-pointer shrink-0"
+                                />
+                              </div>
+                            )}
                           </div>
-                          <div className="grid grid-cols-5 gap-1">
-                            {ROOF_MATERIAL_OPTIONS.map((mat) => (
-                              <button
-                                key={mat.id}
-                                type="button"
-                                title={mat.label}
-                                onClick={() =>
-                                  onChangeRoofSettings({
-                                    roofMaterial: mat.id,
-                                    roofColor: DEFAULT_ROOF_COLOR_BY_MATERIAL[mat.id],
-                                    fillColor: DEFAULT_ROOF_COLOR_BY_MATERIAL[mat.id]
-                                  })
-                                }
-                                className={`py-1 px-0.5 rounded border text-[9px] font-semibold truncate cursor-pointer ${
-                                  (roofSettings.roofMaterial ?? 'tiles') === mat.id
-                                    ? 'bg-violet-600 border-violet-300 text-white'
-                                    : 'bg-slate-900/80 border-slate-700 text-slate-300 hover:text-white'
-                                }`}
-                              >
-                                {mat.id === 'texture' ? 'Pack' : mat.label}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
+                        );
+                      })()}
                     </div>
                   )}
                 </div>
