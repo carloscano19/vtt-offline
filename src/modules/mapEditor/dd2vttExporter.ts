@@ -21,7 +21,13 @@ import type {
 import type { UVTTData, UVTTPortal, UVTTRoof, UVTTWallKindExt } from '../../types/uvtt';
 import type { EditorDirectoryHandleLike } from './localAssetIndexer';
 import { localThumbnailService } from './localThumbnailService';
-import { computeMapLineOfSightOverlay, computePortalSpriteLayout, DEFAULT_WALL_THICKNESS_PX, isFreestandingPortal } from './wallAndPortalEngine';
+import {
+  computeMapLineOfSightOverlay,
+  computePortalSpriteLayout,
+  DEFAULT_WALL_THICKNESS_PX,
+  isFreestandingPortal,
+  splitWallPolylineByPortals
+} from './wallAndPortalEngine';
 import { toDd2vttLights } from './lightEngine';
 import { cropEditorMapToContent } from './mapResizeEngine';
 import {
@@ -414,33 +420,171 @@ function drawMaskedTiledLayer(
   mainCtx.drawImage(layerCanvas, 0, 0);
 }
 
-function drawTexturedPolylineStroke(
+/**
+ * Dibuja una polilínea texturizada orientada a lo largo de la curva (cinta continua tipo PixiJS Mesh UV),
+ * evitando troceados o huecos en caminos de losas/tablones y paredes con textura.
+ */
+export function drawTexturedRibbonPolyline(
   ctx: CanvasRenderingContext2D,
   points: readonly EditorPoint2D[],
   closed: boolean,
-  img: HTMLImageElement | ImageBitmap,
+  img: CanvasImageSource,
   widthPx: number,
   scale: number,
-  opacity: number
+  opacity: number,
+  options?: {
+    flipSide?: boolean;
+    castShadow?: boolean;
+  }
 ): void {
   if (points.length < 2) return;
+
+  const pts: EditorPoint2D[] = [];
+  for (let i = 0; i < points.length; i++) {
+    const p = { x: points[i].x * scale, y: points[i].y * scale };
+    if (pts.length === 0 || Math.hypot(p.x - pts[pts.length - 1].x, p.y - pts[pts.length - 1].y) > 0.25) {
+      pts.push(p);
+    }
+  }
+  if (closed && pts.length >= 2) {
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    if (Math.hypot(first.x - last.x, first.y - last.y) > 0.25) {
+      pts.push({ x: first.x, y: first.y });
+    }
+  }
+  if (pts.length < 2) return;
+
+  const ribbonH = Math.max(2, widthPx * scale);
+  const halfH = ribbonH * 0.5;
+  const rawW =
+    'naturalWidth' in img
+      ? (img as HTMLImageElement).naturalWidth
+      : 'width' in img
+        ? Number((img as HTMLCanvasElement | ImageBitmap).width)
+        : 256;
+  const rawH =
+    'naturalHeight' in img
+      ? (img as HTMLImageElement).naturalHeight
+      : 'height' in img
+        ? Number((img as HTMLCanvasElement | ImageBitmap).height)
+        : 256;
+  const texW = Math.max(1, rawW || 256);
+  const texH = Math.max(1, rawH || 256);
+  const tileW = Math.max(2, texW * (ribbonH / texH));
+  const flipY = options?.flipSide ? -1 : 1;
+
+  // Sombra suave proyectada hacia el suelo (para paredes)
+  if (options?.castShadow) {
+    ctx.save();
+    ctx.globalAlpha = opacity * 0.34;
+    ctx.strokeStyle = '#020617';
+    ctx.lineWidth = ribbonH * 1.12;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    const sOff = Math.max(2, 10 * scale);
+    ctx.moveTo(pts[0].x + sOff, pts[0].y + sOff * 1.15);
+    for (let i = 1; i < pts.length; i++) {
+      ctx.lineTo(pts[i].x + sOff, pts[i].y + sOff * 1.15);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Calcular normales en cada vértice con mitre acotado (esquinas limpias sin picos ni huecos)
+  const n = pts.length;
+  const leftPts: EditorPoint2D[] = new Array(n);
+  const rightPts: EditorPoint2D[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const prev = i > 0 ? pts[i - 1] : closed ? pts[n - 2] : pts[i];
+    const next = i < n - 1 ? pts[i + 1] : closed ? pts[1] : pts[i];
+
+    const d1x = pts[i].x - prev.x;
+    const d1y = pts[i].y - prev.y;
+    const l1 = Math.hypot(d1x, d1y);
+    const d2x = next.x - pts[i].x;
+    const d2y = next.y - pts[i].y;
+    const l2 = Math.hypot(d2x, d2y);
+
+    let nx = 0;
+    let ny = -1;
+    let miterLen = halfH;
+
+    if (l1 > 1e-4 && l2 > 1e-4) {
+      const n1x = -d1y / l1;
+      const n1y = d1x / l1;
+      const n2x = -d2y / l2;
+      const n2y = d2x / l2;
+      const bx = n1x + n2x;
+      const by = n1y + n2y;
+      const bl = Math.hypot(bx, by);
+      if (bl > 1e-4) {
+        nx = bx / bl;
+        ny = by / bl;
+        const dot = Math.max(0.45, nx * n1x + ny * n1y);
+        miterLen = Math.min(halfH * 1.75, halfH / dot);
+      } else {
+        nx = n1x;
+        ny = n1y;
+      }
+    } else if (l2 > 1e-4) {
+      nx = -d2y / l2;
+      ny = d2x / l2;
+    } else if (l1 > 1e-4) {
+      nx = -d1y / l1;
+      ny = d1x / l1;
+    }
+
+    leftPts[i] = { x: pts[i].x + nx * miterLen, y: pts[i].y + ny * miterLen };
+    rightPts[i] = { x: pts[i].x - nx * miterLen, y: pts[i].y - ny * miterLen };
+  }
+
   ctx.save();
   ctx.globalAlpha = opacity;
-  ctx.lineWidth = Math.max(2, widthPx * scale);
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  const pat = ctx.createPattern(img as CanvasImageSource, 'repeat');
-  if (pat && typeof DOMMatrix !== 'undefined' && typeof pat.setTransform === 'function') {
-    pat.setTransform(new DOMMatrix().scale(scale, scale));
+
+  let arcLen = 0;
+  for (let i = 0; i < n - 1; i++) {
+    const p0 = pts[i];
+    const p1 = pts[i + 1];
+    const dx = p1.x - p0.x;
+    const dy = p1.y - p0.y;
+    const segLen = Math.hypot(dx, dy);
+    if (segLen < 0.25) continue;
+    const angle = Math.atan2(dy, dx);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(leftPts[i].x, leftPts[i].y);
+    ctx.lineTo(leftPts[i + 1].x, leftPts[i + 1].y);
+    ctx.lineTo(rightPts[i + 1].x, rightPts[i + 1].y);
+    ctx.lineTo(rightPts[i].x, rightPts[i].y);
+    ctx.closePath();
+    ctx.clip();
+
+    ctx.translate(p0.x, p0.y);
+    ctx.rotate(angle);
+    if (flipY < 0) {
+      ctx.scale(1, -1);
+    }
+
+    // Dibujar teselas continuas a lo largo del tramo con margen suficiente para cubrir el mitre
+    const padX = Math.max(halfH * 1.8, 4);
+    const startOffset = ((arcLen % tileW) + tileW) % tileW;
+    let drawX = -startOffset;
+    while (drawX > -padX) {
+      drawX -= tileW;
+    }
+    const endX = segLen + padX;
+    while (drawX < endX) {
+      ctx.drawImage(img, drawX, -halfH, tileW + 0.5, ribbonH);
+      drawX += tileW;
+    }
+
+    ctx.restore();
+    arcLen += segLen;
   }
-  ctx.strokeStyle = pat || '#64748b';
-  ctx.beginPath();
-  ctx.moveTo(points[0].x * scale, points[0].y * scale);
-  for (let i = 1; i < points.length; i++) {
-    ctx.lineTo(points[i].x * scale, points[i].y * scale);
-  }
-  if (closed) ctx.closePath();
-  ctx.stroke();
+
   ctx.restore();
 }
 
@@ -820,22 +964,28 @@ export async function renderEditorMapForDd2vttExport(
     }
   }
 
-  // 7. Paredes con textura (las paredes puras de visión sobre imagen no se pintan encima del arte)
+  // 7. Paredes con textura (cortadas en huecos de puertas/ventanas y con sombra suave, igual que en el editor)
   if (vis.walls !== false) {
+    const portalsForWalls = effective.portals || [];
     for (const wall of effective.walls || []) {
       if (!wall.points || wall.points.length < 2 || !hasValidAssetRef(wall.assetRef)) continue;
       const tex = await loadLocalAssetImage(wall.assetRef, options.folderHandles, imageCache);
       if (!tex) continue;
-      const poly = expandShapeToPolyline(wall.points, wall.closed, wall.segmentCurves, 10);
-      drawTexturedPolylineStroke(
-        ctx,
-        poly,
-        wall.closed,
-        tex,
-        wall.thicknessPx || DEFAULT_WALL_THICKNESS_PX,
-        scale,
-        wall.opacity ?? 1
-      );
+      const subPolylines = splitWallPolylineByPortals(wall, portalsForWalls, 12);
+      const isIntactClosed = wall.closed && subPolylines.length === 1;
+      for (const poly of subPolylines) {
+        if (poly.length < 2) continue;
+        drawTexturedRibbonPolyline(
+          ctx,
+          poly,
+          isIntactClosed,
+          tex as CanvasImageSource,
+          wall.thicknessPx || DEFAULT_WALL_THICKNESS_PX,
+          scale,
+          wall.opacity ?? 1,
+          { castShadow: wall.castShadow !== false }
+        );
+      }
     }
 
     // 8. Portales con textura
@@ -876,7 +1026,7 @@ export async function renderEditorMapForDd2vttExport(
     }
   }
 
-  // 10. Caminos (Nivel 6)
+  // 10. Caminos (Nivel 6: cinta texturizada orientada a lo largo de la curva, idéntica al editor)
   for (const pathItem of effective.paths || []) {
     if (!pathItem.points || pathItem.points.length < 2) continue;
     const tex = await loadLocalAssetImage(pathItem.assetRef, options.folderHandles, imageCache);
@@ -884,14 +1034,15 @@ export async function renderEditorMapForDd2vttExport(
     const sampled = pathItem.segmentCurves
       ? expandShapeToPolyline(pathItem.points, pathItem.closed, pathItem.segmentCurves, 12)
       : samplePathSpline(pathItem.points, 10, pathItem.closed);
-    drawTexturedPolylineStroke(
+    drawTexturedRibbonPolyline(
       ctx,
       sampled,
-      pathItem.closed,
-      tex,
+      Boolean(pathItem.closed),
+      tex as CanvasImageSource,
       (pathItem.widthPx || 128) * (pathItem.scale || 1),
       scale,
-      pathItem.opacity ?? 1
+      pathItem.opacity ?? 1,
+      { flipSide: Boolean(pathItem.flipSide) }
     );
   }
 
