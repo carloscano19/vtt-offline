@@ -1,6 +1,11 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
 import { useGameStore } from '../../stores/useGameStore';
 import { db } from '../../db/dexie';
+import {
+  isDynamicImportChunkError,
+  NEW_VERSION_RELOAD_MESSAGE,
+  triggerSingleChunkReload
+} from '../../modules/runtime/chunkReloadGuard';
 
 interface Props {
   children: ReactNode;
@@ -10,25 +15,35 @@ interface State {
   hasError: boolean;
   error: Error | null;
   errorInfo: ErrorInfo | null;
+  isReloadingNewVersion: boolean;
 }
 
 export class ErrorBoundary extends Component<Props, State> {
   public state: State = {
     hasError: false,
     error: null,
-    errorInfo: null
+    errorInfo: null,
+    isReloadingNewVersion: false
   };
 
   public static getDerivedStateFromError(error: Error): State {
     return {
       hasError: true,
       error,
-      errorInfo: null
+      errorInfo: null,
+      isReloadingNewVersion: false
     };
   }
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('[ErrorBoundary] Uncaught application error:', error, errorInfo);
+    if (isDynamicImportChunkError(error)) {
+      const reloaded = triggerSingleChunkReload();
+      if (reloaded) {
+        this.setState({ errorInfo, isReloadingNewVersion: true });
+        return;
+      }
+    }
     this.setState({ errorInfo });
   }
 
@@ -79,6 +94,46 @@ export class ErrorBoundary extends Component<Props, State> {
 
   public render() {
     if (this.state.hasError) {
+      if (this.state.isReloadingNewVersion) {
+        return (
+          <div
+            role="status"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              minHeight: '100vh',
+              width: '100vw',
+              backgroundColor: 'var(--bg-primary, #090d16)',
+              color: 'var(--text-primary, #f8fafc)',
+              padding: '24px',
+              boxSizing: 'border-box',
+              fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'
+            }}
+          >
+            <div
+              style={{
+                maxWidth: '420px',
+                width: '100%',
+                backgroundColor: 'var(--bg-panel, #1e293b)',
+                border: '1px solid #38bdf8',
+                borderRadius: '12px',
+                padding: '24px',
+                textAlign: 'center'
+              }}
+            >
+              <h1 style={{ margin: '0 0 8px 0', fontSize: '18px', fontWeight: 600 }}>
+                {NEW_VERSION_RELOAD_MESSAGE}
+              </h1>
+              <p style={{ margin: 0, color: '#94a3b8', fontSize: '13px' }}>
+                Actualizando los módulos de la aplicación tras un nuevo despliegue.
+              </p>
+            </div>
+          </div>
+        );
+      }
+
       const errorMessage = this.state.error?.message || 'Error desconocido';
       const errorStack = this.state.error?.stack || this.state.errorInfo?.componentStack || '';
 
