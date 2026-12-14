@@ -89,8 +89,9 @@ export function parseUVTT(jsonString: string): ParsedUVTTResult {
 
   const gridWidth = map_size?.x ?? 10;
   const gridHeight = map_size?.y ?? 10;
-  const widthPx = gridWidth * ppg;
-  const heightPx = gridHeight * ppg;
+  // Las dimensiones de la imagen en píxeles siempre son enteras (aunque pixels_per_grid tenga decimales, p. ej. 88.45)
+  const widthPx = Math.max(1, Math.round(gridWidth * ppg));
+  const heightPx = Math.max(1, Math.round(gridHeight * ppg));
 
   // Convertir paredes (line_of_sight y objects_line_of_sight) a píxeles locales del mapa
   const walls: MapWall[] = [];

@@ -291,11 +291,17 @@ class CloudSyncManager {
           name: asset.name,
           type: asset.type,
           mime_type: asset.mimeType,
-          size: asset.blob.size || 0,
+          size: Math.max(0, Math.round(asset.blob.size || 0)),
           tags: cloudTags,
           storage_path: storagePath,
-          width: asset.width || null,
-          height: asset.height || null,
+          width:
+            typeof asset.width === 'number' && Number.isFinite(asset.width)
+              ? Math.round(asset.width)
+              : null,
+          height:
+            typeof asset.height === 'number' && Number.isFinite(asset.height)
+              ? Math.round(asset.height)
+              : null,
           updated_at: new Date().toISOString()
         };
 

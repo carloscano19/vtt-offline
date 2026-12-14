@@ -225,8 +225,8 @@ export async function importEditorDd2vttToLibrary(params: {
     mimeType: parsed.mimeType,
     blob: parsed.imageBlob,
     createdAt: isReplace ? existingMap!.createdAt : Date.now(),
-    width: parsed.widthPx,
-    height: parsed.heightPx,
+    width: Math.max(1, Math.round(parsed.widthPx)),
+    height: Math.max(1, Math.round(parsed.heightPx)),
     mapData: mapDataWithRoofAssets,
     tags
   };
