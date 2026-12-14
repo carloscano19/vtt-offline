@@ -250,13 +250,16 @@ describe('Editor de Mapas — Ronda 3 (Líquidos procedurales, Luces bloqueadas 
       {
         position: { x: 12.5, y: 8.25 },
         range: 6,
+        bright_range: 3,
         intensity: 1.2,
         color: 'ffffae42',
-        shadows: true
+        shadows: true,
+        flicker: true
       },
       {
         position: { x: 4, y: 2 },
         range: 5,
+        bright_range: 2,
         intensity: 0.8,
         color: 'ff60a5fa',
         shadows: false
