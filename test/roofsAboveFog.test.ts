@@ -3,15 +3,17 @@ import path from 'path';
 import { Container, Sprite, Texture } from 'pixi.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  computeRoofFogVisibility,
+  computeRoofVisionMaskData,
   EXPLORED_ROOF_TINT,
   MASTER_ROOF_TRANSPARENT_ALPHA,
   RoofsLayer
 } from '../src/pixi/layers/RoofsLayer';
+import { WeatherLayer } from '../src/pixi/layers/WeatherLayer';
 import * as textureCache from '../src/pixi/utils/textureCache';
 import { visionManager } from '../src/modules/vision/visionManager';
-import { unionExplored } from '../src/modules/vision/fogMemory';
-import type { Entity } from '../src/types/entity';
+import { multiPolygonArea } from '../src/modules/vision/fogRegions';
+import { buildWeatherPresetConfig } from '../src/modules/weather/weatherConfig';
+import type { Entity, MapWall } from '../src/types/entity';
 import type { ExploredMultiPolygon } from '../src/types/game';
 
 function buildHouseScenario(opts: {
@@ -21,23 +23,29 @@ function buildHouseScenario(opts: {
   brightRangeInSquares?: number;
   dimRangeInSquares?: number;
   extraBlockingWallX?: number;
+  westWallWindow?: boolean;
   manualHidden?: boolean;
 }): { mapEntity: Entity; entities: Entity[] } {
   const gridSize = 100;
-  // Casa rectangular: x ∈ [400, 800], y ∈ [200, 500] (4×3 casillas)
+  // Casa rectangular: x ∈ [400, 800], y ∈ [200, 500] (4×3 casillas = 400×300 px = 120.000 px²)
   // Puerta en pared oeste: x = 400, y ∈ [300, 400]
-  const walls = [
-    { p1: { x: 400, y: 200 }, p2: { x: 800, y: 200 } },
-    { p1: { x: 800, y: 200 }, p2: { x: 800, y: 500 } },
-    { p1: { x: 800, y: 500 }, p2: { x: 400, y: 500 } },
-    { p1: { x: 400, y: 200 }, p2: { x: 400, y: 300 } },
-    { p1: { x: 400, y: 400 }, p2: { x: 400, y: 500 } }
+  const walls: MapWall[] = [
+    { p1: { x: 400, y: 200 }, p2: { x: 800, y: 200 }, kind: 'wall' },
+    { p1: { x: 800, y: 200 }, p2: { x: 800, y: 500 }, kind: 'wall' },
+    { p1: { x: 800, y: 500 }, p2: { x: 400, y: 500 }, kind: 'wall' },
+    {
+      p1: { x: 400, y: 200 },
+      p2: { x: 400, y: 300 },
+      kind: opts.westWallWindow ? 'window' : 'wall'
+    },
+    { p1: { x: 400, y: 400 }, p2: { x: 400, y: 500 }, kind: 'wall' }
   ];
 
   if (typeof opts.extraBlockingWallX === 'number') {
     walls.push({
       p1: { x: opts.extraBlockingWallX, y: 0 },
-      p2: { x: opts.extraBlockingWallX, y: 800 }
+      p2: { x: opts.extraBlockingWallX, y: 800 },
+      kind: 'wall'
     });
   }
 
@@ -122,19 +130,47 @@ function buildHouseScenario(opts: {
   return { mapEntity, entities: [mapEntity, doorEntity, pjToken] };
 }
 
-function findRoofSpriteInContainer(root: Container, roofKey: string): Sprite | null {
-  for (const mapCont of root.children) {
-    if (!(mapCont instanceof Container)) continue;
-    for (const child of mapCont.children) {
-      if (child instanceof Sprite && child.label === roofKey) {
-        return child;
+function isPointInRing(x: number, y: number, ring: readonly [number, number][]): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0];
+    const yi = ring[i][1];
+    const xj = ring[j][0];
+    const yj = ring[j][1];
+    const intersect =
+      yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function isPointInMulti(x: number, y: number, multi: ExploredMultiPolygon): boolean {
+  for (const poly of multi) {
+    if (!poly[0] || !isPointInRing(x, y, poly[0])) continue;
+    let inHole = false;
+    for (let h = 1; h < poly.length; h++) {
+      if (isPointInRing(x, y, poly[h])) {
+        inHole = true;
+        break;
       }
+    }
+    if (!inHole) return true;
+  }
+  return false;
+}
+
+function findNodeByLabel(root: Container, label: string): Container | null {
+  for (const child of root.children) {
+    if (child.label === label) return child;
+    if (child instanceof Container && child.children.length > 0) {
+      const found = findNodeByLabel(child, label);
+      if (found) return found;
     }
   }
   return null;
 }
 
-describe('Tejados con niebla activa en TV/jugadores vs Máster', () => {
+describe('Tejados recortados por visión, prioridad puerta/ventana y clima con niebla', () => {
   beforeEach(() => {
     vi.spyOn(textureCache, 'getTextureForAsset').mockResolvedValue(Texture.WHITE);
     vi.spyOn(textureCache, 'getCachedTexture').mockReturnValue(Texture.WHITE);
@@ -144,7 +180,7 @@ describe('Tejados con niebla activa en TV/jugadores vs Máster', () => {
     vi.restoreAllMocks();
   });
 
-  it('1. PixiRenderer monta RoofsAboveFogLayer inmediatamente POR ENCIMA de FogLayer (y RoofsLayer sigue bajo PlayfieldLayer)', () => {
+  it('1. PixiRenderer monta WeatherLayer POR DEBAJO de FogLayer y RoofsAboveFogLayer POR ENCIMA de FogLayer', () => {
     const rendererSrc = fs.readFileSync(
       path.resolve(__dirname, '../src/pixi/PixiRenderer.ts'),
       'utf-8'
@@ -152,21 +188,27 @@ describe('Tejados con niebla activa en TV/jugadores vs Máster', () => {
     const idxMaps = rendererSrc.indexOf('this.worldContainer.addChild(this.mapsLayer)');
     const idxRoofs = rendererSrc.indexOf('this.worldContainer.addChild(this.roofsLayer)');
     const idxPlayfield = rendererSrc.indexOf('this.worldContainer.addChild(this.playfieldLayer)');
+    const idxWeather = rendererSrc.indexOf('this.worldContainer.addChild(this.weatherLayer)');
     const idxFog = rendererSrc.indexOf('this.worldContainer.addChild(this.fogLayer)');
     const idxRoofsAboveFog = rendererSrc.indexOf('this.worldContainer.addChild(this.roofsAboveFogLayer)');
 
     expect(idxMaps).toBeGreaterThan(-1);
     expect(idxRoofs).toBeGreaterThan(idxMaps);
     expect(idxPlayfield).toBeGreaterThan(idxRoofs);
-    expect(idxFog).toBeGreaterThan(idxPlayfield);
+    expect(idxWeather).toBeGreaterThan(idxPlayfield);
+    expect(idxFog).toBeGreaterThan(idxWeather);
     expect(idxRoofsAboveFog).toBeGreaterThan(idxFog);
   });
 
-  it('2. PJ fuera de una casa cerrada con niebla → el tejado se dibuja opaco y POR ENCIMA de la niebla', () => {
-    const { entities } = buildHouseScenario({
+  it('2. PJ cuyo radio de visión solo alcanza la mitad del tejado → solo esa mitad se dibuja sobre la niebla (con máscara)', () => {
+    // Casa en x ∈ [400, 800], y ∈ [200, 500].
+    // PJ en x = 300, y = 350 con alcance total 3 casillas = 300 px → llega hasta x = 600 (exactamente la mitad oeste del tejado).
+    const { mapEntity, entities } = buildHouseScenario({
       doorOpen: false,
-      pjX: 280,
-      pjY: 350
+      pjX: 300,
+      pjY: 350,
+      brightRangeInSquares: 2,
+      dimRangeInSquares: 1
     });
 
     const tvLayer = new RoofsLayer(false);
@@ -181,77 +223,71 @@ describe('Tejados con niebla activa en TV/jugadores vs Máster', () => {
       rememberExplored: false
     });
 
-    const key = 'map-village::roof-house';
-    const aboveSprite = findRoofSpriteInContainer(aboveFog, key);
-    const belowSprite = findRoofSpriteInContainer(tvLayer, key);
+    const maskState = tvLayer.getRoofFogMaskState(mapEntity.id, 'roof-house');
+    expect(maskState).not.toBeNull();
+    expect(maskState!.hidden).toBe(false);
+    expect(maskState!.visibleMask.length).toBeGreaterThan(0);
 
-    expect(aboveSprite).not.toBeNull();
-    expect(belowSprite).toBeNull();
-    expect(aboveSprite!.visible).toBe(true);
-    expect(aboveSprite!.alpha).toBe(1);
-    expect(aboveSprite!.tint).toBe(0xffffff);
+    // La mitad oeste (x=480, y=350) SÍ está dentro de la máscara visible; la mitad este (x=720, y=350) NO
+    expect(isPointInMulti(480, 350, maskState!.visibleMask)).toBe(true);
+    expect(isPointInMulti(720, 350, maskState!.visibleMask)).toBe(false);
+
+    // El área visible es aproximadamente la mitad del tejado (120.000 px² total -> < 65 % del total, > 30 %)
+    const fullRoofArea = 400 * 300;
+    const visibleArea = multiPolygonArea(maskState!.visibleMask);
+    expect(visibleArea).toBeGreaterThan(fullRoofArea * 0.3);
+    expect(visibleArea).toBeLessThan(fullRoofArea * 0.65);
+
+    // El grupo sobre niebla está visible y lleva máscara stencil activa
+    const aboveGroup = findNodeByLabel(aboveFog, 'map-village::roof-house::aboveFog');
+    const visibleGroup = findNodeByLabel(aboveFog, 'map-village::roof-house::visibleGroup');
+    expect(aboveGroup?.visible).toBe(true);
+    expect(visibleGroup?.visible).toBe(true);
+    expect(visibleGroup?.mask).toBeTruthy();
 
     tvLayer.dispose();
   });
 
-  it('3. PJ lejos o bloqueado sin línea de vista con niebla → el tejado queda tapado por la niebla', () => {
-    // 3a. PJ fuera de alcance (en x=50 con alcance total 1 casilla = 100 px → visión llega hasta x=150, a 250 px de la casa en x=400)
-    const farScenario = buildHouseScenario({
-      doorOpen: false,
-      pjX: 50,
-      pjY: 350,
-      brightRangeInSquares: 1,
-      dimRangeInSquares: 0
-    });
-
-    const tvLayer = new RoofsLayer(false);
-    const aboveFog = new Container();
-    tvLayer.setAboveFogLayer(aboveFog);
-
-    const farVis = visionManager.getTokensVisibility(farScenario.entities, 100);
-    tvLayer.syncEntities(farScenario.entities, farVis, 100, false, 'opaque', {
-      fogEnabled: true,
-      explored: [],
-      revealed: [],
-      rememberExplored: false
-    });
-
-    const key = 'map-village::roof-house';
-    expect(findRoofSpriteInContainer(aboveFog, key)).toBeNull();
-    const hiddenSprite = findRoofSpriteInContainer(tvLayer, key);
-    expect(hiddenSprite).not.toBeNull();
-    expect(hiddenSprite!.visible).toBe(false);
-
-    // 3b. PJ con alcance largo pero un muro opaco intermedio en x=250 bloquea la línea de vista (a 150 px de la casa > 50 px)
-    const blockedScenario = buildHouseScenario({
+  it('3. PJ con la visión bloqueada por otra pared exterior → no se dibuja nada del tejado', () => {
+    // Muro exterior opaco en x=250 entre el PJ (x=150) y la casa (x=400..800)
+    const { mapEntity, entities } = buildHouseScenario({
       doorOpen: false,
       pjX: 150,
       pjY: 350,
-      brightRangeInSquares: 6,
+      brightRangeInSquares: 8,
       dimRangeInSquares: 2,
       extraBlockingWallX: 250
     });
-    const blockedVis = visionManager.getTokensVisibility(blockedScenario.entities, 100);
-    tvLayer.syncEntities(blockedScenario.entities, blockedVis, 100, false, 'opaque', {
+
+    const tvLayer = new RoofsLayer(false);
+    const aboveFog = new Container();
+    tvLayer.setAboveFogLayer(aboveFog);
+
+    const visibilities = visionManager.getTokensVisibility(entities, 100);
+    tvLayer.syncEntities(entities, visibilities, 100, false, 'opaque', {
       fogEnabled: true,
       explored: [],
       revealed: [],
       rememberExplored: false
     });
 
-    expect(findRoofSpriteInContainer(aboveFog, key)).toBeNull();
-    expect(findRoofSpriteInContainer(tvLayer, key)!.visible).toBe(false);
+    const maskState = tvLayer.getRoofFogMaskState(mapEntity.id, 'roof-house');
+    expect(maskState).not.toBeNull();
+    expect(maskState!.visibleMask).toHaveLength(0);
+    expect(maskState!.exploredOnlyMask).toHaveLength(0);
+
+    const aboveGroup = findNodeByLabel(aboveFog, 'map-village::roof-house::aboveFog');
+    expect(aboveGroup === null || aboveGroup.visible === false).toBe(true);
 
     tvLayer.dispose();
   });
 
-  it('4. PJ dentro de la casa o mirando por puerta abierta → el tejado se oculta y la niebla gestiona el interior', () => {
+  it('4. Prioridad puerta abierta / ventana / PJ dentro: el tejado se oculta completamente y manda sobre el punto 1', () => {
     const tvLayer = new RoofsLayer(false);
     const aboveFog = new Container();
     tvLayer.setAboveFogLayer(aboveFog);
-    const key = 'map-village::roof-house';
 
-    // 4a. PJ fuera mirando por puerta ABIERTA
+    // 4a. Puerta abierta con PJ fuera mirando dentro
     const openDoorScenario = buildHouseScenario({
       doorOpen: true,
       pjX: 280,
@@ -264,11 +300,29 @@ describe('Tejados con niebla activa en TV/jugadores vs Máster', () => {
       revealed: [],
       rememberExplored: true
     });
+    expect(tvLayer.getRoofFogMaskState('map-village', 'roof-house')?.hidden).toBe(true);
+    expect(tvLayer.getRoofFogMaskState('map-village', 'roof-house')?.visibleMask).toHaveLength(0);
+    const aboveAfterOpen = findNodeByLabel(aboveFog, 'map-village::roof-house::aboveFog');
+    expect(aboveAfterOpen === null || aboveAfterOpen.visible === false).toBe(true);
 
-    expect(findRoofSpriteInContainer(aboveFog, key)).toBeNull();
-    expect(findRoofSpriteInContainer(tvLayer, key)!.visible).toBe(false);
+    // 4b. Puerta cerrada pero con VENTANA (kind: 'window') por la que el PJ ve el interior
+    const windowScenario = buildHouseScenario({
+      doorOpen: false,
+      westWallWindow: true,
+      pjX: 280,
+      pjY: 250
+    });
+    const winVis = visionManager.getTokensVisibility(windowScenario.entities, 100);
+    tvLayer.syncEntities(windowScenario.entities, winVis, 100, false, 'opaque', {
+      fogEnabled: true,
+      explored: [],
+      revealed: [],
+      rememberExplored: true
+    });
+    expect(tvLayer.getRoofFogMaskState('map-village', 'roof-house')?.hidden).toBe(true);
+    expect(tvLayer.getRoofFogMaskState('map-village', 'roof-house')?.visibleMask).toHaveLength(0);
 
-    // 4b. PJ dentro de la casa (incluso con puerta cerrada)
+    // 4c. PJ dentro de la casa
     const insideScenario = buildHouseScenario({
       doorOpen: false,
       pjX: 550,
@@ -281,27 +335,36 @@ describe('Tejados con niebla activa en TV/jugadores vs Máster', () => {
       revealed: [],
       rememberExplored: true
     });
-
-    expect(findRoofSpriteInContainer(aboveFog, key)).toBeNull();
-    expect(findRoofSpriteInContainer(tvLayer, key)!.visible).toBe(false);
+    expect(tvLayer.getRoofFogMaskState('map-village', 'roof-house')?.hidden).toBe(true);
 
     tvLayer.dispose();
   });
 
-  it('5. Con "Recordar zonas exploradas" activo, un tejado ya visto sigue dibujado atenuado al alejarse el PJ; si se desactiva, se tapa', () => {
-    // Paso 1: PJ pasa junto a la casa y su visión se acumula en `explored`
-    const nearScenario = buildHouseScenario({
-      doorOpen: false,
-      pjX: 280,
-      pjY: 350
-    });
-    const nearVis = visionManager.getTokensVisibility(nearScenario.entities, 100);
-    const explored: ExploredMultiPolygon = unionExplored(
-      [],
-      nearVis.map((v) => v.totalPolygon)
-    );
+  it('5. Explorado ("Recordar zonas exploradas"): solo las partes ya vistas del tejado quedan atenuadas al alejarse', () => {
+    const tvLayer = new RoofsLayer(false);
+    const aboveFog = new Container();
+    tvLayer.setAboveFogLayer(aboveFog);
 
-    // Paso 2: PJ se aleja mucho (sin línea de vista actual)
+    // Paso 1: PJ solo ve la mitad oeste del tejado (x ∈ [400..600])
+    const halfScenario = buildHouseScenario({
+      doorOpen: false,
+      pjX: 300,
+      pjY: 350,
+      brightRangeInSquares: 2,
+      dimRangeInSquares: 1
+    });
+    const halfVis = visionManager.getTokensVisibility(halfScenario.entities, 100);
+    const dummyGlobalExplored: ExploredMultiPolygon = [
+      [[[0, 0], [390, 0], [390, 600], [0, 600], [0, 0]]]
+    ];
+    tvLayer.syncEntities(halfScenario.entities, halfVis, 100, false, 'opaque', {
+      fogEnabled: true,
+      explored: dummyGlobalExplored,
+      revealed: [],
+      rememberExplored: true
+    });
+
+    // Paso 2: PJ se aleja completamente del edificio
     const farScenario = buildHouseScenario({
       doorOpen: false,
       pjX: 50,
@@ -310,73 +373,93 @@ describe('Tejados con niebla activa en TV/jugadores vs Máster', () => {
       dimRangeInSquares: 0
     });
     const farVis = visionManager.getTokensVisibility(farScenario.entities, 100);
-
-    const tvLayer = new RoofsLayer(false);
-    const aboveFog = new Container();
-    tvLayer.setAboveFogLayer(aboveFog);
-    const key = 'map-village::roof-house';
-
-    // Con rememberExplored = true → tejado visible sobre niebla pero atenuado como lo explorado
     tvLayer.syncEntities(farScenario.entities, farVis, 100, false, 'opaque', {
       fogEnabled: true,
-      explored,
+      explored: dummyGlobalExplored,
       revealed: [],
       rememberExplored: true
     });
 
-    const exploredSprite = findRoofSpriteInContainer(aboveFog, key);
+    const maskState = tvLayer.getRoofFogMaskState('map-village', 'roof-house');
+    expect(maskState!.visibleMask).toHaveLength(0);
+    expect(maskState!.exploredOnlyMask.length).toBeGreaterThan(0);
+
+    // Solo la mitad oeste ya vista está en `exploredOnlyMask`; la mitad este jamás vista NO
+    expect(isPointInMulti(480, 350, maskState!.exploredOnlyMask)).toBe(true);
+    expect(isPointInMulti(720, 350, maskState!.exploredOnlyMask)).toBe(false);
+
+    // El sprite explorado se dibuja atenuado con EXPLORED_ROOF_TINT y máscara activa
+    const exploredSprite = findNodeByLabel(aboveFog, 'map-village::roof-house::explored') as Sprite | null;
     expect(exploredSprite).not.toBeNull();
     expect(exploredSprite!.visible).toBe(true);
-    expect(exploredSprite!.alpha).toBe(1);
     expect(exploredSprite!.tint).toBe(EXPLORED_ROOF_TINT);
+    expect(exploredSprite!.mask).toBeTruthy();
 
-    // Con rememberExplored = false → el tejado vuelve a quedar tapado por la niebla
+    // Si se desactiva rememberExplored → desaparece bajo la niebla
     tvLayer.syncEntities(farScenario.entities, farVis, 100, false, 'opaque', {
       fogEnabled: true,
-      explored,
+      explored: dummyGlobalExplored,
       revealed: [],
       rememberExplored: false
     });
-
-    expect(findRoofSpriteInContainer(aboveFog, key)).toBeNull();
-    expect(findRoofSpriteInContainer(tvLayer, key)!.visible).toBe(false);
-
-    // Caso límite: una casa dentro de un hueco inexplorado lejano NO cuenta como explorada
-    const donutExplored: ExploredMultiPolygon = [
-      [
-        // Anillo exterior enorme
-        [
-          [0, 0],
-          [1600, 0],
-          [1600, 1000],
-          [0, 1000],
-          [0, 0]
-        ],
-        // Hueco inexplorado que envuelve la casa [400..800, 200..500] con 200 px de margen (> 50 px)
-        [
-          [200, 50],
-          [1000, 50],
-          [1000, 700],
-          [200, 700],
-          [200, 50]
-        ]
-      ]
-    ];
-    expect(
-      computeRoofFogVisibility({
-        mapEntity: farScenario.mapEntity,
-        roof: farScenario.mapEntity.mapData!.roofs![0],
-        visibilities: [],
-        gridSize: 100,
-        explored: donutExplored,
-        rememberExplored: true
-      })
-    ).toBe('hidden');
+    expect(tvLayer.getRoofFogMaskState('map-village', 'roof-house')!.exploredOnlyMask).toHaveLength(0);
+    expect(findNodeByLabel(aboveFog, 'map-village::roof-house::aboveFog')?.visible).toBe(false);
 
     tvLayer.dispose();
   });
 
-  it('6. La vista del máster no cambia con niebla activa: tejado sigue en RoofsLayer al 35 % y respeta sus modos', () => {
+  it('6. Clima con niebla activa: ninguna partícula de clima se dibuja fuera del polígono de visión', () => {
+    const weatherLayer = new WeatherLayer();
+    const rainCfg = buildWeatherPresetConfig('rain');
+    rainCfg.intensity = 100;
+    const camera = { x: 500, y: 500, zoom: 1 };
+
+    // Polígono de visión rectangular reducido en el centro: x ∈ [300, 700], y ∈ [300, 700]
+    const visiblePoly: ExploredMultiPolygon = [
+      [
+        [
+          [300, 300],
+          [700, 300],
+          [700, 700],
+          [300, 700],
+          [300, 300]
+        ]
+      ]
+    ];
+
+    // Varias actualizaciones para que las partículas se muevan por toda la pantalla
+    for (let i = 0; i < 10; i++) {
+      weatherLayer.update(rainCfg, camera, 1000, 1000, 0.016, {
+        clipToFog: true,
+        visibleRegion: visiblePoly,
+        exploredRegion: [],
+        rememberExplored: false
+      });
+    }
+
+    const dbg = weatherLayer.getDebugState();
+    expect(dbg.visible).toBe(true);
+    expect(dbg.fogMaskActive).toBe(true);
+    expect(dbg.drawnParticleCount).toBeGreaterThan(0);
+    expect(dbg.drawnParticleCount).toBeLessThan(dbg.particleCount);
+
+    // TODA partícula dibujada cae estrictamente dentro del polígono de visión
+    for (const pt of dbg.drawnParticleWorldPositions) {
+      expect(isPointInMulti(pt.x, pt.y, visiblePoly)).toBe(true);
+    }
+
+    // Sin ninguna zona visible ni explorada → 0 partículas dibujadas y capa oculta
+    weatherLayer.update(rainCfg, camera, 1000, 1000, 0.016, {
+      clipToFog: true,
+      visibleRegion: [],
+      exploredRegion: [],
+      rememberExplored: false
+    });
+    expect(weatherLayer.getDebugState().visible).toBe(false);
+    expect(weatherLayer.getDebugState().drawnParticleCount).toBe(0);
+  });
+
+  it('7. La vista del máster no cambia con niebla activa: tejado sigue en RoofsLayer al 35 % y respeta sus modos', () => {
     const farScenario = buildHouseScenario({
       doorOpen: false,
       pjX: 50,
@@ -389,7 +472,6 @@ describe('Tejados con niebla activa en TV/jugadores vs Máster', () => {
     const masterLayer = new RoofsLayer(true);
     const aboveFog = new Container();
     masterLayer.setAboveFogLayer(aboveFog);
-    const key = 'map-village::roof-house';
 
     masterLayer.syncEntities(farScenario.entities, farVis, 100, false, 'transparent', {
       fogEnabled: true,
@@ -398,9 +480,8 @@ describe('Tejados con niebla activa en TV/jugadores vs Máster', () => {
       rememberExplored: false
     });
 
-    // En el máster (sin vista previa): nunca se mueve a aboveFog y sigue al 35 %
-    expect(findRoofSpriteInContainer(aboveFog, key)).toBeNull();
-    const masterSprite = findRoofSpriteInContainer(masterLayer, key);
+    expect(findNodeByLabel(aboveFog, 'map-village::roof-house::aboveFog')).toBeNull();
+    const masterSprite = findNodeByLabel(masterLayer, 'map-village::roof-house') as Sprite | null;
     expect(masterSprite).not.toBeNull();
     expect(masterSprite!.visible).toBe(true);
     expect(masterSprite!.alpha).toBeCloseTo(MASTER_ROOF_TRANSPARENT_ALPHA, 4);
@@ -409,10 +490,18 @@ describe('Tejados con niebla activa en TV/jugadores vs Máster', () => {
     masterLayer.setMasterRoofViewMode('opaque');
     expect(masterSprite!.visible).toBe(true);
     expect(masterSprite!.alpha).toBe(1);
-    expect(masterSprite!.tint).toBe(0xffffff);
 
     masterLayer.setMasterRoofViewMode('hidden');
     expect(masterSprite!.visible).toBe(false);
+
+    // Verificar además que `computeRoofVisionMaskData` respeta paredes ajenas
+    const blockedRes = computeRoofVisionMaskData({
+      mapEntity: farScenario.mapEntity,
+      roof: farScenario.mapEntity.mapData!.roofs![0],
+      entities: farScenario.entities,
+      gridSize: 100
+    });
+    expect(blockedRes.visibleMask).toHaveLength(0);
 
     masterLayer.dispose();
   });

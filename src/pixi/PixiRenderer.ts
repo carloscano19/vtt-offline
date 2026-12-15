@@ -294,20 +294,7 @@ export class PixiRenderer {
       this.deathCinematicsLayer.label = 'DeathCinematicsLayer';
       this.worldContainer.addChild(this.deathCinematicsLayer);
 
-      // 7. Capa de Niebla de Guerra (Fog of War)
-      this.fogLayer = new FogLayer(this.isMaster);
-      this.fogLayer.label = 'FogLayer';
-      this.worldContainer.addChild(this.fogLayer);
-
-      // 7b. Capa de Tejados por encima de la niebla (TV/jugadores con niebla activa: tejados vistos o explorados)
-      this.roofsAboveFogLayer = new Container();
-      this.roofsAboveFogLayer.label = 'RoofsAboveFogLayer';
-      this.roofsAboveFogLayer.sortableChildren = true;
-      this.worldContainer.addChild(this.roofsAboveFogLayer);
-      this.roofsLayer.setAboveFogLayer(this.roofsAboveFogLayer);
-
-      // 8. Capa de Clima (9 climas procedurales en coordenadas directas de pantalla a 60 fps)
-      // Se añade al stage por encima del worldContainer para cubrir siempre todo el viewport
+      // 6d. Capa de Clima (9 climas procedurales por debajo de FogLayer y recortados por visión/explorado con niebla)
       this.weatherLayer = new WeatherLayer();
       this.weatherLayer.label = 'WeatherLayer';
       if (this.isMaster) {
@@ -321,7 +308,19 @@ export class PixiRenderer {
         this.unsubMasterWeatherVis = () =>
           window.removeEventListener(MASTER_WEATHER_VISIBILITY_EVENT, onMasterWeatherVis);
       }
-      this.app.stage.addChild(this.weatherLayer);
+      this.worldContainer.addChild(this.weatherLayer);
+
+      // 7. Capa de Niebla de Guerra (Fog of War)
+      this.fogLayer = new FogLayer(this.isMaster);
+      this.fogLayer.label = 'FogLayer';
+      this.worldContainer.addChild(this.fogLayer);
+
+      // 7b. Capa de Tejados por encima de la niebla (TV/jugadores con niebla activa: tejados vistos o explorados)
+      this.roofsAboveFogLayer = new Container();
+      this.roofsAboveFogLayer.label = 'RoofsAboveFogLayer';
+      this.roofsAboveFogLayer.sortableChildren = true;
+      this.worldContainer.addChild(this.roofsAboveFogLayer);
+      this.roofsLayer.setAboveFogLayer(this.roofsAboveFogLayer);
 
       // 9. Capa de Iconos de Luz (Solo Máster)
       this.lightsLayer = new LightsLayer(this.isMaster);
@@ -384,12 +383,21 @@ export class PixiRenderer {
 
         if (this.lastWeather && this.lastCamera) {
           if (isWeatherActive(this.lastWeather)) {
+            const clipWeatherToFog = this.lastFogEnabled && (!this.isMaster || this.lastIsPlayerPreview);
             this.weatherLayer?.update(
               this.lastWeather,
               this.lastCamera,
               this.app.screen.width,
               this.app.screen.height,
-              deltaSec
+              deltaSec,
+              clipWeatherToFog
+                ? {
+                    clipToFog: true,
+                    visibleRegion: this.fogLayer?.getVisibleRegion(),
+                    exploredRegion: this.lastFogExplored,
+                    rememberExplored: this.lastRememberExplored
+                  }
+                : undefined
             );
           }
         }
@@ -754,6 +762,9 @@ export class PixiRenderer {
       this.lastCamera = camera;
       this.gridLayer.update(game.grid, camera, width, height, clipGrid ? this.lastWorldBounds ?? undefined : undefined);
       this.playerFrameLayout.update(game.playerCamera, game.playerViewport, showPlayerFrame && !isPlayerPreview);
+      if (this.weatherLayer && isWeatherActive(game.weather)) {
+        this.weatherLayer.syncCameraTransform(camera, width, height);
+      }
 
       if (zoomChanged) {
         this.tokensLayer.syncEntities(
@@ -875,7 +886,22 @@ export class PixiRenderer {
     }
     this.deathCinematicsLayer?.sync(game.deathAnimations ?? [], isPlayerPreview);
     this.ambientLayer.update(game.ambient, lights, mapBounds, 0.016, visibilities);
-    this.weatherLayer.update(game.weather, camera, width, height, 0.016);
+    const clipWeatherToFog = game.fog.enabled && (!this.isMaster || isPlayerPreview);
+    this.weatherLayer.update(
+      game.weather,
+      camera,
+      width,
+      height,
+      0.016,
+      clipWeatherToFog
+        ? {
+            clipToFog: true,
+            visibleRegion: this.fogLayer.getVisibleRegion(),
+            exploredRegion: game.fog.explored ?? [],
+            rememberExplored: game.fog.rememberExplored ?? false
+          }
+        : undefined
+    );
     this.movementPathLayer.update(game.entities, game.grid.size, camera.zoom, isRoomOpen);
     this.lightsLayer.update(game.entities, selectedIds, isPlayerPreview);
     this.wallsLayer.update(game.entities, selectedIds, activeDraftWallPoints);

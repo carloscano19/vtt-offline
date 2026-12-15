@@ -1,15 +1,34 @@
-import { Container, Sprite, Texture } from 'pixi.js';
+import { Container, Graphics, Sprite, Texture } from 'pixi.js';
 import type { Entity, MapRoof, Point2D } from '../../types/entity';
 import type { ExploredMultiPolygon } from '../../types/game';
-import type { TokenVisibility } from '../../modules/vision/visibilityPolygon';
+import {
+  clipPolygonToCone,
+  computeVisibilityPolygon,
+  getApothemRadius,
+  unionVisibilityPolygons,
+  type TokenVisibility
+} from '../../modules/vision/visibilityPolygon';
 import { visionManager } from '../../modules/vision/visionManager';
-import { exploredSignature } from '../../modules/vision/fogMemory';
+import {
+  exploredSignature,
+  REALTIME_MASK_SIMPLIFY_TOLERANCE,
+  simplifyMulti,
+  visionToMulti
+} from '../../modules/vision/fogMemory';
+import { safeClip } from '../../modules/vision/safeClip';
+import { getAllWallSegments, type WallSegment } from '../../modules/walls/wallManager';
 import { doorAnimationManager } from '../../modules/doors/doorAnimationManager';
 import {
   getCachedTexture,
   getTextureForAsset,
   onTextureInvalidated
 } from '../utils/textureCache';
+import {
+  getConeTintGradientTexture,
+  getDimRadialGradientTexture,
+  getTintRadialGradientTexture
+} from '../utils/gradientTextures';
+import { DarknessInvertFilter } from '../filters/DarknessInvertFilter';
 import type { MasterRoofViewMode } from '../../stores/useUIStore';
 
 export type { MasterRoofViewMode };
@@ -703,6 +722,321 @@ export function computeRoofFogVisibility(params: {
   return 'hidden';
 }
 
+const ROOF_FOG_COLOR = 0x020617;
+
+export interface RoofVisionSource {
+  center: Point2D;
+  brightRangePx: number;
+  totalRangePx: number;
+  shape?: 'circle' | 'cone';
+  coneAngle?: number;
+  directionOffset?: number;
+  rotation?: number;
+}
+
+export interface RoofFogMaskData {
+  /** Parte del tejado actualmente visible por algún PJ (o revelada a mano), en coords del mundo. */
+  visibleMask: ExploredMultiPolygon;
+  /** Parte del tejado vista anteriormente y NO visible ahora (si rememberExplored = true), en coords del mundo. */
+  exploredOnlyMask: ExploredMultiPolygon;
+  /** Memoria acumulada total del tejado (para guardar en caché por tejado). */
+  exploredTotal: ExploredMultiPolygon;
+  /** Fuentes de visión que alcanzan este tejado (para el degradado suave de penumbra). */
+  visionSources: RoofVisionSource[];
+}
+
+function isPointOnOrInsideContour(
+  pt: Point2D,
+  worldContour: readonly Point2D[],
+  toleranceSq: number
+): boolean {
+  if (isPointInsideRoofContour(pt.x, pt.y, worldContour)) return true;
+  for (let i = 0, j = worldContour.length - 1; i < worldContour.length; j = i++) {
+    const dSq = distancePointToSegmentSq(
+      pt.x,
+      pt.y,
+      worldContour[j].x,
+      worldContour[j].y,
+      worldContour[i].x,
+      worldContour[i].y
+    );
+    if (dSq <= toleranceSq) return true;
+  }
+  return false;
+}
+
+/**
+ * Comprueba si un segmento de pared (o puerta cerrada) pertenece al edificio de este tejado
+ * (coincide con su contorno o queda en su interior dentro de una tolerancia).
+ * Las paredes exteriores ajenas al edificio NO pasan este filtro y siguen bloqueando la vista del tejado.
+ */
+export function doesWallSegmentBelongToRoof(
+  segment: Pick<WallSegment, 'p1' | 'p2'>,
+  worldContour: readonly Point2D[],
+  tolerancePx: number
+): boolean {
+  if (worldContour.length < 3) return false;
+  const tolSq = tolerancePx * tolerancePx;
+  if (!isPointOnOrInsideContour(segment.p1, worldContour, tolSq)) return false;
+  if (!isPointOnOrInsideContour(segment.p2, worldContour, tolSq)) return false;
+  const mid: Point2D = {
+    x: (segment.p1.x + segment.p2.x) * 0.5,
+    y: (segment.p1.y + segment.p2.y) * 0.5
+  };
+  return isPointOnOrInsideContour(mid, worldContour, tolSq);
+}
+
+function distancePointToAABBSq(
+  px: number,
+  py: number,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number
+): number {
+  const dx = px < minX ? minX - px : px > maxX ? px - maxX : 0;
+  const dy = py < minY ? minY - py : py > maxY ? py - maxY : 0;
+  return dx * dx + dy * dy;
+}
+
+function contourToMultiPolygon(worldContour: readonly Point2D[]): ExploredMultiPolygon {
+  if (worldContour.length < 3) return [];
+  const ring: [number, number][] = worldContour.map((p) => [p.x, p.y]);
+  ring.push([worldContour[0].x, worldContour[0].y]);
+  return [[ring]];
+}
+
+/**
+ * Calcula para un tejado concreto las regiones visibles y exploradas (en coordenadas del mundo):
+ * - Trata como transparentes las paredes de ESE edificio (coincidentes con su contorno o interiores),
+ *   manteniendo intactas todas las demás paredes del mapa y el alcance de visión de cada PJ (brillante + penumbra).
+ * - Recorta la unión de esas visiones contra el contorno del tejado para dibujar SOLO la parte que el PJ ve.
+ * - Acumula las partes ya vistas cuando `rememberExplored` está activo.
+ */
+export function computeRoofVisionMaskData(params: {
+  mapEntity: Entity;
+  roof: MapRoof;
+  entities: readonly Entity[];
+  gridSize: number;
+  allVisionSegments?: readonly WallSegment[];
+  revealed?: ExploredMultiPolygon;
+  prevExplored?: ExploredMultiPolygon;
+  globalExplored?: ExploredMultiPolygon;
+  rememberExplored?: boolean;
+}): RoofFogMaskData {
+  const {
+    mapEntity,
+    roof,
+    entities,
+    gridSize,
+    revealed = [],
+    prevExplored = [],
+    globalExplored = [],
+    rememberExplored = false
+  } = params;
+
+  if (!roof.contour || roof.contour.length < 3) {
+    return { visibleMask: [], exploredOnlyMask: [], exploredTotal: [], visionSources: [] };
+  }
+
+  const worldContour = roof.contour.map((pt) => mapLocalPointToWorld(mapEntity, pt));
+  const roofMulti = contourToMultiPolygon(worldContour);
+  const roofBounds = getContourBounds(worldContour);
+  const roofMaxX = roofBounds.minX + roofBounds.width;
+  const roofMaxY = roofBounds.minY + roofBounds.height;
+
+  const wallTolerancePx = Math.max(10, Math.min(24, gridSize * 0.2));
+  const allSegments =
+    params.allVisionSegments ?? getAllWallSegments(entities as Entity[], undefined, { purpose: 'vision' });
+
+  // Filtrar las paredes propias de ESTE edificio (las demás paredes del mapa siguen bloqueando la vista)
+  const segmentsWithoutThisRoof: WallSegment[] = [];
+  for (let i = 0; i < allSegments.length; i++) {
+    const seg = allSegments[i];
+    // Rechazo rápido AABB antes de la comprobación exacta
+    const segMinX = Math.min(seg.p1.x, seg.p2.x);
+    const segMaxX = Math.max(seg.p1.x, seg.p2.x);
+    const segMinY = Math.min(seg.p1.y, seg.p2.y);
+    const segMaxY = Math.max(seg.p1.y, seg.p2.y);
+    const nearRoofAABB =
+      segMaxX >= roofBounds.minX - wallTolerancePx &&
+      segMinX <= roofMaxX + wallTolerancePx &&
+      segMaxY >= roofBounds.minY - wallTolerancePx &&
+      segMinY <= roofMaxY + wallTolerancePx;
+    if (nearRoofAABB && doesWallSegmentBelongToRoof(seg, worldContour, wallTolerancePx)) {
+      continue;
+    }
+    segmentsWithoutThisRoof.push(seg);
+  }
+
+  const pjVisionPolys: Point2D[][] = [];
+  const visionSources: RoofVisionSource[] = [];
+
+  for (let i = 0; i < entities.length; i++) {
+    const token = entities[i];
+    if (!isPlayerTokenForRoof(token)) continue;
+    if (!token.vision?.active || token.visibleToPlayers === false) continue;
+
+    const brightSquares = token.vision.brightRangeInSquares ?? token.vision.rangeInSquares ?? 4;
+    const dimSquares =
+      token.vision.dimRangeInSquares ?? (token.vision.rangeInSquares !== undefined ? 0 : 2);
+    const brightRangePx = brightSquares === 0 ? 0 : brightSquares * gridSize;
+    const totalRangePx =
+      brightSquares === 0
+        ? 0
+        : dimSquares > 0
+          ? (brightSquares + dimSquares) * gridSize
+          : brightRangePx;
+    const center: Point2D = { x: token.x, y: token.y };
+
+    // Rechazo rápido por distancia si el alcance es finito y no llega al AABB del tejado
+    if (totalRangePx > 0) {
+      const distSq = distancePointToAABBSq(
+        center.x,
+        center.y,
+        roofBounds.minX,
+        roofBounds.minY,
+        roofMaxX,
+        roofMaxY
+      );
+      if (distSq > totalRangePx * totalRangePx) {
+        continue;
+      }
+    }
+
+    const shape = token.vision.shape ?? 'circle';
+    const coneAngle = token.vision.coneAngle ?? 60;
+    const directionOffset = token.vision.directionOffset ?? 0;
+    const rotation = token.rotation ?? 0;
+
+    let totalPoly = computeVisibilityPolygon(center, totalRangePx, segmentsWithoutThisRoof);
+    if (shape === 'cone') {
+      totalPoly = clipPolygonToCone(
+        totalPoly,
+        center,
+        totalRangePx,
+        rotation,
+        coneAngle,
+        directionOffset
+      );
+      const tokenSizePx = Math.max(0.2, Math.abs(token.scaleX || 1)) * gridSize;
+      const selfRadiusPx = tokenSizePx / 2 + 0.25 * gridSize;
+      const selfPoly = computeVisibilityPolygon(center, selfRadiusPx, segmentsWithoutThisRoof);
+      totalPoly = unionVisibilityPolygons(totalPoly, selfPoly);
+    }
+
+    if (totalPoly.length >= 3) {
+      pjVisionPolys.push(totalPoly);
+      visionSources.push({
+        center,
+        brightRangePx,
+        totalRangePx,
+        shape,
+        coneAngle,
+        directionOffset,
+        rotation
+      });
+    }
+  }
+
+  // Unión de las visiones de todos los PJ + zonas reveladas a mano
+  let combinedVisible: ExploredMultiPolygon = [];
+  if (pjVisionPolys.length > 0) {
+    const multiPolys = visionToMulti(pjVisionPolys, REALTIME_MASK_SIMPLIFY_TOLERANCE);
+    if (multiPolys.length > 0) {
+      combinedVisible = simplifyMulti(safeClip.union(multiPolys), REALTIME_MASK_SIMPLIFY_TOLERANCE);
+    }
+  }
+  if (revealed.length > 0) {
+    combinedVisible =
+      combinedVisible.length > 0
+        ? simplifyMulti(safeClip.union(combinedVisible, revealed), REALTIME_MASK_SIMPLIFY_TOLERANCE)
+        : revealed;
+  }
+
+  // Recortar estrictamente al contorno de este tejado
+  let visibleMask: ExploredMultiPolygon = [];
+  if (combinedVisible.length > 0) {
+    visibleMask = simplifyMulti(
+      safeClip.intersection(combinedVisible, roofMulti),
+      REALTIME_MASK_SIMPLIFY_TOLERANCE
+    );
+  }
+
+  // Memoria de exploración por tejado ("Recordar zonas exploradas")
+  let exploredTotal: ExploredMultiPolygon = [];
+  let exploredOnlyMask: ExploredMultiPolygon = [];
+  if (rememberExplored) {
+    let baseExplored = prevExplored;
+    // Si no teníamos memoria local acumulada aún pero la partida ya trae `globalExplored`
+    if (baseExplored.length === 0 && globalExplored.length > 0) {
+      baseExplored = simplifyMulti(
+        safeClip.intersection(globalExplored, roofMulti),
+        REALTIME_MASK_SIMPLIFY_TOLERANCE
+      );
+    }
+    if (baseExplored.length > 0 && visibleMask.length > 0) {
+      exploredTotal = simplifyMulti(
+        safeClip.union(baseExplored, visibleMask),
+        REALTIME_MASK_SIMPLIFY_TOLERANCE
+      );
+    } else if (visibleMask.length > 0) {
+      exploredTotal = visibleMask;
+    } else {
+      exploredTotal = baseExplored;
+    }
+
+    if (exploredTotal.length > 0) {
+      exploredOnlyMask =
+        visibleMask.length > 0
+          ? simplifyMulti(
+              safeClip.difference(exploredTotal, visibleMask),
+              REALTIME_MASK_SIMPLIFY_TOLERANCE
+            )
+          : exploredTotal;
+    }
+  }
+
+  return {
+    visibleMask,
+    exploredOnlyMask,
+    exploredTotal,
+    visionSources
+  };
+}
+
+function renderWorldMultiPolygonInMapLocal(
+  graphics: Graphics,
+  multi: ExploredMultiPolygon,
+  mapEntity: Entity
+): void {
+  graphics.clear();
+  for (const poly of multi) {
+    const outer = poly[0];
+    if (!outer || outer.length < 3) continue;
+
+    const outerFlat: number[] = [];
+    for (let i = 0; i < outer.length; i++) {
+      const lp = worldPointToMapLocal(mapEntity, { x: outer[i][0], y: outer[i][1] });
+      outerFlat.push(lp.x, lp.y);
+    }
+    graphics.poly(outerFlat);
+    graphics.fill({ color: 0xffffff, alpha: 1 });
+
+    for (let h = 1; h < poly.length; h++) {
+      const hole = poly[h];
+      if (!hole || hole.length < 3) continue;
+      const holeFlat: number[] = [];
+      for (let i = 0; i < hole.length; i++) {
+        const lp = worldPointToMapLocal(mapEntity, { x: hole[i][0], y: hole[i][1] });
+        holeFlat.push(lp.x, lp.y);
+      }
+      graphics.poly(holeFlat);
+      graphics.cut();
+    }
+  }
+}
+
 function getContourBounds(contour: readonly Point2D[]): {
   minX: number;
   minY: number;
@@ -727,8 +1061,23 @@ function getContourBounds(contour: readonly Point2D[]): {
   };
 }
 
+interface RoofAboveFogRuntime {
+  group: Container;
+  exploredSprite: Sprite;
+  exploredMaskGfx: Graphics;
+  visibleGroup: Container;
+  visibleMaskGfx: Graphics;
+  visibleSprite: Sprite;
+  dimContainer: Container;
+  dimMaskGfx: Graphics;
+  dimSpritesContainer: Container;
+  dimSprites: Sprite[];
+  darknessFilter: DarknessInvertFilter | null;
+}
+
 interface RoofSpriteRuntime {
   sprite: Sprite;
+  aboveFog: RoofAboveFogRuntime | null;
   loadedAssetId: string;
   appliedTextureAssetId: string;
   legacyImageHash: string;
@@ -741,7 +1090,11 @@ interface RoofSpriteRuntime {
 /**
  * Capa de Tejados ocultables en el tablero VTT:
  * - Se dibuja POR ENCIMA del mapa y POR DEBAJO de las fichas (`PlayfieldLayer`).
- * - En TV y jugadores remotos los tejados son siempre opacos y se ocultan por visión/entrada de PJ o botón manual.
+ * - En TV y jugadores remotos con niebla activa, cada tejado visible se dibuja POR ENCIMA de `FogLayer`
+ *   recortado exactamente a la unión de los polígonos de visión de los PJ (tratando como transparentes
+ *   las paredes de ese edificio pero respetando el resto de paredes y el alcance brillante + penumbra),
+ *   con el mismo borde suave que la niebla y memoria explorada atenuada si `rememberExplored` está activo.
+ * - Si un PJ entra o ve el interior (puerta abierta o ventana), el tejado se oculta con prioridad absoluta.
  * - En la pantalla del máster respeta la preferencia LOCAL `masterRoofViewMode` (transparente 35 % por defecto / opaco / oculto).
  * - Cachea texturas por `imageAssetId` y deduplica cargas asíncronas para mantener 60 FPS incluso con muchos tejados.
  * - Si ningún mapa trae `mapData.roofs`, no hace nada.
@@ -758,6 +1111,10 @@ export class RoofsLayer extends Container {
   private lastVisibilitySignature: string = '';
   private cachedRoofHidden: Map<string, boolean> = new Map();
   private cachedRoofFogVisibility: Map<string, RoofFogVisibility> = new Map();
+  private cachedRoofFogMasks: Map<string, RoofFogMaskData> = new Map();
+  /** Memoria acumulada de las partes ya vistas de cada tejado cuando `rememberExplored` está activo. */
+  private exploredRoofMasks: Map<string, ExploredMultiPolygon> = new Map();
+  private lastGlobalExploredEmpty: boolean = true;
   /** Caché local de texturas ya resueltas por `imageAssetId` (evita recargar en cada frame). */
   private textureByAssetId: Map<string, Texture> = new Map();
   /** Promesas en vuelo deduplicadas por `imageAssetId` (evita lanzar decenas de cargas en paralelo). */
@@ -793,6 +1150,203 @@ export class RoofsLayer extends Container {
 
   public getAboveFogLayer(): Container | null {
     return this.aboveFogLayer;
+  }
+
+  /**
+   * Devuelve las máscaras de niebla calculadas para un tejado concreto (útil para diagnóstico y tests).
+   */
+  public getRoofFogMaskState(
+    mapId: string,
+    roofId: string
+  ): {
+    hidden: boolean;
+    visibleMask: ExploredMultiPolygon;
+    exploredOnlyMask: ExploredMultiPolygon;
+  } | null {
+    const key = `${mapId}::${roofId}`;
+    const hidden = this.cachedRoofHidden.get(key);
+    if (hidden === undefined) return null;
+    const mask = this.cachedRoofFogMasks.get(key);
+    return {
+      hidden,
+      visibleMask: mask?.visibleMask ?? [],
+      exploredOnlyMask: mask?.exploredOnlyMask ?? []
+    };
+  }
+
+  private ensureAboveFogRuntime(
+    rt: RoofSpriteRuntime,
+    key: string,
+    aboveFogMapCont: Container
+  ): RoofAboveFogRuntime {
+    if (rt.aboveFog) {
+      if (rt.aboveFog.group.parent !== aboveFogMapCont) {
+        aboveFogMapCont.addChild(rt.aboveFog.group);
+      }
+      return rt.aboveFog;
+    }
+
+    const group = new Container();
+    group.label = `${key}::aboveFog`;
+
+    // 1. Parte explorada (atenuada) recortada a `exploredOnlyMask`
+    const exploredMaskGfx = new Graphics();
+    exploredMaskGfx.label = `${key}::exploredMask`;
+    const exploredSprite = new Sprite(rt.sprite.texture);
+    exploredSprite.label = `${key}::explored`;
+    exploredSprite.x = rt.sprite.x;
+    exploredSprite.y = rt.sprite.y;
+    exploredSprite.width = rt.boundsWidth;
+    exploredSprite.height = rt.boundsHeight;
+    exploredSprite.tint = EXPLORED_ROOF_TINT;
+    exploredSprite.mask = exploredMaskGfx;
+    exploredSprite.visible = false;
+    group.addChild(exploredMaskGfx);
+    group.addChild(exploredSprite);
+
+    // 2. Parte actualmente visible recortada a `visibleMask` + borde suave de penumbra
+    const visibleMaskGfx = new Graphics();
+    visibleMaskGfx.label = `${key}::visibleMask`;
+    const visibleGroup = new Container();
+    visibleGroup.label = `${key}::visibleGroup`;
+    visibleGroup.mask = visibleMaskGfx;
+    visibleGroup.visible = false;
+
+    const visibleSprite = new Sprite(rt.sprite.texture);
+    visibleSprite.label = key;
+    visibleSprite.x = rt.sprite.x;
+    visibleSprite.y = rt.sprite.y;
+    visibleSprite.width = rt.boundsWidth;
+    visibleSprite.height = rt.boundsHeight;
+    visibleSprite.tint = 0xffffff;
+    visibleGroup.addChild(visibleSprite);
+
+    const dimContainer = new Container();
+    const dimMaskGfx = new Graphics();
+    const dimSpritesContainer = new Container();
+    dimContainer.mask = dimMaskGfx;
+    dimContainer.addChild(dimMaskGfx);
+    dimContainer.addChild(dimSpritesContainer);
+
+    let darknessFilter: DarknessInvertFilter | null = null;
+    if (typeof document !== 'undefined') {
+      try {
+        darknessFilter = new DarknessInvertFilter(2 / 255, 6 / 255, 23 / 255, 1.0);
+        dimContainer.filters = [darknessFilter];
+      } catch {
+        darknessFilter = null;
+      }
+    }
+    visibleGroup.addChild(dimContainer);
+
+    group.addChild(visibleMaskGfx);
+    group.addChild(visibleGroup);
+    group.visible = false;
+    aboveFogMapCont.addChild(group);
+
+    rt.aboveFog = {
+      group,
+      exploredSprite,
+      exploredMaskGfx,
+      visibleGroup,
+      visibleMaskGfx,
+      visibleSprite,
+      dimContainer,
+      dimMaskGfx,
+      dimSpritesContainer,
+      dimSprites: [],
+      darknessFilter
+    };
+    return rt.aboveFog;
+  }
+
+  private applyTextureToRuntime(rt: RoofSpriteRuntime, tex: Texture): void {
+    rt.sprite.texture = tex;
+    rt.sprite.width = rt.boundsWidth;
+    rt.sprite.height = rt.boundsHeight;
+    if (rt.aboveFog) {
+      rt.aboveFog.visibleSprite.texture = tex;
+      rt.aboveFog.visibleSprite.width = rt.boundsWidth;
+      rt.aboveFog.visibleSprite.height = rt.boundsHeight;
+      rt.aboveFog.exploredSprite.texture = tex;
+      rt.aboveFog.exploredSprite.width = rt.boundsWidth;
+      rt.aboveFog.exploredSprite.height = rt.boundsHeight;
+    }
+  }
+
+  private syncAboveFogDimOverlay(
+    af: RoofAboveFogRuntime,
+    mapEntity: Entity,
+    visibleMask: ExploredMultiPolygon,
+    revealed: ExploredMultiPolygon,
+    visionSources: readonly RoofVisionSource[]
+  ): void {
+    const dimRegion =
+      revealed.length > 0
+        ? simplifyMulti(safeClip.difference(visibleMask, revealed), REALTIME_MASK_SIMPLIFY_TOLERANCE)
+        : visibleMask;
+
+    if (dimRegion.length === 0 || visionSources.length === 0) {
+      af.dimMaskGfx.clear();
+      af.dimContainer.visible = false;
+      for (const s of af.dimSprites) s.visible = false;
+      return;
+    }
+
+    af.dimContainer.visible = true;
+    renderWorldMultiPolygonInMapLocal(af.dimMaskGfx, dimRegion, mapEntity);
+
+    const scaleX = Math.max(0.01, Math.abs(mapEntity.scaleX || 1));
+    const scaleY = Math.max(0.01, Math.abs(mapEntity.scaleY || 1));
+    const mapRot = mapEntity.rotation || 0;
+
+    let spriteIdx = 0;
+    for (const src of visionSources) {
+      const rBright = src.brightRangePx || 0;
+      const rTotal = src.totalRangePx || 0;
+      if (rTotal <= 0) continue;
+
+      let sprite = af.dimSprites[spriteIdx];
+      if (!sprite) {
+        sprite = new Sprite();
+        sprite.anchor.set(0.5);
+        af.dimSprites.push(sprite);
+        af.dimSpritesContainer.addChild(sprite);
+      }
+      sprite.visible = true;
+
+      const effectiveR = getApothemRadius(rTotal);
+      const ratio = effectiveR > 0 ? Math.min(1.0, rBright / effectiveR) : 1.0;
+      const isCone = src.shape === 'cone';
+      const coneAngle = src.coneAngle ?? 60;
+      const totalAngleRad =
+        (src.rotation || 0) + ((src.directionOffset || 0) * Math.PI) / 180 - mapRot;
+
+      if (af.darknessFilter) {
+        sprite.texture = isCone
+          ? getConeTintGradientTexture(ratio, coneAngle)
+          : getTintRadialGradientTexture(ratio);
+        sprite.tint = 0xffffff;
+        sprite.alpha = 1.0;
+        sprite.blendMode = 'max';
+      } else {
+        sprite.texture = getDimRadialGradientTexture(ratio);
+        sprite.tint = ROOF_FOG_COLOR;
+        sprite.alpha = 1.0;
+        sprite.blendMode = 'normal';
+      }
+
+      const localCenter = worldPointToMapLocal(mapEntity, src.center);
+      sprite.position.set(localCenter.x, localCenter.y);
+      sprite.rotation = isCone ? totalAngleRad : 0;
+      sprite.width = (effectiveR * 2) / scaleX;
+      sprite.height = (effectiveR * 2) / scaleY;
+      spriteIdx++;
+    }
+
+    for (let i = spriteIdx; i < af.dimSprites.length; i++) {
+      af.dimSprites[i].visible = false;
+    }
   }
 
   public getMasterRoofViewMode(): MasterRoofViewMode {
@@ -934,6 +1488,14 @@ export class RoofsLayer extends Container {
     }
 
     const applyPlayerFog = fogEnabled && (!this.isMaster || isPlayerPreview);
+
+    // Si la memoria global de exploración se ha reiniciado (p. ej. "Reiniciar niebla"), limpiar también la memoria por tejado
+    const globalExploredEmpty = explored.length === 0;
+    if (globalExploredEmpty && !this.lastGlobalExploredEmpty) {
+      this.exploredRoofMasks.clear();
+    }
+    this.lastGlobalExploredEmpty = globalExploredEmpty;
+
     const visSignature = this.buildVisibilitySignature(
       entities,
       mapsWithRoofs,
@@ -946,12 +1508,17 @@ export class RoofsLayer extends Container {
     );
     const shouldRecomputeVisibility = visSignature !== this.lastVisibilitySignature;
     let resolvedVisibilities: readonly TokenVisibility[] | undefined = visibilities;
+    let allVisionSegments: WallSegment[] | null = null;
     if (shouldRecomputeVisibility) {
       this.lastVisibilitySignature = visSignature;
       this.cachedRoofHidden.clear();
       this.cachedRoofFogVisibility.clear();
+      this.cachedRoofFogMasks.clear();
       if (!resolvedVisibilities) {
         resolvedVisibilities = visionManager.getTokensVisibility(entities, gridSize);
+      }
+      if (applyPlayerFog) {
+        allVisionSegments = getAllWallSegments(entities, undefined, { purpose: 'vision' });
       }
     }
 
@@ -1003,6 +1570,7 @@ export class RoofsLayer extends Container {
           mapCont.addChild(sprite);
           rt = {
             sprite,
+            aboveFog: null,
             loadedAssetId: '',
             appliedTextureAssetId: '',
             legacyImageHash: '',
@@ -1024,8 +1592,20 @@ export class RoofsLayer extends Container {
           rt.sprite.y = bounds.minY;
           rt.sprite.width = bounds.width;
           rt.sprite.height = bounds.height;
+          if (rt.aboveFog) {
+            rt.aboveFog.visibleSprite.x = bounds.minX;
+            rt.aboveFog.visibleSprite.y = bounds.minY;
+            rt.aboveFog.visibleSprite.width = bounds.width;
+            rt.aboveFog.visibleSprite.height = bounds.height;
+            rt.aboveFog.exploredSprite.x = bounds.minX;
+            rt.aboveFog.exploredSprite.y = bounds.minY;
+            rt.aboveFog.exploredSprite.width = bounds.width;
+            rt.aboveFog.exploredSprite.height = bounds.height;
+          }
         }
 
+        // Prioridad absoluta (Punto 2): si un PJ está dentro, ve el interior por puerta abierta/ventana,
+        // o el máster lo ocultó manualmente → el tejado se oculta y la niebla gestiona el interior.
         let hidden = this.cachedRoofHidden.get(key);
         if (hidden === undefined) {
           hidden = isRoofHiddenForEntities(
@@ -1039,23 +1619,45 @@ export class RoofsLayer extends Container {
         }
 
         let fogVisibility: RoofFogVisibility = 'hidden';
+        let maskData: RoofFogMaskData | null = null;
         if (applyPlayerFog) {
-          const cachedFogVis = this.cachedRoofFogVisibility.get(key);
-          if (cachedFogVis !== undefined) {
-            fogVisibility = cachedFogVis;
+          if (hidden) {
+            fogVisibility = 'hidden';
+            maskData = { visibleMask: [], exploredOnlyMask: [], exploredTotal: [], visionSources: [] };
+            this.cachedRoofFogVisibility.set(key, 'hidden');
+            this.cachedRoofFogMasks.set(key, maskData);
           } else {
-            const visList =
-              resolvedVisibilities ?? visionManager.getTokensVisibility(entities, gridSize);
-            fogVisibility = computeRoofFogVisibility({
-              mapEntity,
-              roof,
-              visibilities: visList,
-              gridSize,
-              explored,
-              revealed,
-              rememberExplored
-            });
-            this.cachedRoofFogVisibility.set(key, fogVisibility);
+            const cachedMask = this.cachedRoofFogMasks.get(key);
+            if (cachedMask) {
+              maskData = cachedMask;
+              fogVisibility = this.cachedRoofFogVisibility.get(key) ?? 'hidden';
+            } else {
+              if (!allVisionSegments) {
+                allVisionSegments = getAllWallSegments(entities, undefined, { purpose: 'vision' });
+              }
+              maskData = computeRoofVisionMaskData({
+                mapEntity,
+                roof,
+                entities,
+                gridSize,
+                allVisionSegments,
+                revealed,
+                prevExplored: rememberExplored ? this.exploredRoofMasks.get(key) ?? [] : [],
+                globalExplored: explored,
+                rememberExplored
+              });
+              if (rememberExplored && maskData.exploredTotal.length > 0) {
+                this.exploredRoofMasks.set(key, maskData.exploredTotal);
+              }
+              fogVisibility =
+                maskData.visibleMask.length > 0
+                  ? 'visible'
+                  : maskData.exploredOnlyMask.length > 0
+                    ? 'explored'
+                    : 'hidden';
+              this.cachedRoofFogVisibility.set(key, fogVisibility);
+              this.cachedRoofFogMasks.set(key, maskData);
+            }
           }
         }
 
@@ -1068,15 +1670,74 @@ export class RoofsLayer extends Container {
           fogVisibility
         });
 
-        // Colocar el sprite en la capa sobre niebla cuando corresponda (TV/jugadores con niebla activa)
-        const targetParent = display.aboveFog && aboveFogMapCont ? aboveFogMapCont : mapCont;
-        if (rt.sprite.parent !== targetParent) {
-          targetParent.addChild(rt.sprite);
-        }
+        if (applyPlayerFog) {
+          // En TV/jugadores con niebla: el sprite bajo la niebla no se dibuja; se dibuja SOLO en aboveFogLayer recortado por máscara
+          rt.sprite.visible = false;
+          if (aboveFogMapCont) {
+            const hasVisible = !hidden && Boolean(maskData && maskData.visibleMask.length > 0);
+            const hasExplored = !hidden && Boolean(maskData && maskData.exploredOnlyMask.length > 0);
+            if (hasVisible || hasExplored) {
+              const af = this.ensureAboveFogRuntime(rt, key, aboveFogMapCont);
+              af.group.visible = true;
 
-        rt.sprite.visible = display.visible;
-        rt.sprite.alpha = display.alpha;
-        rt.sprite.tint = display.tint;
+              if (hasExplored && maskData) {
+                af.exploredSprite.visible = true;
+                af.exploredSprite.alpha = 1;
+                af.exploredSprite.tint = EXPLORED_ROOF_TINT;
+                renderWorldMultiPolygonInMapLocal(
+                  af.exploredMaskGfx,
+                  maskData.exploredOnlyMask,
+                  mapEntity
+                );
+              } else {
+                af.exploredSprite.visible = false;
+                af.exploredMaskGfx.clear();
+              }
+
+              if (hasVisible && maskData) {
+                af.visibleGroup.visible = true;
+                af.visibleSprite.visible = true;
+                af.visibleSprite.alpha = 1;
+                af.visibleSprite.tint = 0xffffff;
+                renderWorldMultiPolygonInMapLocal(
+                  af.visibleMaskGfx,
+                  maskData.visibleMask,
+                  mapEntity
+                );
+                this.syncAboveFogDimOverlay(
+                  af,
+                  mapEntity,
+                  maskData.visibleMask,
+                  revealed,
+                  maskData.visionSources
+                );
+              } else {
+                af.visibleGroup.visible = false;
+                af.visibleMaskGfx.clear();
+                af.dimMaskGfx.clear();
+                af.dimContainer.visible = false;
+              }
+            } else if (rt.aboveFog) {
+              rt.aboveFog.group.visible = false;
+              rt.aboveFog.visibleGroup.visible = false;
+              rt.aboveFog.exploredSprite.visible = false;
+              rt.aboveFog.visibleMaskGfx.clear();
+              rt.aboveFog.exploredMaskGfx.clear();
+              rt.aboveFog.dimMaskGfx.clear();
+            }
+          }
+        } else {
+          // Máster (sin vista previa) o sin niebla: comportamiento original intacto en mapCont
+          if (rt.aboveFog) {
+            rt.aboveFog.group.visible = false;
+          }
+          if (rt.sprite.parent !== mapCont) {
+            mapCont.addChild(rt.sprite);
+          }
+          rt.sprite.visible = display.visible;
+          rt.sprite.alpha = display.alpha;
+          rt.sprite.tint = display.tint;
+        }
 
         // Carga preferente desde asset con caché local por imageAssetId (nunca recarga en cada frame)
         if (roof.imageAssetId) {
@@ -1088,9 +1749,9 @@ export class RoofsLayer extends Container {
             if (rt.appliedTextureAssetId !== targetAssetId || rt.sprite.texture !== cachedTex) {
               rt.loadedAssetId = targetAssetId;
               rt.appliedTextureAssetId = targetAssetId;
-              rt.sprite.texture = cachedTex;
-              rt.sprite.width = rt.boundsWidth;
-              rt.sprite.height = rt.boundsHeight;
+              this.applyTextureToRuntime(rt, cachedTex);
+            } else if (rt.aboveFog && rt.aboveFog.visibleSprite.texture !== cachedTex) {
+              this.applyTextureToRuntime(rt, cachedTex);
             }
           } else if (
             rt.loadedAssetId !== targetAssetId &&
@@ -1103,9 +1764,7 @@ export class RoofsLayer extends Container {
                 return;
               }
               targetRt.appliedTextureAssetId = targetAssetId;
-              targetRt.sprite.texture = tex;
-              targetRt.sprite.width = targetRt.boundsWidth;
-              targetRt.sprite.height = targetRt.boundsHeight;
+              this.applyTextureToRuntime(targetRt, tex);
             });
           }
         } else if (roof.image && typeof Image !== 'undefined') {
@@ -1124,9 +1783,7 @@ export class RoofsLayer extends Container {
                 const prevTex = targetRt.legacyTexture;
                 const nextTex = Texture.from(img);
                 targetRt.legacyTexture = nextTex;
-                targetRt.sprite.texture = nextTex;
-                targetRt.sprite.width = targetRt.boundsWidth;
-                targetRt.sprite.height = targetRt.boundsHeight;
+                this.applyTextureToRuntime(targetRt, nextTex);
                 if (prevTex && prevTex !== Texture.EMPTY) {
                   prevTex.destroy(true);
                 }
@@ -1147,12 +1804,18 @@ export class RoofsLayer extends Container {
           if (rt.legacyTexture && rt.legacyTexture !== Texture.EMPTY) {
             rt.legacyTexture.destroy(true);
           }
+          if (rt.aboveFog) {
+            rt.aboveFog.group.parent?.removeChild(rt.aboveFog.group);
+            rt.aboveFog.group.destroy({ children: true });
+          }
           rt.sprite.parent?.removeChild(rt.sprite);
           rt.sprite.destroy();
         } catch {
           // ignore
         }
         this.roofSprites.delete(key);
+        this.exploredRoofMasks.delete(key);
+        this.cachedRoofFogMasks.delete(key);
       }
     }
 
