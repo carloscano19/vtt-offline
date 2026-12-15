@@ -1,7 +1,9 @@
 import { Container, Sprite, Texture } from 'pixi.js';
 import type { Entity, MapRoof, Point2D } from '../../types/entity';
+import type { ExploredMultiPolygon } from '../../types/game';
 import type { TokenVisibility } from '../../modules/vision/visibilityPolygon';
 import { visionManager } from '../../modules/vision/visionManager';
+import { exploredSignature } from '../../modules/vision/fogMemory';
 import { doorAnimationManager } from '../../modules/doors/doorAnimationManager';
 import {
   getCachedTexture,
@@ -14,6 +16,33 @@ export type { MasterRoofViewMode };
 
 /** Opacidad por defecto de los tejados en la pantalla del máster para ver el interior. */
 export const MASTER_ROOF_TRANSPARENT_ALPHA = 0.35;
+
+/** Margen hacia fuera (en casillas) con el que se amplía el contorno de un tejado al comprobar si un PJ lo ve con niebla. */
+export const ROOF_FOG_EXPAND_SQUARES = 0.5;
+
+/**
+ * Tinte aplicado a un tejado ya visto cuando "Recordar zonas exploradas" está activo
+ * y ningún PJ lo ve actualmente. Equivale visualmente al oscurecimiento del 65 % (`EXPLORED_ALPHA = 0.65`)
+ * que aplica `FogLayer` sobre las zonas exploradas del mapa.
+ */
+export const EXPLORED_ROOF_TINT = 0x595e6a;
+
+export type RoofFogVisibility = 'visible' | 'explored' | 'hidden';
+
+export interface RoofsFogSyncOptions {
+  fogEnabled?: boolean;
+  explored?: ExploredMultiPolygon;
+  revealed?: ExploredMultiPolygon;
+  rememberExplored?: boolean;
+}
+
+export interface RoofRenderState {
+  visible: boolean;
+  alpha: number;
+  tint: number;
+  aboveFog: boolean;
+  fogState: RoofFogVisibility | 'none';
+}
 
 /**
  * Calcula visibilidad y opacidad efectivas de un tejado según quién mira:
@@ -45,6 +74,80 @@ export function computeRoofDisplayState(params: {
     default:
       return { visible: true, alpha: MASTER_ROOF_TRANSPARENT_ALPHA };
   }
+}
+
+/**
+ * Resuelve el estado completo de render de un tejado teniendo en cuenta la niebla de guerra:
+ * - En la pantalla del máster (sin vista previa de jugadores) o sin niebla activa: comportamiento idéntico al actual.
+ * - En TV, jugadores remotos o vista previa con niebla activa:
+ *   · Si está oculto (`hiddenForPlayers` por entrada/visión interior/manual): oculto (la niebla gestiona el interior).
+ *   · Si algún PJ ve el contorno exterior (`fogVisibility === 'visible'`): opaco y POR ENCIMA de la niebla.
+ *   · Si está en memoria explorada (`fogVisibility === 'explored'`): atenuado (`EXPLORED_ROOF_TINT`) y POR ENCIMA de la niebla.
+ *   · Si ningún PJ lo ve ni lo ha explorado (`fogVisibility === 'hidden'`): tapado por la niebla (oculto).
+ */
+export function resolveRoofRenderState(params: {
+  isMaster: boolean;
+  isPlayerPreview?: boolean;
+  hiddenForPlayers: boolean;
+  masterRoofViewMode: MasterRoofViewMode;
+  fogEnabled: boolean;
+  fogVisibility: RoofFogVisibility;
+}): RoofRenderState {
+  const base = computeRoofDisplayState({
+    isMaster: params.isMaster,
+    isPlayerPreview: params.isPlayerPreview,
+    hiddenForPlayers: params.hiddenForPlayers,
+    masterRoofViewMode: params.masterRoofViewMode
+  });
+
+  const applyPlayerFog = params.fogEnabled && (!params.isMaster || Boolean(params.isPlayerPreview));
+  if (!applyPlayerFog) {
+    return {
+      visible: base.visible,
+      alpha: base.alpha,
+      tint: 0xffffff,
+      aboveFog: false,
+      fogState: 'none'
+    };
+  }
+
+  if (!base.visible) {
+    return {
+      visible: false,
+      alpha: 0,
+      tint: 0xffffff,
+      aboveFog: false,
+      fogState: 'hidden'
+    };
+  }
+
+  if (params.fogVisibility === 'visible') {
+    return {
+      visible: true,
+      alpha: 1,
+      tint: 0xffffff,
+      aboveFog: true,
+      fogState: 'visible'
+    };
+  }
+
+  if (params.fogVisibility === 'explored') {
+    return {
+      visible: true,
+      alpha: 1,
+      tint: EXPLORED_ROOF_TINT,
+      aboveFog: true,
+      fogState: 'explored'
+    };
+  }
+
+  return {
+    visible: false,
+    alpha: 0,
+    tint: 0xffffff,
+    aboveFog: false,
+    fogState: 'hidden'
+  };
 }
 
 /**
@@ -89,6 +192,20 @@ function worldPointToMapLocal(mapEntity: Entity, pt: Point2D): Point2D {
   return {
     x: (dx * cos - dy * sin) / scaleX,
     y: (dx * sin + dy * cos) / scaleY
+  };
+}
+
+function mapLocalPointToWorld(mapEntity: Entity, pt: Point2D): Point2D {
+  const scaleX = mapEntity.scaleX || 1;
+  const scaleY = mapEntity.scaleY || 1;
+  const rot = mapEntity.rotation || 0;
+  const cos = Math.cos(rot);
+  const sin = Math.sin(rot);
+  const sx = pt.x * scaleX;
+  const sy = pt.y * scaleY;
+  return {
+    x: mapEntity.x + sx * cos - sy * sin,
+    y: mapEntity.y + sx * sin + sy * cos
   };
 }
 
@@ -350,6 +467,242 @@ export function isRoofHiddenForEntities(
   return hasPlayerVisionInsideRoof(mapEntity, roof, allEntities, visibilities, gridSize);
 }
 
+/**
+ * Distancia cuadrática mínima entre dos segmentos 2D `A->B` y `C->D` (0 si se cruzan).
+ */
+function segmentToSegmentDistanceSq(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  dx: number,
+  dy: number
+): number {
+  if (segmentIntersectionParam(ax, ay, bx, by, cx, cy, dx, dy) !== null) {
+    return 0;
+  }
+  const d1 = distancePointToSegmentSq(ax, ay, cx, cy, dx, dy);
+  const d2 = distancePointToSegmentSq(bx, by, cx, cy, dx, dy);
+  const d3 = distancePointToSegmentSq(cx, cy, ax, ay, bx, by);
+  const d4 = distancePointToSegmentSq(dx, dy, ax, ay, bx, by);
+  return Math.min(d1, d2, d3, d4);
+}
+
+function ringTuplesToPoints(ring: readonly [number, number][]): Point2D[] {
+  const len = ring.length;
+  if (len === 0) return [];
+  // Evitar duplicar el último punto si el anillo viene cerrado (último === primero)
+  const effectiveLen =
+    len > 1 && ring[0][0] === ring[len - 1][0] && ring[0][1] === ring[len - 1][1]
+      ? len - 1
+      : len;
+  const pts: Point2D[] = new Array(effectiveLen);
+  for (let i = 0; i < effectiveLen; i++) {
+    pts[i] = { x: ring[i][0], y: ring[i][1] };
+  }
+  return pts;
+}
+
+/**
+ * Comprueba si el contorno `worldContour`, ampliado `expandPx` hacia fuera,
+ * intersecta el polígono simple `polygon` (ambos en coordenadas del mundo).
+ * Geométricamente equivale a `dist(worldContour, polygon) <= expandPx`.
+ */
+export function doesExpandedContourIntersectPolygon(
+  worldContour: readonly Point2D[],
+  polygon: readonly Point2D[],
+  expandPx: number
+): boolean {
+  if (worldContour.length < 3 || polygon.length < 3) return false;
+  const safeExpand = Math.max(0, expandPx);
+  const expandSq = safeExpand * safeExpand;
+
+  // Rechazo rápido por AABB ampliado
+  const cBounds = getContourBounds(worldContour);
+  const pBounds = getContourBounds(polygon);
+  if (
+    pBounds.minX + pBounds.width < cBounds.minX - safeExpand ||
+    pBounds.minX > cBounds.minX + cBounds.width + safeExpand ||
+    pBounds.minY + pBounds.height < cBounds.minY - safeExpand ||
+    pBounds.minY > cBounds.minY + cBounds.height + safeExpand
+  ) {
+    return false;
+  }
+
+  // 1. ¿Algún vértice del contorno está dentro de `polygon`?
+  for (let i = 0; i < worldContour.length; i++) {
+    if (isPointInsideRoofContour(worldContour[i].x, worldContour[i].y, polygon)) {
+      return true;
+    }
+  }
+
+  // 2. ¿Algún vértice de `polygon` está dentro del contorno?
+  for (let i = 0; i < polygon.length; i++) {
+    if (isPointInsideRoofContour(polygon[i].x, polygon[i].y, worldContour)) {
+      return true;
+    }
+  }
+
+  // 3. ¿Alguna arista del contorno dista `<= expandPx` de alguna arista de `polygon` (incluye cruces)?
+  for (let i = 0, ci = worldContour.length - 1; i < worldContour.length; ci = i++) {
+    const ax = worldContour[ci].x;
+    const ay = worldContour[ci].y;
+    const bx = worldContour[i].x;
+    const by = worldContour[i].y;
+    for (let j = 0, pj = polygon.length - 1; j < polygon.length; pj = j++) {
+      const distSq = segmentToSegmentDistanceSq(
+        ax,
+        ay,
+        bx,
+        by,
+        polygon[pj].x,
+        polygon[pj].y,
+        polygon[j].x,
+        polygon[j].y
+      );
+      if (distSq <= expandSq) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Comprueba si `worldContour`, ampliado `expandPx` hacia fuera, intersecta un `ExploredMultiPolygon`
+ * (respetando huecos interiores: un punto dentro de un hueco NO cuenta como interior del multipolígono,
+ * mientras que las aristas de los huecos sí forman parte de la frontera).
+ */
+export function doesExpandedContourIntersectMultiPolygon(
+  worldContour: readonly Point2D[],
+  multi: ExploredMultiPolygon,
+  expandPx: number
+): boolean {
+  if (!multi || multi.length === 0 || worldContour.length < 3) return false;
+  const safeExpand = Math.max(0, expandPx);
+  const expandSq = safeExpand * safeExpand;
+  const cBounds = getContourBounds(worldContour);
+
+  for (const poly of multi) {
+    if (!poly || !poly[0] || poly[0].length < 3) continue;
+    const outer = ringTuplesToPoints(poly[0]);
+    if (outer.length < 3) continue;
+
+    // Rechazo rápido por AABB del anillo exterior
+    const oBounds = getContourBounds(outer);
+    if (
+      oBounds.minX + oBounds.width < cBounds.minX - safeExpand ||
+      oBounds.minX > cBounds.minX + cBounds.width + safeExpand ||
+      oBounds.minY + oBounds.height < cBounds.minY - safeExpand ||
+      oBounds.minY > cBounds.minY + cBounds.height + safeExpand
+    ) {
+      continue;
+    }
+
+    const holes: Point2D[][] = [];
+    for (let h = 1; h < poly.length; h++) {
+      const holePts = ringTuplesToPoints(poly[h]);
+      if (holePts.length >= 3) holes.push(holePts);
+    }
+
+    // 1. ¿Algún vértice del contorno cae dentro del polígono (dentro de `outer` y fuera de todos los `holes`)?
+    for (let i = 0; i < worldContour.length; i++) {
+      const pt = worldContour[i];
+      if (!isPointInsideRoofContour(pt.x, pt.y, outer)) continue;
+      let inHole = false;
+      for (let h = 0; h < holes.length; h++) {
+        if (isPointInsideRoofContour(pt.x, pt.y, holes[h])) {
+          inHole = true;
+          break;
+        }
+      }
+      if (!inHole) return true;
+    }
+
+    // 2. Frontera completa = anillo exterior + todos los huecos
+    const boundaryRings: Point2D[][] = [outer, ...holes];
+    for (let r = 0; r < boundaryRings.length; r++) {
+      const ring = boundaryRings[r];
+      // ¿Algún vértice de la frontera cae dentro del contorno?
+      for (let j = 0; j < ring.length; j++) {
+        if (isPointInsideRoofContour(ring[j].x, ring[j].y, worldContour)) {
+          return true;
+        }
+      }
+      // ¿Alguna arista del contorno está a distancia `<= expandPx` de alguna arista de este anillo?
+      for (let i = 0, ci = worldContour.length - 1; i < worldContour.length; ci = i++) {
+        const ax = worldContour[ci].x;
+        const ay = worldContour[ci].y;
+        const bx = worldContour[i].x;
+        const by = worldContour[i].y;
+        for (let j = 0, pj = ring.length - 1; j < ring.length; pj = j++) {
+          const distSq = segmentToSegmentDistanceSq(
+            ax,
+            ay,
+            bx,
+            by,
+            ring[pj].x,
+            ring[pj].y,
+            ring[j].x,
+            ring[j].y
+          );
+          if (distSq <= expandSq) {
+            return true;
+          }
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Calcula si un tejado es visible desde fuera por los jugadores con niebla activa:
+ * - `'visible'`: el polígono de visión de algún PJ (o una zona revelada manualmente) toca el contorno ampliado ~0,5 casillas hacia fuera.
+ * - `'explored'`: ningún PJ lo ve ahora, pero `rememberExplored` está activo y el contorno ampliado toca `explored`.
+ * - `'hidden'`: ningún PJ lo ve ni lo ha explorado → sigue tapado por la niebla.
+ */
+export function computeRoofFogVisibility(params: {
+  mapEntity: Entity;
+  roof: MapRoof;
+  visibilities: readonly TokenVisibility[];
+  gridSize: number;
+  explored?: ExploredMultiPolygon;
+  revealed?: ExploredMultiPolygon;
+  rememberExplored?: boolean;
+}): RoofFogVisibility {
+  const { mapEntity, roof, visibilities, gridSize, explored, revealed, rememberExplored } = params;
+  if (!roof.contour || roof.contour.length < 3) return 'hidden';
+
+  const expandPx = ROOF_FOG_EXPAND_SQUARES * Math.max(1, gridSize);
+  const worldContour = roof.contour.map((pt) => mapLocalPointToWorld(mapEntity, pt));
+
+  for (let i = 0; i < visibilities.length; i++) {
+    const poly = visibilities[i].totalPolygon || visibilities[i].polygon;
+    if (poly && poly.length >= 3 && doesExpandedContourIntersectPolygon(worldContour, poly, expandPx)) {
+      return 'visible';
+    }
+  }
+
+  if (revealed && revealed.length > 0) {
+    if (doesExpandedContourIntersectMultiPolygon(worldContour, revealed, expandPx)) {
+      return 'visible';
+    }
+  }
+
+  if (rememberExplored && explored && explored.length > 0) {
+    if (doesExpandedContourIntersectMultiPolygon(worldContour, explored, expandPx)) {
+      return 'explored';
+    }
+  }
+
+  return 'hidden';
+}
+
 function getContourBounds(contour: readonly Point2D[]): {
   minX: number;
   minY: number;
@@ -397,10 +750,14 @@ export class RoofsLayer extends Container {
   private isMaster: boolean;
   private masterRoofViewMode: MasterRoofViewMode = 'transparent';
   private lastIsPlayerPreview: boolean = false;
+  private lastFogEnabled: boolean = false;
+  private aboveFogLayer: Container | null = null;
   private mapContainers: Map<string, Container> = new Map();
+  private aboveFogMapContainers: Map<string, Container> = new Map();
   private roofSprites: Map<string, RoofSpriteRuntime> = new Map();
   private lastVisibilitySignature: string = '';
   private cachedRoofHidden: Map<string, boolean> = new Map();
+  private cachedRoofFogVisibility: Map<string, RoofFogVisibility> = new Map();
   /** Caché local de texturas ya resueltas por `imageAssetId` (evita recargar en cada frame). */
   private textureByAssetId: Map<string, Texture> = new Map();
   /** Promesas en vuelo deduplicadas por `imageAssetId` (evita lanzar decenas de cargas en paralelo). */
@@ -426,6 +783,18 @@ export class RoofsLayer extends Container {
     });
   }
 
+  /**
+   * Conecta el contenedor situado POR ENCIMA de `FogLayer` donde se dibujan los tejados
+   * visibles o explorados en la pantalla de TV/jugadores cuando la niebla está activa.
+   */
+  public setAboveFogLayer(layer: Container | null): void {
+    this.aboveFogLayer = layer;
+  }
+
+  public getAboveFogLayer(): Container | null {
+    return this.aboveFogLayer;
+  }
+
   public getMasterRoofViewMode(): MasterRoofViewMode {
     return this.masterRoofViewMode;
   }
@@ -436,14 +805,18 @@ export class RoofsLayer extends Container {
     if (!this.isMaster) return;
     for (const [key, rt] of this.roofSprites.entries()) {
       const hiddenForPlayers = this.cachedRoofHidden.get(key) ?? false;
-      const display = computeRoofDisplayState({
+      const fogVisibility = this.cachedRoofFogVisibility.get(key) ?? 'hidden';
+      const display = resolveRoofRenderState({
         isMaster: this.isMaster,
         isPlayerPreview: this.lastIsPlayerPreview,
         hiddenForPlayers,
-        masterRoofViewMode: this.masterRoofViewMode
+        masterRoofViewMode: this.masterRoofViewMode,
+        fogEnabled: this.lastFogEnabled,
+        fogVisibility
       });
       rt.sprite.visible = display.visible;
       rt.sprite.alpha = display.alpha;
+      rt.sprite.tint = display.tint;
     }
   }
 
@@ -490,9 +863,21 @@ export class RoofsLayer extends Container {
   private buildVisibilitySignature(
     entities: readonly Entity[],
     mapsWithRoofs: readonly Entity[],
-    gridSize: number
+    gridSize: number,
+    fogEnabled: boolean,
+    rememberExplored: boolean,
+    explored: ExploredMultiPolygon,
+    revealed: ExploredMultiPolygon,
+    applyPlayerFog: boolean
   ): string {
-    const parts: string[] = [String(gridSize)];
+    const parts: string[] = [
+      String(gridSize),
+      applyPlayerFog ? `fog:${fogEnabled ? 1 : 0}:${rememberExplored ? 1 : 0}` : 'fog:0'
+    ];
+    if (applyPlayerFog) {
+      parts.push(`exp:${rememberExplored ? exploredSignature(explored) : ''}`);
+      parts.push(`rev:${exploredSignature(revealed)}`);
+    }
     for (const e of entities) {
       if (isPlayerTokenForRoof(e)) {
         const v = e.vision;
@@ -522,9 +907,16 @@ export class RoofsLayer extends Container {
     visibilities?: readonly TokenVisibility[],
     gridSize = 70,
     isPlayerPreview = false,
-    masterRoofViewMode?: MasterRoofViewMode
+    masterRoofViewMode?: MasterRoofViewMode,
+    fogOptions?: RoofsFogSyncOptions
   ): void {
     this.lastIsPlayerPreview = isPlayerPreview;
+    const fogEnabled = Boolean(fogOptions?.fogEnabled);
+    const rememberExplored = Boolean(fogOptions?.rememberExplored);
+    const explored = fogOptions?.explored ?? [];
+    const revealed = fogOptions?.revealed ?? [];
+    this.lastFogEnabled = fogEnabled;
+
     if (masterRoofViewMode && this.isMaster) {
       this.masterRoofViewMode = masterRoofViewMode;
     }
@@ -537,16 +929,27 @@ export class RoofsLayer extends Container {
         e.mapData!.roofs!.length > 0
     );
 
-    if (mapsWithRoofs.length === 0 && this.mapContainers.size === 0) {
+    if (mapsWithRoofs.length === 0 && this.mapContainers.size === 0 && this.aboveFogMapContainers.size === 0) {
       return;
     }
 
-    const visSignature = this.buildVisibilitySignature(entities, mapsWithRoofs, gridSize);
+    const applyPlayerFog = fogEnabled && (!this.isMaster || isPlayerPreview);
+    const visSignature = this.buildVisibilitySignature(
+      entities,
+      mapsWithRoofs,
+      gridSize,
+      fogEnabled,
+      rememberExplored,
+      explored,
+      revealed,
+      applyPlayerFog
+    );
     const shouldRecomputeVisibility = visSignature !== this.lastVisibilitySignature;
     let resolvedVisibilities: readonly TokenVisibility[] | undefined = visibilities;
     if (shouldRecomputeVisibility) {
       this.lastVisibilitySignature = visSignature;
       this.cachedRoofHidden.clear();
+      this.cachedRoofFogVisibility.clear();
       if (!resolvedVisibilities) {
         resolvedVisibilities = visionManager.getTokensVisibility(entities, gridSize);
       }
@@ -570,6 +973,22 @@ export class RoofsLayer extends Container {
       mapCont.rotation = mapEntity.rotation || 0;
       mapCont.scale.set(mapEntity.scaleX || 1, mapEntity.scaleY || 1);
       mapCont.zIndex = mapEntity.zIndex ?? 0;
+
+      let aboveFogMapCont: Container | null = null;
+      if (this.aboveFogLayer) {
+        aboveFogMapCont = this.aboveFogMapContainers.get(mapEntity.id) ?? null;
+        if (!aboveFogMapCont) {
+          aboveFogMapCont = new Container();
+          aboveFogMapCont.label = `MapRoofsAboveFog_${mapEntity.id}`;
+          this.aboveFogMapContainers.set(mapEntity.id, aboveFogMapCont);
+          this.aboveFogLayer.addChild(aboveFogMapCont);
+        }
+        aboveFogMapCont.x = mapEntity.x;
+        aboveFogMapCont.y = mapEntity.y;
+        aboveFogMapCont.rotation = mapEntity.rotation || 0;
+        aboveFogMapCont.scale.set(mapEntity.scaleX || 1, mapEntity.scaleY || 1);
+        aboveFogMapCont.zIndex = mapEntity.zIndex ?? 0;
+      }
 
       const roofs = mapEntity.mapData!.roofs!;
       for (let i = 0; i < roofs.length; i++) {
@@ -619,14 +1038,45 @@ export class RoofsLayer extends Container {
           this.cachedRoofHidden.set(key, hidden);
         }
 
-        const display = computeRoofDisplayState({
+        let fogVisibility: RoofFogVisibility = 'hidden';
+        if (applyPlayerFog) {
+          const cachedFogVis = this.cachedRoofFogVisibility.get(key);
+          if (cachedFogVis !== undefined) {
+            fogVisibility = cachedFogVis;
+          } else {
+            const visList =
+              resolvedVisibilities ?? visionManager.getTokensVisibility(entities, gridSize);
+            fogVisibility = computeRoofFogVisibility({
+              mapEntity,
+              roof,
+              visibilities: visList,
+              gridSize,
+              explored,
+              revealed,
+              rememberExplored
+            });
+            this.cachedRoofFogVisibility.set(key, fogVisibility);
+          }
+        }
+
+        const display = resolveRoofRenderState({
           isMaster: this.isMaster,
           isPlayerPreview: this.lastIsPlayerPreview,
           hiddenForPlayers: hidden,
-          masterRoofViewMode: this.masterRoofViewMode
+          masterRoofViewMode: this.masterRoofViewMode,
+          fogEnabled,
+          fogVisibility
         });
+
+        // Colocar el sprite en la capa sobre niebla cuando corresponda (TV/jugadores con niebla activa)
+        const targetParent = display.aboveFog && aboveFogMapCont ? aboveFogMapCont : mapCont;
+        if (rt.sprite.parent !== targetParent) {
+          targetParent.addChild(rt.sprite);
+        }
+
         rt.sprite.visible = display.visible;
         rt.sprite.alpha = display.alpha;
+        rt.sprite.tint = display.tint;
 
         // Carga preferente desde asset con caché local por imageAssetId (nunca recarga en cada frame)
         if (roof.imageAssetId) {
@@ -714,6 +1164,13 @@ export class RoofsLayer extends Container {
         this.mapContainers.delete(mapId);
       }
     }
+    for (const [mapId, cont] of this.aboveFogMapContainers.entries()) {
+      if (!activeMapIds.has(mapId)) {
+        cont.parent?.removeChild(cont);
+        cont.destroy({ children: true });
+        this.aboveFogMapContainers.delete(mapId);
+      }
+    }
   }
 
   public dispose(): void {
@@ -742,5 +1199,14 @@ export class RoofsLayer extends Container {
       }
     }
     this.mapContainers.clear();
+    for (const cont of this.aboveFogMapContainers.values()) {
+      try {
+        cont.parent?.removeChild(cont);
+        cont.destroy({ children: true });
+      } catch {
+        // ignore
+      }
+    }
+    this.aboveFogMapContainers.clear();
   }
 }

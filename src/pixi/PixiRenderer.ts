@@ -67,6 +67,7 @@ export class PixiRenderer {
 
   public mapsLayer!: MapsLayer;
   public roofsLayer!: RoofsLayer;
+  public roofsAboveFogLayer!: Container;
   public debugVttLayer!: DebugVttLayer;
   public gridLayer!: GridLayer;
   public doorsLayer!: DoorsLayer;
@@ -297,6 +298,13 @@ export class PixiRenderer {
       this.fogLayer = new FogLayer(this.isMaster);
       this.fogLayer.label = 'FogLayer';
       this.worldContainer.addChild(this.fogLayer);
+
+      // 7b. Capa de Tejados por encima de la niebla (TV/jugadores con niebla activa: tejados vistos o explorados)
+      this.roofsAboveFogLayer = new Container();
+      this.roofsAboveFogLayer.label = 'RoofsAboveFogLayer';
+      this.roofsAboveFogLayer.sortableChildren = true;
+      this.worldContainer.addChild(this.roofsAboveFogLayer);
+      this.roofsLayer.setAboveFogLayer(this.roofsAboveFogLayer);
 
       // 8. Capa de Clima (9 climas procedurales en coordenadas directas de pantalla a 60 fps)
       // Se añade al stage por encima del worldContainer para cubrir siempre todo el viewport
@@ -563,7 +571,13 @@ export class PixiRenderer {
               visibilities,
               currentGrid,
               this.lastIsPlayerPreview,
-              this.isMaster ? this.lastMasterRoofViewMode : 'opaque'
+              this.isMaster ? this.lastMasterRoofViewMode : 'opaque',
+              {
+                fogEnabled: this.lastFogEnabled,
+                explored: this.lastFogExplored,
+                revealed: this.lastFogRevealed,
+                rememberExplored: this.lastRememberExplored
+              }
             );
 
             if (this.lastAmbient && this.lastWorldBounds) {
@@ -795,7 +809,13 @@ export class PixiRenderer {
       visibilities,
       gridSize,
       isPlayerPreview,
-      this.isMaster ? this.lastMasterRoofViewMode : 'opaque'
+      this.isMaster ? this.lastMasterRoofViewMode : 'opaque',
+      {
+        fogEnabled: game.fog.enabled,
+        explored: game.fog.explored ?? [],
+        revealed: game.fog.revealed ?? [],
+        rememberExplored: game.fog.rememberExplored ?? false
+      }
     );
     this.debugVttLayer.update(game.entities, showDebugOverlay && !isPlayerPreview);
 
