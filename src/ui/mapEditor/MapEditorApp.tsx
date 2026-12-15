@@ -111,6 +111,7 @@ import {
   computeGridCalibrationFromDimensions,
   DEFAULT_WALL_WAND_SETTINGS,
   detectGridFromImageSource,
+  formatGridDetectionLabel,
   GridCalibrationResult,
   nudgeBaseImageGridOffset,
   WallWandSettings
@@ -780,9 +781,7 @@ export const MapEditorApp: React.FC = () => {
         setLiquidRevision((r) => r + 1);
         setCaveRevision((r) => r + 1);
         scheduleAutosave(calibrated);
-        showNotice(
-          `Detectada: ${res.cols}×${res.rows} casillas (${String(res.pixelsPerGrid).replace('.', ',')} px). Pulsa Aceptar o Ajustar.`
-        );
+        showNotice(`${formatGridDetectionLabel(res)}. Pulsa Aceptar o Ajustar.`);
       } else {
         setRightPanelCollapsed(false);
         showNotice(
@@ -823,9 +822,7 @@ export const MapEditorApp: React.FC = () => {
       if (opts.autoGridDetection) {
         setAutoGridDetection(opts.autoGridDetection);
         if (opts.autoGridDetection.confidence === 'high' || opts.autoGridDetection.confidence === 'medium') {
-          showNotice(
-            `Detectada: ${opts.autoGridDetection.cols}×${opts.autoGridDetection.rows} casillas (${String(opts.autoGridDetection.pixelsPerGrid).replace('.', ',')} px) ✓`
-          );
+          showNotice(`${formatGridDetectionLabel(opts.autoGridDetection)} ✓`);
         } else {
           setRightPanelCollapsed(false);
           showNotice(
@@ -2365,8 +2362,7 @@ export const MapEditorApp: React.FC = () => {
               className="absolute top-3 left-1/2 -translate-x-1/2 z-30 rounded-xl bg-slate-950/95 border border-emerald-500/80 px-3.5 py-2 shadow-2xl text-slate-100 text-xs flex items-center gap-2.5 max-w-[92%]"
             >
               <span className="font-semibold text-emerald-300">
-                Detectada: {autoGridDetection.cols}×{autoGridDetection.rows} casillas (
-                {String(autoGridDetection.pixelsPerGrid).replace('.', ',')} px) ✓
+                {formatGridDetectionLabel(autoGridDetection)} ✓
               </span>
               <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-900/80 text-emerald-200">
                 {autoGridDetection.confidence === 'high' ? 'Confianza alta' : 'Confianza media'}

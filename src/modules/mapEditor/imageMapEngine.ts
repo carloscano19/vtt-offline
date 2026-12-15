@@ -54,10 +54,81 @@ export interface GridCalibrationResult {
   rows: number;
   deltaOffsetX: number;
   deltaOffsetY: number;
+  /** Tamaño de casilla en X e Y en la imagen original (antes de igualar a cuadradas). */
+  pxX?: number;
+  pxY?: number;
+  /** Escala no uniforme para igualar casillas rectangulares a cuadradas (1 cuando ya son cuadradas). */
+  scaleX?: number;
+  scaleY?: number;
+  /** true cuando pxX y pxY difieren más de un 1 % y se estira la imagen para cuadrar las casillas. */
+  needsSquaring?: boolean;
 }
 
 function round2(v: number): number {
   return Math.round(v * 100) / 100;
+}
+
+const NON_SQUARE_CELL_TOLERANCE = 0.01; // 1 %
+
+/**
+ * Si `pxX` y `pxY` difieren más de un 1 %, iguala las casillas a cuadradas tomando el mayor
+ * de los dos como `pixelsPerGrid` (para no perder resolución) y devolviendo `scaleX`/`scaleY`
+ * para estirar la capa base. Si difieren <= 1 %, mantiene `scaleX = 1, scaleY = 1`.
+ */
+export function computeSquareCellScaling(
+  rawPxX: number,
+  rawPxY: number
+): {
+  pixelsPerGrid: number;
+  pxX: number;
+  pxY: number;
+  scaleX: number;
+  scaleY: number;
+  needsSquaring: boolean;
+} {
+  const pxX = Math.max(16, Math.min(1024, round2(rawPxX)));
+  const pxY = Math.max(16, Math.min(1024, round2(rawPxY)));
+  const maxPx = Math.max(pxX, pxY);
+  const relDiff = maxPx > 0 ? Math.abs(pxX - pxY) / maxPx : 0;
+
+  if (relDiff > NON_SQUARE_CELL_TOLERANCE) {
+    const pixelsPerGrid = maxPx;
+    return {
+      pixelsPerGrid,
+      pxX,
+      pxY,
+      scaleX: Number((pixelsPerGrid / pxX).toFixed(6)),
+      scaleY: Number((pixelsPerGrid / pxY).toFixed(6)),
+      needsSquaring: true
+    };
+  }
+
+  return {
+    pixelsPerGrid: pxX,
+    pxX,
+    pxY,
+    scaleX: 1,
+    scaleY: 1,
+    needsSquaring: false
+  };
+}
+
+function formatGridPxEs(value: number): string {
+  const rounded = round2(value);
+  return String(rounded).replace('.', ',');
+}
+
+/**
+ * Formatea el texto de aviso de detección automática de cuadrícula, indicando cuando
+ * las casillas originales son rectangulares y se igualan a cuadradas.
+ */
+export function formatGridDetectionLabel(
+  det: Pick<GridCalibrationResult, 'cols' | 'rows' | 'pixelsPerGrid' | 'pxX' | 'pxY' | 'needsSquaring'>
+): string {
+  if (det.needsSquaring && det.pxX && det.pxY) {
+    return `Detectada: ${det.cols}×${det.rows} casillas (${formatGridPxEs(det.pxX)}×${formatGridPxEs(det.pxY)} px, se igualan a cuadradas)`;
+  }
+  return `Detectada: ${det.cols}×${det.rows} casillas (${formatGridPxEs(det.pixelsPerGrid)} px)`;
 }
 
 /**
@@ -134,8 +205,8 @@ export function computeGridCalibrationFromRect(
 }
 
 /**
- * Plan B sin arrastrar: calcula `pixelsPerGrid = imageWidth / cols` sin desplazamiento
- * (`offsetX = 0`, `offsetY = 0`) a partir del número total de casillas de ancho y alto de la imagen.
+ * Plan B sin arrastrar: calcula `pxX = imageWidth / cols` y `pxY = imageHeight / rows` por separado,
+ * aplicando la misma igualación a casillas cuadradas cuando difieren más de un 1 %.
  */
 export function computeGridCalibrationFromDimensions(params: {
   cols: number;
@@ -148,12 +219,21 @@ export function computeGridCalibrationFromDimensions(params: {
   const safeCols = Math.max(1, Math.min(300, Math.round(Number(params.cols) || 1)));
   const safeRows = Math.max(1, Math.min(300, Math.round(Number(params.rows) || 1)));
   const imgW = Math.max(16, Number(params.imageWidth) || 256);
+  const imgH = Math.max(16, Number(params.imageHeight) || 256);
   const curOffX = Number(params.currentOffsetX) || 0;
   const curOffY = Number(params.currentOffsetY) || 0;
-  const pixelsPerGrid = Math.max(16, Math.min(1024, round2(imgW / safeCols)));
+
+  const rawPxX = imgW / safeCols;
+  const rawPxY = imgH / safeRows;
+  const sq = computeSquareCellScaling(rawPxX, rawPxY);
 
   return {
-    pixelsPerGrid,
+    pixelsPerGrid: sq.pixelsPerGrid,
+    pxX: sq.pxX,
+    pxY: sq.pxY,
+    scaleX: sq.scaleX,
+    scaleY: sq.scaleY,
+    needsSquaring: sq.needsSquaring,
     offsetX: 0,
     offsetY: 0,
     cols: safeCols,
@@ -476,33 +556,21 @@ export function detectGridFromImageRgba(
   const periodXOrig = estX.period !== null ? estX.period / scale : null;
   const periodYOrig = estY.period !== null ? estY.period / scale : null;
 
-  // Combinar ejes (cuadrícula cuadrada)
-  let rawPpg: number | null = null;
-  let axesAgree = false;
-
-  if (periodXOrig !== null && periodYOrig !== null) {
-    const relDiff = Math.abs(periodXOrig - periodYOrig) / Math.max(periodXOrig, periodYOrig);
-    if (relDiff <= 0.04) {
-      axesAgree = true;
-      const wx = Math.max(0.05, estX.score);
-      const wy = Math.max(0.05, estY.score);
-      rawPpg = (periodXOrig * wx + periodYOrig * wy) / (wx + wy);
-    } else {
-      rawPpg = estX.score >= estY.score ? periodXOrig : periodYOrig;
-    }
-  } else if (periodXOrig !== null) {
-    rawPpg = periodXOrig;
-  } else if (periodYOrig !== null) {
-    rawPpg = periodYOrig;
-  }
-
-  // Si no se encontró periodo útil, devolver estimación de respaldo con confianza baja
-  if (rawPpg === null || !Number.isFinite(rawPpg)) {
+  // Si no se encontró periodo útil en ningún eje, devolver estimación de respaldo con confianza baja
+  if (
+    (periodXOrig === null || !Number.isFinite(periodXOrig)) &&
+    (periodYOrig === null || !Number.isFinite(periodYOrig))
+  ) {
     const fallbackCols = Math.max(4, Math.min(60, Math.round(origW / 80)));
     const fallbackPpg = round2(origW / fallbackCols);
     const fallbackRows = Math.max(4, Math.round(origH / fallbackPpg));
     return {
       pixelsPerGrid: fallbackPpg,
+      pxX: fallbackPpg,
+      pxY: fallbackPpg,
+      scaleX: 1,
+      scaleY: 1,
+      needsSquaring: false,
       offsetX: 0,
       offsetY: 0,
       cols: fallbackCols,
@@ -519,43 +587,111 @@ export function detectGridFromImageRgba(
     };
   }
 
-  // 4. Regla del 2 %: si ancho/periodo o alto/periodo está a < 2 % de un entero, usar ese entero exacto
-  const exactCols = origW / rawPpg;
+  // Calcular periodo por eje por separado (respaldando con el otro eje si uno falló o tuvo ruido extremo)
+  const bothDetected =
+    periodXOrig !== null &&
+    Number.isFinite(periodXOrig) &&
+    periodYOrig !== null &&
+    Number.isFinite(periodYOrig);
+
+  let rawPxX: number;
+  let rawPxY: number;
+  let axesAgree = false;
+  let axesBothStrong = false;
+
+  if (bothDetected) {
+    const relDiff = Math.abs(periodXOrig! - periodYOrig!) / Math.max(periodXOrig!, periodYOrig!);
+    if (relDiff <= NON_SQUARE_CELL_TOLERANCE) {
+      // Ya son cuadradas (<= 1 %): promediar ponderadamente por confianza para máxima precisión
+      axesAgree = true;
+      const wx = Math.max(0.05, estX.score);
+      const wy = Math.max(0.05, estY.score);
+      const avg = (periodXOrig! * wx + periodYOrig! * wy) / (wx + wy);
+      rawPxX = avg;
+      rawPxY = avg;
+    } else if (relDiff <= 0.25 && estX.score >= 0.14 && estY.score >= 0.14) {
+      // Casillas rectangulares reales (p. ej. 63×67 px en imágenes de IA): mantener cada eje por separado
+      rawPxX = periodXOrig!;
+      rawPxY = periodYOrig!;
+      axesBothStrong = true;
+    } else if (relDiff <= 0.04) {
+      axesAgree = true;
+      const wx = Math.max(0.05, estX.score);
+      const wy = Math.max(0.05, estY.score);
+      const avg = (periodXOrig! * wx + periodYOrig! * wy) / (wx + wy);
+      rawPxX = avg;
+      rawPxY = avg;
+    } else {
+      // Un eje es claramente dominante y el otro es espurio
+      const dominant = estX.score >= estY.score ? periodXOrig! : periodYOrig!;
+      rawPxX = dominant;
+      rawPxY = dominant;
+    }
+  } else {
+    const single = (periodXOrig ?? periodYOrig)!;
+    rawPxX = single;
+    rawPxY = single;
+  }
+
+  // 4. Regla del 2 % por eje: si ancho/pxX está a <= 2 % de un entero, ajustar pxX = ancho/cols (e igual en Y)
+  const exactCols = origW / rawPxX;
   const roundedCols = Math.max(1, Math.round(exactCols));
   const colErr = Math.abs(exactCols - roundedCols) / roundedCols;
 
-  const exactRows = origH / rawPpg;
+  const exactRows = origH / rawPxY;
   const roundedRows = Math.max(1, Math.round(exactRows));
   const rowErr = Math.abs(exactRows - roundedRows) / roundedRows;
 
-  let pixelsPerGrid = round2(rawPpg);
+  let finalPxX = Math.max(16, Math.min(1024, round2(rawPxX)));
+  let finalPxY = Math.max(16, Math.min(1024, round2(rawPxY)));
+  let cols = roundedCols;
+  let rows = roundedRows;
   let snappedToInteger = false;
-  let cols: number;
-  let rows: number;
 
-  if (colErr <= 0.02) {
-    cols = roundedCols;
-    pixelsPerGrid = Math.max(16, Math.min(1024, round2(origW / cols)));
-    rows = Math.max(1, Math.round(origH / pixelsPerGrid));
-    snappedToInteger = true;
-  } else if (rowErr <= 0.02) {
-    rows = roundedRows;
-    pixelsPerGrid = Math.max(16, Math.min(1024, round2(origH / rows)));
-    cols = Math.max(1, Math.round(origW / pixelsPerGrid));
-    snappedToInteger = true;
+  if (axesAgree) {
+    // Caso cuadrado clásico: mantener exactamente el comportamiento previo sin introducir estiramiento
+    if (colErr <= 0.02) {
+      cols = roundedCols;
+      const ppg = Math.max(16, Math.min(1024, round2(origW / cols)));
+      finalPxX = ppg;
+      finalPxY = ppg;
+      rows = Math.max(1, Math.round(origH / ppg));
+      snappedToInteger = true;
+    } else if (rowErr <= 0.02) {
+      rows = roundedRows;
+      const ppg = Math.max(16, Math.min(1024, round2(origH / rows)));
+      finalPxX = ppg;
+      finalPxY = ppg;
+      cols = Math.max(1, Math.round(origW / ppg));
+      snappedToInteger = true;
+    }
   } else {
-    pixelsPerGrid = Math.max(16, Math.min(1024, round2(rawPpg)));
-    cols = Math.max(1, Math.round(origW / pixelsPerGrid));
-    rows = Math.max(1, Math.round(origH / pixelsPerGrid));
+    if (colErr <= 0.02) {
+      cols = roundedCols;
+      finalPxX = Math.max(16, Math.min(1024, round2(origW / cols)));
+      snappedToInteger = true;
+    } else {
+      cols = Math.max(1, Math.round(origW / finalPxX));
+    }
+    if (rowErr <= 0.02) {
+      rows = roundedRows;
+      finalPxY = Math.max(16, Math.min(1024, round2(origH / rows)));
+      snappedToInteger = true;
+    } else {
+      rows = Math.max(1, Math.round(origH / finalPxY));
+    }
   }
 
-  // 5. Fase (desplazamiento) correlacionando un peine con el periodo final
-  const finalPeriodScaled = pixelsPerGrid * scale;
-  const phaseX = estimateAxisPhaseComb(detrendX, finalPeriodScaled, estX.signalStd);
-  const phaseY = estimateAxisPhaseComb(detrendY, finalPeriodScaled, estY.signalStd);
+  // Igualar a casillas cuadradas si pxX y pxY difieren más de un 1 %
+  const sq = computeSquareCellScaling(finalPxX, finalPxY);
+  const pixelsPerGrid = sq.pixelsPerGrid;
 
-  let offsetX = normalizeSignedGridOffset(phaseX.phasePx / scale, pixelsPerGrid);
-  let offsetY = normalizeSignedGridOffset(phaseY.phasePx / scale, pixelsPerGrid);
+  // 5. Fase (desplazamiento) correlacionando un peine por cada eje con su propio periodo en la imagen original
+  const phaseX = estimateAxisPhaseComb(detrendX, sq.pxX * scale, estX.signalStd);
+  const phaseY = estimateAxisPhaseComb(detrendY, sq.pxY * scale, estY.signalStd);
+
+  let offsetX = normalizeSignedGridOffset((phaseX.phasePx / scale) * sq.scaleX, pixelsPerGrid);
+  let offsetY = normalizeSignedGridOffset((phaseY.phasePx / scale) * sq.scaleY, pixelsPerGrid);
   if (Math.abs(offsetX) < 0.75) offsetX = 0;
   if (Math.abs(offsetY) < 0.75) offsetY = 0;
 
@@ -572,7 +708,7 @@ export function detectGridFromImageRgba(
     Math.min(1, avgCombSnr / 1.4) * 0.15 +
     harmonicSupport * 0.15;
 
-  if (axesAgree) {
+  if (axesAgree || axesBothStrong) {
     confidenceScore = Math.min(1, confidenceScore + 0.15);
   } else if (periodXOrig !== null && periodYOrig !== null) {
     confidenceScore *= 0.75;
@@ -580,7 +716,7 @@ export function detectGridFromImageRgba(
   confidenceScore = Math.max(0, Math.min(1, round2(confidenceScore)));
 
   let confidence: AutoGridConfidence = 'low';
-  if (confidenceScore >= 0.55 && (axesAgree || bestAxisScore >= 0.35)) {
+  if (confidenceScore >= 0.55 && (axesAgree || axesBothStrong || bestAxisScore >= 0.35)) {
     confidence = 'high';
   } else if (confidenceScore >= 0.3 && bestAxisScore >= 0.14) {
     confidence = 'medium';
@@ -588,6 +724,11 @@ export function detectGridFromImageRgba(
 
   return {
     pixelsPerGrid,
+    pxX: sq.pxX,
+    pxY: sq.pxY,
+    scaleX: sq.scaleX,
+    scaleY: sq.scaleY,
+    needsSquaring: sq.needsSquaring,
     offsetX,
     offsetY,
     cols,
@@ -699,6 +840,8 @@ export function applyCalibrationToEditorMap(
     offsetY: number;
     cols: number;
     rows: number;
+    scaleX?: number;
+    scaleY?: number;
   }
 ): EditorMapRecord {
   if (!doc.baseImage) return doc;
@@ -706,10 +849,20 @@ export function applyCalibrationToEditorMap(
   const dy = patch.offsetY - (doc.baseImage.offsetY || 0);
 
   const shiftPt = (p: EditorPoint2D): EditorPoint2D => ({ x: p.x + dx, y: p.y + dy });
+  const nextScaleX =
+    typeof patch.scaleX === 'number' && Number.isFinite(patch.scaleX) && patch.scaleX > 0
+      ? patch.scaleX
+      : doc.baseImage.scaleX ?? 1;
+  const nextScaleY =
+    typeof patch.scaleY === 'number' && Number.isFinite(patch.scaleY) && patch.scaleY > 0
+      ? patch.scaleY
+      : doc.baseImage.scaleY ?? 1;
   const nextBaseImage: EditorBaseImage = {
     ...doc.baseImage,
     offsetX: patch.offsetX,
-    offsetY: patch.offsetY
+    offsetY: patch.offsetY,
+    scaleX: nextScaleX,
+    scaleY: nextScaleY
   };
 
   const shiftedPortals = (doc.portals || []).map((p) => ({

@@ -281,6 +281,9 @@ export interface EditorBaseImage {
   /** Desplazamiento en píxeles de mundo del origen (0,0) de la imagen para alinear su cuadrícula con la del editor. */
   offsetX: number;
   offsetY: number;
+  /** Escala no uniforme opcional para igualar casillas rectangulares de imágenes a casillas cuadradas (por defecto 1). */
+  scaleX?: number;
+  scaleY?: number;
   opacity: number;
 }
 

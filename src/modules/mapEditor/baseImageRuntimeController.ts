@@ -76,8 +76,10 @@ function isSameSource(
 
 function applyTransformToSprite(sprite: BaseImageSpriteLike, baseImg: EditorBaseImage): void {
   sprite.position.set(baseImg.offsetX || 0, baseImg.offsetY || 0);
-  sprite.width = baseImg.naturalWidth;
-  sprite.height = baseImg.naturalHeight;
+  const sx = typeof baseImg.scaleX === 'number' && Number.isFinite(baseImg.scaleX) && baseImg.scaleX > 0 ? baseImg.scaleX : 1;
+  const sy = typeof baseImg.scaleY === 'number' && Number.isFinite(baseImg.scaleY) && baseImg.scaleY > 0 ? baseImg.scaleY : 1;
+  sprite.width = baseImg.naturalWidth * sx;
+  sprite.height = baseImg.naturalHeight * sy;
   sprite.alpha = baseImg.opacity ?? 1;
   sprite.visible = true;
 }

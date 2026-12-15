@@ -14,6 +14,7 @@ import {
 import {
   computeGridCalibrationFromDimensions,
   detectGridFromImageSource,
+  formatGridDetectionLabel,
   type AutoGridDetectionResult
 } from '../../modules/mapEditor/imageMapEngine';
 
@@ -47,6 +48,8 @@ export const NewEditorMapModal: React.FC<NewMapModalProps> = ({ isOpen, onClose,
     naturalHeight: number;
     offsetX: number;
     offsetY: number;
+    scaleX?: number;
+    scaleY?: number;
   } | null>(null);
   const [imageError, setImageError] = useState<string | null>(null);
   const [detectingGrid, setDetectingGrid] = useState(false);
@@ -157,7 +160,13 @@ export const NewEditorMapModal: React.FC<NewMapModalProps> = ({ isOpen, onClose,
             setPixelsPerGrid(autoRes.pixelsPerGrid);
             setPickedImage((prev) =>
               prev && prev.file === file
-                ? { ...prev, offsetX: autoRes.offsetX, offsetY: autoRes.offsetY }
+                ? {
+                    ...prev,
+                    offsetX: autoRes.offsetX,
+                    offsetY: autoRes.offsetY,
+                    scaleX: autoRes.scaleX ?? 1,
+                    scaleY: autoRes.scaleY ?? 1
+                  }
                 : prev
             );
           }
@@ -180,10 +189,27 @@ export const NewEditorMapModal: React.FC<NewMapModalProps> = ({ isOpen, onClose,
       }
       const safeCols = Math.max(1, Math.round(Number(cols) || 24));
       const safeRows = Math.max(1, Math.round(Number(rows) || 16));
-      const ppg = Math.max(
-        16,
-        Math.min(1024, Number(pixelsPerGrid) || Math.round((pickedImage.naturalWidth / safeCols) * 100) / 100)
-      );
+      // Si el usuario editó manualmente las casillas (Plan B) o no hubo detección válida,
+      // recalcular pxX/pxY y escala por ejes para igualar casillas cuadradas.
+      const matchesDetected =
+        detectedGrid &&
+        detectedGrid.cols === safeCols &&
+        detectedGrid.rows === safeRows;
+      const planB = computeGridCalibrationFromDimensions({
+        cols: safeCols,
+        rows: safeRows,
+        imageWidth: pickedImage.naturalWidth,
+        imageHeight: pickedImage.naturalHeight
+      });
+      const ppg = matchesDetected
+        ? detectedGrid.pixelsPerGrid
+        : planB.pixelsPerGrid;
+      const finalScaleX = matchesDetected
+        ? (pickedImage.scaleX ?? detectedGrid.scaleX ?? 1)
+        : (planB.scaleX ?? 1);
+      const finalScaleY = matchesDetected
+        ? (pickedImage.scaleY ?? detectedGrid.scaleY ?? 1)
+        : (planB.scaleY ?? 1);
       onCreate({
         name: name.trim() || 'Mapa desde imagen',
         cols: safeCols,
@@ -196,11 +222,13 @@ export const NewEditorMapModal: React.FC<NewMapModalProps> = ({ isOpen, onClose,
           mimeType: pickedImage.file.type || 'image/png',
           naturalWidth: pickedImage.naturalWidth,
           naturalHeight: pickedImage.naturalHeight,
-          offsetX: pickedImage.offsetX || 0,
-          offsetY: pickedImage.offsetY || 0,
+          offsetX: matchesDetected ? pickedImage.offsetX || 0 : 0,
+          offsetY: matchesDetected ? pickedImage.offsetY || 0 : 0,
+          scaleX: finalScaleX,
+          scaleY: finalScaleY,
           opacity: 1
         },
-        autoGridDetection: detectedGrid
+        autoGridDetection: matchesDetected ? detectedGrid : null
       });
       return;
     }
@@ -337,11 +365,7 @@ export const NewEditorMapModal: React.FC<NewMapModalProps> = ({ isOpen, onClose,
                   ) : detectedGrid && (detectedGrid.confidence === 'high' || detectedGrid.confidence === 'medium') ? (
                     <div className="rounded-md bg-emerald-950/60 border border-emerald-500/60 px-2.5 py-1.5 text-[11px] text-emerald-200 flex items-center justify-between gap-2">
                       <span>
-                        Detectada:{' '}
-                        <strong>
-                          {detectedGrid.cols}×{detectedGrid.rows} casillas (
-                          {String(detectedGrid.pixelsPerGrid).replace('.', ',')} px) ✓
-                        </strong>
+                        <strong>{formatGridDetectionLabel(detectedGrid)} ✓</strong>
                       </span>
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-900/80 text-emerald-200 shrink-0">
                         {detectedGrid.confidence === 'high' ? 'Confianza alta' : 'Confianza media'}

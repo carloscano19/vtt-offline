@@ -42,8 +42,9 @@ import type {
 } from '../../types/mapEditor';
 import type { EditorDirectoryHandleLike } from '../../modules/mapEditor/localAssetIndexer';
 import { isFreestandingPortal } from '../../modules/mapEditor/wallAndPortalEngine';
-import type {
-  AutoGridDetectionResult
+import {
+  formatGridDetectionLabel,
+  type AutoGridDetectionResult
 } from '../../modules/mapEditor/imageMapEngine';
 import { getLevelDefinition } from '../../modules/mapEditor/editorLevels';
 import {
@@ -545,8 +546,7 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                 <div className="rounded-lg bg-emerald-950/70 border border-emerald-500/60 p-2 text-[10px] text-emerald-100 space-y-1.5">
                   <div className="flex items-center justify-between gap-1">
                     <span className="font-bold">
-                      Detectada: {autoGridDetection.cols}×{autoGridDetection.rows} casillas (
-                      {String(autoGridDetection.pixelsPerGrid).replace('.', ',')} px) ✓
+                      {formatGridDetectionLabel(autoGridDetection)} ✓
                     </span>
                     <span className="px-1.5 py-0.5 rounded bg-emerald-900/90 text-[9px] text-emerald-200 shrink-0">
                       {autoGridDetection.confidence === 'high' ? 'Alta' : 'Media'}

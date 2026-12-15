@@ -770,16 +770,28 @@ export async function renderEditorMapForDd2vttExport(
   ctx.fillStyle = effective.voidBackground ? '#05070d' : '#1e293b';
   ctx.fillRect(0, 0, outW, outH);
 
-  // 1. Imagen base (si existe y su capa está visible)
+  // 1. Imagen base (si existe y su capa está visible; respeta escala no uniforme si se igualaron casillas)
   if (effective.baseImage?.blob && vis.image !== false) {
     const baseImg = await blobToCanvasImage(effective.baseImage.blob);
     if (baseImg) {
+      const baseSx =
+        typeof effective.baseImage.scaleX === 'number' &&
+        Number.isFinite(effective.baseImage.scaleX) &&
+        effective.baseImage.scaleX > 0
+          ? effective.baseImage.scaleX
+          : 1;
+      const baseSy =
+        typeof effective.baseImage.scaleY === 'number' &&
+        Number.isFinite(effective.baseImage.scaleY) &&
+        effective.baseImage.scaleY > 0
+          ? effective.baseImage.scaleY
+          : 1;
       ctx.drawImage(
         baseImg as CanvasImageSource,
         (effective.baseImage.offsetX || 0) * scale,
         (effective.baseImage.offsetY || 0) * scale,
-        effective.baseImage.naturalWidth * scale,
-        effective.baseImage.naturalHeight * scale
+        effective.baseImage.naturalWidth * baseSx * scale,
+        effective.baseImage.naturalHeight * baseSy * scale
       );
     }
   }

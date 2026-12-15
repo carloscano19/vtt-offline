@@ -3512,6 +3512,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     mapDoc.baseImage?.dataUrl,
     mapDoc.baseImage?.offsetX,
     mapDoc.baseImage?.offsetY,
+    mapDoc.baseImage?.scaleX,
+    mapDoc.baseImage?.scaleY,
     mapDoc.baseImage?.naturalWidth,
     mapDoc.baseImage?.naturalHeight,
     mapDoc.baseImage?.opacity,
