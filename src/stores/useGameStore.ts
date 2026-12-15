@@ -43,6 +43,10 @@ import { normalizeEntity, normalizeGameState } from '../modules/persistence/norm
 import { fitMapInViewport } from '../modules/camera/cameraUtils';
 import { syncChannel } from '../modules/sync/syncChannel';
 import {
+  DEFAULT_WEATHER_CONFIG,
+  normalizeWeatherConfig
+} from '../modules/weather/weatherConfig';
+import {
   clampSpotlightPan,
   clampSpotlightZoom,
   normalizeRelativeSpotlightRotation,
@@ -130,11 +134,7 @@ function createDefaultGame(): GameState {
       color: '#c84224',
       intensity: 60
     },
-    weather: {
-      rain: { enabled: false, intensity: 50, direction: 90 },
-      snow: { enabled: false, intensity: 50 },
-      wind: { enabled: false, intensity: 50, direction: 0 }
-    },
+    weather: { ...DEFAULT_WEATHER_CONFIG },
     combat: {
       active: false,
       order: [],
@@ -1137,13 +1137,19 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   },
 
   setWeatherConfig: (partial) => {
-    set((state) => ({
-      game: {
+    set((state) => {
+      const nextWeather = normalizeWeatherConfig({
+        ...state.game.weather,
+        ...partial
+      });
+      const updatedGame: GameState = {
         ...state.game,
-        weather: { ...state.game.weather, ...partial },
+        weather: nextWeather,
         updatedAt: Date.now()
-      }
-    }));
+      };
+      syncChannel.sendState(updatedGame, true);
+      return { game: updatedGame };
+    });
   },
 
   setMusicState: (partial) => {

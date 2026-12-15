@@ -2,6 +2,7 @@ import { db } from '../../db/dexie';
 import { useGameStore } from '../../stores/useGameStore';
 import { syncChannel } from '../sync/syncChannel';
 import { GameState } from '../../types/game';
+import { DEFAULT_WEATHER_CONFIG } from '../weather/weatherConfig';
 import { cloudGameSync } from './cloudGameSync';
 
 /**
@@ -65,11 +66,7 @@ export async function clearAdventure(): Promise<void> {
       color: '#c84224',
       intensity: 60
     },
-    weather: {
-      rain: { enabled: false, intensity: 50, direction: 90 },
-      snow: { enabled: false, intensity: 50 },
-      wind: { enabled: false, intensity: 50, direction: 0 }
-    },
+    weather: { ...DEFAULT_WEATHER_CONFIG },
     combat: {
       active: false,
       order: [],

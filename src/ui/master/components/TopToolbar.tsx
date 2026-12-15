@@ -43,6 +43,13 @@ import {
   Map as MapIcon
 } from 'lucide-react';
 import { OnlineRoomModal } from './OnlineRoomModal';
+import {
+  buildWeatherPresetConfig,
+  loadMasterShowWeather,
+  normalizeWeatherConfig,
+  saveMasterShowWeather,
+  WEATHER_PRESETS
+} from '../../../modules/weather/weatherConfig';
 import { DicePanel } from '../../dice/DicePanel';
 import { onlineRoomManager } from '../../../modules/online/onlineRoomManager';
 import { useUIStore, ActiveTool } from '../../../stores/useUIStore';
@@ -183,6 +190,9 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
   const [showFogMenu, setShowFogMenu] = useState(false);
   const [showAmbientMenu, setShowAmbientMenu] = useState(false);
   const [showTvMenu, setShowTvMenu] = useState(false);
+  const [showWeatherOnMaster, setShowWeatherOnMaster] = useState<boolean>(() =>
+    loadMasterShowWeather()
+  );
   const [showVideoMenu, setShowVideoMenu] = useState(false);
   const [videoWarning, setVideoWarning] = useState(videoManager.getActiveVideoCount() > 6);
   const [activeVideoCount, setActiveVideoCount] = useState(videoManager.getActiveVideoCount());
@@ -1057,163 +1067,185 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
                 </div>
               </div>
 
-              {/* Clima */}
-              <div className="pt-2 border-t border-slate-800">
-                <div className="font-semibold text-slate-300 pb-1.5">Efectos climáticos</div>
+              {/* Clima global del mapa (9 tipos procedurales + controles) */}
+              {(() => {
+                const weatherNorm = normalizeWeatherConfig(game.weather);
+                const activeType = weatherNorm.type ?? 'none';
+                const isActive = activeType !== 'none';
+                const intensity = weatherNorm.intensity ?? 60;
+                const opacity = weatherNorm.opacity ?? 85;
+                const speed = weatherNorm.speed ?? 1;
+                const windDir = weatherNorm.windDirection ?? 100;
+                const compass =
+                  windDir >= 337 || windDir < 23
+                    ? 'E'
+                    : windDir < 68
+                      ? 'SE'
+                      : windDir < 113
+                        ? 'S'
+                        : windDir < 158
+                          ? 'SO'
+                          : windDir < 203
+                            ? 'O'
+                            : windDir < 248
+                              ? 'NO'
+                              : windDir < 293
+                                ? 'N'
+                                : 'NE';
 
-                {/* Lluvia */}
-                <div className="space-y-1.5 pb-2">
-                  <div className="flex items-center justify-between">
-                    <label className="flex items-center gap-1.5 font-medium text-slate-200 cursor-pointer">
-                      <CloudRain className="w-3.5 h-3.5 text-sky-400" />
-                      <span>Lluvia</span>
-                    </label>
-                    <input
-                      type="checkbox"
-                      checked={game.weather.rain.enabled}
-                      onChange={(e) =>
-                        setWeatherConfig({
-                          rain: { ...game.weather.rain, enabled: e.target.checked }
-                        })
-                      }
-                      className="accent-sky-500 rounded cursor-pointer"
-                    />
-                  </div>
-                  {game.weather.rain.enabled && (
-                    <div className="space-y-1 pl-4">
-                      <div className="flex justify-between text-[11px] text-slate-400">
-                        <span>Intensidad</span>
-                        <span>{Math.round(game.weather.rain.intensity * 100)}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min="0"
-                        max="1"
-                        step="0.05"
-                        value={game.weather.rain.intensity}
-                        onChange={(e) =>
-                          setWeatherConfig({
-                            rain: { ...game.weather.rain, intensity: parseFloat(e.target.value) }
-                          })
-                        }
-                        className="w-full accent-sky-500 cursor-pointer"
-                      />
-                      <div className="flex justify-between text-[11px] text-slate-400">
-                        <span>Dirección ({game.weather.rain.direction}°)</span>
-                      </div>
-                      <input
-                        type="range"
-                        min="0"
-                        max="360"
-                        value={game.weather.rain.direction}
-                        onChange={(e) =>
-                          setWeatherConfig({
-                            rain: { ...game.weather.rain, direction: parseInt(e.target.value) || 0 }
-                          })
-                        }
-                        className="w-full accent-sky-500 cursor-pointer"
-                      />
+                return (
+                  <div className="pt-2 border-t border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-300">Clima global</span>
+                      {isActive && (
+                        <button
+                          type="button"
+                          onClick={() => setWeatherConfig(buildWeatherPresetConfig('none'))}
+                          className="px-2 py-0.5 rounded bg-rose-900/70 hover:bg-rose-800 border border-rose-500/60 text-rose-100 text-[10px] font-semibold cursor-pointer"
+                        >
+                          Apagar clima
+                        </button>
+                      )}
                     </div>
-                  )}
-                </div>
 
-                {/* Nieve */}
-                <div className="space-y-1.5 py-2 border-t border-slate-800">
-                  <div className="flex items-center justify-between">
-                    <label className="flex items-center gap-1.5 font-medium text-slate-200 cursor-pointer">
-                      <CloudSnow className="w-3.5 h-3.5 text-cyan-200" />
-                      <span>Nieve</span>
-                    </label>
-                    <input
-                      type="checkbox"
-                      checked={game.weather.snow.enabled}
-                      onChange={(e) =>
-                        setWeatherConfig({
-                          snow: { ...game.weather.snow, enabled: e.target.checked }
-                        })
-                      }
-                      className="accent-sky-500 rounded cursor-pointer"
-                    />
-                  </div>
-                  {game.weather.snow.enabled && (
-                    <div className="space-y-1 pl-4">
-                      <div className="flex justify-between text-[11px] text-slate-400">
-                        <span>Intensidad</span>
-                        <span>{Math.round(game.weather.snow.intensity * 100)}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min="0"
-                        max="1"
-                        step="0.05"
-                        value={game.weather.snow.intensity}
-                        onChange={(e) =>
-                          setWeatherConfig({
-                            snow: { ...game.weather.snow, intensity: parseFloat(e.target.value) }
-                          })
-                        }
-                        className="w-full accent-sky-500 cursor-pointer"
-                      />
+                    {/* Selector de tipo de clima */}
+                    <div className="grid grid-cols-3 gap-1">
+                      {WEATHER_PRESETS.map((preset) => {
+                        const selected = activeType === preset.type;
+                        return (
+                          <button
+                            key={preset.type}
+                            type="button"
+                            onClick={() => setWeatherConfig(buildWeatherPresetConfig(preset.type))}
+                            aria-pressed={selected}
+                            className={`px-1.5 py-1 rounded border text-[10px] font-medium flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                              selected
+                                ? 'bg-sky-600/35 border-sky-400 text-white'
+                                : 'bg-slate-800/70 border-slate-700/80 text-slate-300 hover:bg-slate-800 hover:text-white'
+                            }`}
+                            title={preset.label}
+                          >
+                            <span className="text-sm leading-none">{preset.emoji}</span>
+                            <span className="truncate max-w-full leading-tight">{preset.label}</span>
+                          </button>
+                        );
+                      })}
                     </div>
-                  )}
-                </div>
 
-                {/* Viento */}
-                <div className="space-y-1.5 pt-2 border-t border-slate-800">
-                  <div className="flex items-center justify-between">
-                    <label className="flex items-center gap-1.5 font-medium text-slate-200 cursor-pointer">
-                      <Wind className="w-3.5 h-3.5 text-amber-300" />
-                      <span>Viento</span>
+                    {/* Controles de clima activo */}
+                    {isActive && (
+                      <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
+                        <div>
+                          <div className="flex justify-between text-[11px] text-slate-400">
+                            <span>Intensidad</span>
+                            <span className="font-mono text-slate-200">{intensity}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            aria-label="Intensidad del clima"
+                            min={0}
+                            max={100}
+                            step={5}
+                            value={intensity}
+                            onChange={(e) =>
+                              setWeatherConfig({ intensity: Number(e.target.value) })
+                            }
+                            className="w-full accent-sky-500 cursor-pointer"
+                          />
+                        </div>
+
+                        <div>
+                          <div className="flex justify-between text-[11px] text-slate-400">
+                            <span>Opacidad</span>
+                            <span className="font-mono text-slate-200">{opacity}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            aria-label="Opacidad del clima"
+                            min={0}
+                            max={100}
+                            step={5}
+                            value={opacity}
+                            onChange={(e) =>
+                              setWeatherConfig({ opacity: Number(e.target.value) })
+                            }
+                            className="w-full accent-sky-500 cursor-pointer"
+                          />
+                        </div>
+
+                        <div>
+                          <div className="flex justify-between text-[11px] text-slate-400">
+                            <span>Velocidad</span>
+                            <span className="font-mono text-slate-200">{speed.toFixed(2)}×</span>
+                          </div>
+                          <input
+                            type="range"
+                            aria-label="Velocidad del clima"
+                            min={0.25}
+                            max={2.5}
+                            step={0.05}
+                            value={speed}
+                            onChange={(e) =>
+                              setWeatherConfig({ speed: parseFloat(e.target.value) })
+                            }
+                            className="w-full accent-sky-500 cursor-pointer"
+                          />
+                        </div>
+
+                        <div>
+                          <div className="flex justify-between text-[11px] text-slate-400">
+                            <span>Dirección del viento</span>
+                            <span className="font-mono text-slate-200">
+                              {windDir}° ({compass})
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            aria-label="Dirección del viento"
+                            min={0}
+                            max={360}
+                            step={5}
+                            value={windDir}
+                            onChange={(e) =>
+                              setWeatherConfig({ windDirection: Number(e.target.value) })
+                            }
+                            className="w-full accent-sky-500 cursor-pointer"
+                          />
+                        </div>
+
+                        {activeType === 'storm' && (
+                          <label className="flex items-center justify-between text-[11px] text-slate-300 cursor-pointer pt-0.5">
+                            <span>Sonido de trueno (SFX)</span>
+                            <input
+                              type="checkbox"
+                              checked={weatherNorm.thunderSound !== false}
+                              onChange={(e) =>
+                                setWeatherConfig({ thunderSound: e.target.checked })
+                              }
+                              className="accent-sky-500 cursor-pointer"
+                            />
+                          </label>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Preferencia local del máster: no afecta a TV ni remotos */}
+                    <label className="flex items-center justify-between text-[11px] text-slate-300 cursor-pointer pt-1.5 border-t border-slate-800/80">
+                      <span>Ver clima en mi pantalla</span>
+                      <input
+                        type="checkbox"
+                        aria-label="Ver clima en mi pantalla"
+                        checked={showWeatherOnMaster}
+                        onChange={(e) => {
+                          const next = saveMasterShowWeather(e.target.checked);
+                          setShowWeatherOnMaster(next);
+                        }}
+                        className="accent-sky-500 cursor-pointer"
+                      />
                     </label>
-                    <input
-                      type="checkbox"
-                      checked={game.weather.wind.enabled}
-                      onChange={(e) =>
-                        setWeatherConfig({
-                          wind: { ...game.weather.wind, enabled: e.target.checked }
-                        })
-                      }
-                      className="accent-sky-500 rounded cursor-pointer"
-                    />
                   </div>
-                  {game.weather.wind.enabled && (
-                    <div className="space-y-1 pl-4">
-                      <div className="flex justify-between text-[11px] text-slate-400">
-                        <span>Intensidad</span>
-                        <span>{Math.round(game.weather.wind.intensity * 100)}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min="0"
-                        max="1"
-                        step="0.05"
-                        value={game.weather.wind.intensity}
-                        onChange={(e) =>
-                          setWeatherConfig({
-                            wind: { ...game.weather.wind, intensity: parseFloat(e.target.value) }
-                          })
-                        }
-                        className="w-full accent-sky-500 cursor-pointer"
-                      />
-                      <div className="flex justify-between text-[11px] text-slate-400">
-                        <span>Dirección ({game.weather.wind.direction}°)</span>
-                      </div>
-                      <input
-                        type="range"
-                        min="0"
-                        max="360"
-                        value={game.weather.wind.direction}
-                        onChange={(e) =>
-                          setWeatherConfig({
-                            wind: { ...game.weather.wind, direction: parseInt(e.target.value) || 0 }
-                          })
-                        }
-                        className="w-full accent-sky-500 cursor-pointer"
-                      />
-                    </div>
-                  )}
-                </div>
-              </div>
+                );
+              })()}
             </div>
           )}
         </div>

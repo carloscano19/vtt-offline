@@ -28,6 +28,11 @@ import { PlayerFrameLayout } from './layers/PlayerFrameLayout';
 import { visionManager } from '../modules/vision/visionManager';
 import { lightManager, LightVisibility } from '../modules/lights/lightManager';
 import { AmbientConfig, CameraState, WeatherConfig } from '../types/game';
+import {
+  isWeatherActive,
+  loadMasterShowWeather,
+  MASTER_WEATHER_VISIBILITY_EVENT
+} from '../modules/weather/weatherConfig';
 import { detectMaxTextureSize, onTextureInvalidated, setMaxTextureSize } from './utils/textureCache';
 import { performanceMonitor } from '../modules/performance/performanceMonitor';
 
@@ -90,6 +95,7 @@ export class PixiRenderer {
   private lastGridSize = 70;
   private lastEntities: any[] = [];
   private lastWeather: WeatherConfig | null = null;
+  private unsubMasterWeatherVis: (() => void) | null = null;
   private lastCamera: CameraState | null = null;
   private lastAmbient: AmbientConfig | null = null;
   private lastLights: LightVisibility[] | null = null;
@@ -288,10 +294,21 @@ export class PixiRenderer {
       this.fogLayer.label = 'FogLayer';
       this.worldContainer.addChild(this.fogLayer);
 
-      // 8. Capa de Clima (Lluvia, Nieve, Viento en coordenadas directas de pantalla a 60 fps)
+      // 8. Capa de Clima (9 climas procedurales en coordenadas directas de pantalla a 60 fps)
       // Se añade al stage por encima del worldContainer para cubrir siempre todo el viewport
       this.weatherLayer = new WeatherLayer();
       this.weatherLayer.label = 'WeatherLayer';
+      if (this.isMaster) {
+        this.weatherLayer.setLocalEnabled(loadMasterShowWeather());
+        const onMasterWeatherVis = (ev: Event) => {
+          const detail = (ev as CustomEvent<{ show?: boolean }>)?.detail;
+          const nextShow = typeof detail?.show === 'boolean' ? detail.show : loadMasterShowWeather();
+          this.weatherLayer?.setLocalEnabled(nextShow);
+        };
+        window.addEventListener(MASTER_WEATHER_VISIBILITY_EVENT, onMasterWeatherVis);
+        this.unsubMasterWeatherVis = () =>
+          window.removeEventListener(MASTER_WEATHER_VISIBILITY_EVENT, onMasterWeatherVis);
+      }
       this.app.stage.addChild(this.weatherLayer);
 
       // 9. Capa de Iconos de Luz (Solo Máster)
@@ -354,11 +371,7 @@ export class PixiRenderer {
         }
 
         if (this.lastWeather && this.lastCamera) {
-          const hasActiveWeather =
-            (this.lastWeather.rain?.enabled && this.lastWeather.rain.intensity > 0) ||
-            (this.lastWeather.snow?.enabled && this.lastWeather.snow.intensity > 0) ||
-            (this.lastWeather.wind?.enabled && this.lastWeather.wind.intensity > 0);
-          if (hasActiveWeather) {
+          if (isWeatherActive(this.lastWeather)) {
             this.weatherLayer?.update(
               this.lastWeather,
               this.lastCamera,
@@ -914,6 +927,10 @@ export class PixiRenderer {
     if (this.unsubAttackAnim) {
       this.unsubAttackAnim();
       this.unsubAttackAnim = null;
+    }
+    if (this.unsubMasterWeatherVis) {
+      this.unsubMasterWeatherVis();
+      this.unsubMasterWeatherVis = null;
     }
 
     if (this.initPromise) {

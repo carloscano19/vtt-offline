@@ -10,6 +10,7 @@ import { normalizeTokenDtp } from '../dtp/tokenDtpHelpers';
 import { safeClip } from '../vision/safeClip';
 import { parseColor, colorToHex } from '../../utils/color';
 import { fitMapInViewport, isPlayerCameraOutOfBounds } from '../camera/cameraUtils';
+import { normalizeWeatherConfig } from '../weather/weatherConfig';
 import {
   clampSpotlightPan,
   clampSpotlightZoom,
@@ -567,11 +568,7 @@ export function normalizeGameState(game: GameState): GameState {
         snapToGrid: true,
         wallsBlockMovement: false
       },
-      weather: game.weather ?? {
-        rain: { enabled: false, intensity: 50, direction: 90 },
-        snow: { enabled: false, intensity: 50 },
-        wind: { enabled: false, intensity: 50, direction: 0 }
-      },
+      weather: normalizeWeatherConfig(game.weather),
       music: {
         playlist: game.music?.playlist ?? [],
         currentTrackId: game.music?.currentTrackId ?? null,

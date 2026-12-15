@@ -6,6 +6,11 @@ import { getAllWallSegments } from '../walls/wallManager';
 import { isVideoOrAnimatedAsset, videoManager, type AssetMediaInfo } from '../media/videoManager';
 import { getCachedTextureMetrics } from '../../pixi/utils/textureCache';
 import {
+  isWeatherActive,
+  normalizeWeatherConfig,
+  WEATHER_PRESET_MAP
+} from '../weather/weatherConfig';
+import {
   isDeathHeavyFiltersForceDisabled,
   setDeathHeavyFiltersForceDisabled
 } from '../../pixi/layers/DeathCinematicsLayer';
@@ -361,30 +366,19 @@ export function analyzeScenePerformance(
     if (ent.type === 'door') summary.walls.doorEntities++;
   }
 
-  // 4b. Clima activo (lluvia, nieve, viento)
-  const w = game.weather;
-  const activeWeathers: string[] = [];
-  let weatherCost = 0;
-  if (w?.rain?.enabled && w.rain.intensity > 0) {
-    activeWeathers.push(`Lluvia ${Math.round(w.rain.intensity * 100)}%`);
-    weatherCost += 14 + w.rain.intensity * 22;
-  }
-  if (w?.snow?.enabled && w.snow.intensity > 0) {
-    activeWeathers.push(`Nieve ${Math.round(w.snow.intensity * 100)}%`);
-    weatherCost += 12 + w.snow.intensity * 20;
-  }
-  if (w?.wind?.enabled && w.wind.intensity > 0) {
-    activeWeathers.push(`Viento ${Math.round(w.wind.intensity * 100)}%`);
-    weatherCost += 8 + w.wind.intensity * 12;
-  }
-  if (activeWeathers.length > 0) {
+  // 4b. Clima global activo
+  const wNorm = normalizeWeatherConfig(game.weather);
+  if (isWeatherActive(wNorm) && wNorm.type && wNorm.type !== 'none') {
+    const meta = WEATHER_PRESET_MAP[wNorm.type];
+    const intensityPct = Math.round(wNorm.intensity ?? 60);
+    const weatherCost = Math.round(14 + (intensityPct / 100) * 26);
     summary.effects.weatherActive = true;
     items.push({
       id: 'weather_global',
       category: 'effect',
       name: 'Clima global',
-      details: activeWeathers.join(' · '),
-      estimatedCost: Math.round(weatherCost),
+      details: `${meta.label} ${intensityPct}%`,
+      estimatedCost: weatherCost,
       warning: weatherCost >= 32 ? 'Partículas continuas' : undefined
     });
   }

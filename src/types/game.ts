@@ -56,10 +56,35 @@ export interface AmbientConfig {
   intensity: number; // 0 a 100 (% de oscuridad: 0% = pleno día, 100% = noche cerrada)
 }
 
+export type WeatherType =
+  | 'none'
+  | 'rain'
+  | 'storm'
+  | 'snow'
+  | 'snowstorm'
+  | 'blizzard'
+  | 'sandstorm'
+  | 'volcano'
+  | 'fog'
+  | 'hail';
+
 export interface WeatherConfig {
-  rain: { enabled: boolean; intensity: number; direction: number }; // 0-100, dirección en grados (90 = vertical abajo)
-  snow: { enabled: boolean; intensity: number }; // 0-100
-  wind: { enabled: boolean; intensity: number; direction: number }; // 0-100, dirección en grados (0 = hacia la derecha)
+  /** Tipo de clima global activo ('none' = apagado). */
+  type?: WeatherType;
+  /** Cantidad de partículas (0 a 100 %). 0 = sin partículas. */
+  intensity?: number;
+  /** Opacidad global del efecto climático (0 a 100 %). */
+  opacity?: number;
+  /** Multiplicador de velocidad (0.25 a 2.5; 1 = normal). */
+  speed?: number;
+  /** Dirección del viento en grados (0 = derecha, 90 = abajo, 180 = izquierda, 270 = arriba). */
+  windDirection?: number;
+  /** Sonido de trueno opcional en Tormenta (usa librería SFX si existe). */
+  thunderSound?: boolean;
+  // Campos heredados mantenidos por retrocompatibilidad con partidas antiguas
+  rain: { enabled: boolean; intensity: number; direction: number };
+  snow: { enabled: boolean; intensity: number };
+  wind: { enabled: boolean; intensity: number; direction: number };
 }
 
 /** Multipolígono en coordenadas del mundo: lista de polígonos, cada uno con anillo exterior + huecos (formato polygon-clipping). */

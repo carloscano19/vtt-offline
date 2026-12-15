@@ -1,124 +1,345 @@
 import { Container, Graphics } from 'pixi.js';
-import { WeatherConfig, CameraState } from '../../types/game';
+import type { WeatherConfig, CameraState, WeatherType } from '../../types/game';
+import {
+  computeWeatherParticleCount,
+  isWeatherActive,
+  normalizeWeatherConfig,
+  type WeatherPerformanceTier
+} from '../../modules/weather/weatherConfig';
+import { sfxManager } from '../../modules/audio/sfxManager';
+import { BUILTIN_SFX_LIST } from '../../modules/audio/sfxCatalog';
 
-interface Particle {
+interface WeatherParticle {
   x: number;
   y: number;
+  vx: number;
+  vy: number;
   speed: number;
   size: number;
   alpha: number;
-  swayPhase: number;
+  phase: number;
+  color: number;
+  /** Usado por granizo para simular el rebote en el suelo. */
+  groundY: number;
+  bounced: boolean;
+  bounceLife: number;
+}
+
+export interface WeatherLayerDebugState {
+  activeType: WeatherType;
+  visible: boolean;
+  particleCount: number;
+  effectiveOpacity: number;
+  performanceTier: WeatherPerformanceTier;
+  lightningFlashAlpha: number;
 }
 
 /**
- * Capa de clima con efectos ligeros de lluvia, nieve y viento mediante partículas vectoriales.
- * Se dibujan en coordenadas de pantalla relativas a la cámara, garantizando 60 fps constantes.
+ * Capa de clima global con 9 tipos procedurales (sin assets externos):
+ * Lluvia, Tormenta (con relámpagos y trueno opcional), Nieve, Tormenta de nieve,
+ * Ventisca, Tormenta de arena, Volcán, Niebla y Granizo.
+ *
+ * Se dibuja en coordenadas directas de pantalla y adapta automáticamente el tope de partículas
+ * al rendimiento para mantener 60 fps en la TV.
  */
 export class WeatherLayer extends Container {
+  private veilGfx = new Graphics();
   private gfx = new Graphics();
+  private flashGfx = new Graphics();
 
-  private rainParticles: Particle[] = [];
-  private snowParticles: Particle[] = [];
-  private windParticles: Particle[] = [];
-
+  private particles: WeatherParticle[] = [];
+  private activeType: WeatherType = 'none';
   private time = 0;
+  private smoothedFps = 60;
+  private performanceTier: WeatherPerformanceTier = 'high';
+  private lastEffectiveOpacity = 0;
+
+  // Estado de relámpagos en Tormenta (destello blanco breve cada 8–20 s al azar)
+  private nextLightningInSec = 9 + Math.random() * 10;
+  private lightningAgeSec = 999;
+  private lightningFlashAlpha = 0;
+
+  // Preferencia local del máster (solo afecta a la pantalla donde se configure)
+  private localEnabled = true;
 
   constructor() {
     super();
+    this.addChild(this.veilGfx);
     this.addChild(this.gfx);
+    this.addChild(this.flashGfx);
   }
 
-  private initOrResizePool(pool: Particle[], count: number, screenW: number, screenH: number) {
-    while (pool.length < count) {
-      pool.push({
-        x: Math.random() * screenW,
-        y: Math.random() * screenH,
-        speed: 0.5 + Math.random() * 0.5,
-        size: 1 + Math.random() * 2,
-        alpha: 0.3 + Math.random() * 0.7,
-        swayPhase: Math.random() * Math.PI * 2
-      });
+  public setLocalEnabled(enabled: boolean): void {
+    this.localEnabled = Boolean(enabled);
+    if (!this.localEnabled) {
+      this.clearVisuals();
     }
-    if (pool.length > count) {
-      pool.length = count;
+  }
+
+  public isLocalEnabled(): boolean {
+    return this.localEnabled;
+  }
+
+  public setPerformanceTierOverride(tier: WeatherPerformanceTier | null): void {
+    if (tier) {
+      this.performanceTier = tier;
+    }
+  }
+
+  public getDebugState(): WeatherLayerDebugState {
+    return {
+      activeType: this.activeType,
+      visible: this.visible,
+      particleCount: this.particles.length,
+      effectiveOpacity: this.lastEffectiveOpacity,
+      performanceTier: this.performanceTier,
+      lightningFlashAlpha: this.lightningFlashAlpha
+    };
+  }
+
+  private clearVisuals(): void {
+    this.veilGfx.clear();
+    this.gfx.clear();
+    this.flashGfx.clear();
+    this.particles = [];
+    this.lightningFlashAlpha = 0;
+    this.visible = false;
+  }
+
+  private createParticle(type: Exclude<WeatherType, 'none'>, sw: number, sh: number): WeatherParticle {
+    const base: WeatherParticle = {
+      x: Math.random() * sw,
+      y: Math.random() * sh,
+      vx: 0,
+      vy: 0,
+      speed: 0.65 + Math.random() * 0.7,
+      size: 1.5 + Math.random() * 2.5,
+      alpha: 0.35 + Math.random() * 0.65,
+      phase: Math.random() * Math.PI * 2,
+      color: 0xffffff,
+      groundY: sh * (0.3 + Math.random() * 0.7),
+      bounced: false,
+      bounceLife: 0
+    };
+
+    switch (type) {
+      case 'rain':
+        base.color = Math.random() > 0.4 ? 0x93c5fd : 0xbfdbfe;
+        base.size = 1.2 + Math.random() * 0.8;
+        break;
+      case 'storm':
+        base.color = Math.random() > 0.3 ? 0x93c5fd : 0xe0f2fe;
+        base.size = 1.5 + Math.random() * 1.0;
+        break;
+      case 'snow':
+      case 'snowstorm':
+        base.color = Math.random() > 0.25 ? 0xf8fafc : 0xe0f2fe;
+        base.size = 1.6 + Math.random() * 3.0;
+        break;
+      case 'blizzard':
+        base.color = Math.random() > 0.3 ? 0xf8fafc : 0xcbd5e1;
+        base.size = 1.8 + Math.random() * 2.8;
+        break;
+      case 'sandstorm': {
+        const sandPalette = [0xd97706, 0xf59e0b, 0xb45309, 0xd4a359];
+        base.color = sandPalette[Math.floor(Math.random() * sandPalette.length)];
+        base.size = 1.6 + Math.random() * 2.6;
+        break;
+      }
+      case 'volcano': {
+        const emberPalette = [0xf97316, 0xfb923c, 0xfacc15, 0xef4444];
+        base.color = emberPalette[Math.floor(Math.random() * emberPalette.length)];
+        base.size = 1.8 + Math.random() * 3.2;
+        break;
+      }
+      case 'fog':
+        base.color = Math.random() > 0.5 ? 0xe2e8f0 : 0xcbd5e1;
+        base.size = Math.min(sw, sh) * (0.16 + Math.random() * 0.18);
+        base.alpha = 0.08 + Math.random() * 0.1;
+        base.speed = 0.35 + Math.random() * 0.45;
+        break;
+      case 'hail':
+        base.color = Math.random() > 0.3 ? 0xf8fafc : 0xbae6fd;
+        base.size = 2.2 + Math.random() * 2.0;
+        break;
+    }
+
+    return base;
+  }
+
+  private resizePool(
+    type: Exclude<WeatherType, 'none'>,
+    targetCount: number,
+    sw: number,
+    sh: number
+  ): void {
+    if (this.activeType !== type) {
+      this.particles = [];
+      this.activeType = type;
+      this.nextLightningInSec = 8 + Math.random() * 12;
+      this.lightningAgeSec = 999;
+      this.lightningFlashAlpha = 0;
+    }
+    while (this.particles.length < targetCount) {
+      this.particles.push(this.createParticle(type, sw, sh));
+    }
+    if (this.particles.length > targetCount) {
+      this.particles.length = targetCount;
+    }
+  }
+
+  private tryPlayThunderSfx(): void {
+    try {
+      const thunder = BUILTIN_SFX_LIST.find((s) =>
+        /trueno|thunder|tormenta|relampago|estallido/i.test(`${s.id} ${s.name}`)
+      );
+      if (thunder) {
+        void sfxManager.playLocal(thunder.id);
+      }
+    } catch {
+      // Silencioso si no hay audio o en entorno de test
+    }
+  }
+
+  private updatePerformanceTier(deltaSeconds: number): void {
+    if (deltaSeconds > 0 && Number.isFinite(deltaSeconds)) {
+      const instFps = 1 / Math.max(1 / 240, Math.min(0.25, deltaSeconds));
+      this.smoothedFps = this.smoothedFps * 0.9 + instFps * 0.1;
+      if (this.smoothedFps < 28) {
+        this.performanceTier = 'low';
+      } else if (this.smoothedFps < 46) {
+        this.performanceTier = 'medium';
+      } else {
+        this.performanceTier = 'high';
+      }
     }
   }
 
   public update(
     weather: WeatherConfig,
-    camera: CameraState,
+    _camera: CameraState,
     screenWidth: number,
     screenHeight: number,
     deltaSeconds: number = 0.016
-  ) {
+  ): void {
     const sw = screenWidth > 0 ? screenWidth : 1920;
     const sh = screenHeight > 0 ? screenHeight : 1080;
+    const dt = Math.max(0.001, Math.min(0.1, Number.isFinite(deltaSeconds) ? deltaSeconds : 0.016));
 
-    const hasRain = weather?.rain?.enabled && weather.rain.intensity > 0;
-    const hasSnow = weather?.snow?.enabled && weather.snow.intensity > 0;
-    const hasWind = weather?.wind?.enabled && weather.wind.intensity > 0;
+    const norm = normalizeWeatherConfig(weather);
+    const type = norm.type ?? 'none';
+    const intensity = norm.intensity ?? 0;
+    const opacityPct = norm.opacity ?? 85;
+    const opacityMul = Math.max(0, Math.min(1, opacityPct / 100));
+    const speedMul = norm.speed ?? 1;
+    const windDeg = norm.windDirection ?? 100;
+    const windRad = (windDeg * Math.PI) / 180;
 
-    if (!hasRain && !hasSnow && !hasWind) {
-      this.gfx.clear();
-      this.visible = false;
+    this.lastEffectiveOpacity = opacityMul;
+
+    if (!this.localEnabled || !isWeatherActive(norm) || type === 'none') {
+      this.activeType = type;
+      this.clearVisuals();
+      return;
+    }
+
+    this.updatePerformanceTier(dt);
+
+    const targetCount = computeWeatherParticleCount(type, intensity, this.performanceTier);
+    if (targetCount <= 0) {
+      this.activeType = type;
+      this.clearVisuals();
       return;
     }
 
     this.visible = true;
-    this.time += deltaSeconds;
-
-    // Al ser hijo directo de app.stage, las coordenadas (0,0) a (sw, sh)
-    // representan el área visible completa del viewport real en máster y tele
+    this.time += dt;
     this.position.set(0, 0);
     this.scale.set(1, 1);
 
+    this.resizePool(type, targetCount, sw, sh);
+
+    this.veilGfx.clear();
     this.gfx.clear();
+    this.flashGfx.clear();
 
-    // 1. LLUVIA
-    if (hasRain) {
-      const intensity = Math.min(100, Math.max(1, weather.rain.intensity));
-      const count = Math.round((intensity / 100) * 180);
-      this.initOrResizePool(this.rainParticles, count, sw, sh);
+    const intFrac = intensity / 100;
 
-      const rad = ((weather.rain.direction ?? 90) * Math.PI) / 180;
-      const baseSpeed = 800 + intensity * 8; // px / seg
-      const dx = Math.cos(rad) * baseSpeed * deltaSeconds;
-      const dy = Math.sin(rad) * baseSpeed * deltaSeconds;
-      const dropLen = 14 + intensity * 0.15;
-
-      for (const p of this.rainParticles) {
-        p.x += dx * p.speed;
-        p.y += dy * p.speed;
-
-        // Wrap around
-        if (p.x < -50) p.x += sw + 100;
-        else if (p.x > sw + 50) p.x -= sw + 100;
-        if (p.y < -50) p.y += sh + 100;
-        else if (p.y > sh + 50) p.y -= sh + 100;
-
-        const endX = p.x + Math.cos(rad) * dropLen;
-        const endY = p.y + Math.sin(rad) * dropLen;
-
-        this.gfx.moveTo(p.x, p.y);
-        this.gfx.lineTo(endX, endY);
-        this.gfx.stroke({ width: 1.5, color: 0xa5b4fc, alpha: p.alpha * 0.65 });
-      }
-    } else {
-      this.rainParticles = [];
+    // ── Velos / tintes atmosféricos según tipo de clima ─────────────────────
+    if (type === 'blizzard') {
+      this.veilGfx.rect(0, 0, sw, sh);
+      this.veilGfx.fill({ color: 0xf1f5f9, alpha: (0.12 + intFrac * 0.18) * opacityMul });
+    } else if (type === 'sandstorm') {
+      this.veilGfx.rect(0, 0, sw, sh);
+      this.veilGfx.fill({ color: 0xd9a04e, alpha: (0.14 + intFrac * 0.2) * opacityMul });
+    } else if (type === 'volcano') {
+      this.veilGfx.rect(0, 0, sw, sh);
+      this.veilGfx.fill({ color: 0x7f1d1d, alpha: (0.08 + intFrac * 0.12) * opacityMul });
+    } else if (type === 'storm') {
+      this.veilGfx.rect(0, 0, sw, sh);
+      this.veilGfx.fill({ color: 0x0f172a, alpha: (0.06 + intFrac * 0.1) * opacityMul });
+    } else if (type === 'snowstorm') {
+      this.veilGfx.rect(0, 0, sw, sh);
+      this.veilGfx.fill({ color: 0xe2e8f0, alpha: (0.05 + intFrac * 0.08) * opacityMul });
     }
 
-    // 2. NIEVE
-    if (hasSnow) {
-      const intensity = Math.min(100, Math.max(1, weather.snow.intensity));
-      const count = Math.round((intensity / 100) * 120);
-      this.initOrResizePool(this.snowParticles, count, sw, sh);
+    // ── Emisores por tipo de clima ──────────────────────────────────────────
+    if (type === 'rain' || type === 'storm') {
+      const baseSpeed = (type === 'storm' ? 1150 : 820) * speedMul;
+      const dx = Math.cos(windRad) * baseSpeed * dt;
+      const dy = Math.sin(windRad) * baseSpeed * dt;
+      const dropLen = (type === 'storm' ? 22 : 15) + intFrac * 14;
+      const strokeW = type === 'storm' ? 1.8 : 1.4;
 
-      const fallSpeed = 60 + intensity * 0.6;
+      for (const p of this.particles) {
+        p.x += dx * p.speed;
+        p.y += dy * p.speed;
+        if (p.x < -60) p.x += sw + 120;
+        else if (p.x > sw + 60) p.x -= sw + 120;
+        if (p.y < -60) p.y += sh + 120;
+        else if (p.y > sh + 60) p.y -= sh + 120;
 
-      for (const p of this.snowParticles) {
-        p.y += fallSpeed * p.speed * deltaSeconds;
-        p.x += Math.sin(this.time * 2 + p.swayPhase) * 20 * deltaSeconds;
+        this.gfx.moveTo(p.x, p.y);
+        this.gfx.lineTo(p.x + Math.cos(windRad) * dropLen, p.y + Math.sin(windRad) * dropLen);
+        this.gfx.stroke({ width: strokeW, color: p.color, alpha: p.alpha * 0.68 * opacityMul });
+      }
 
+      // Relámpagos en Tormenta: destello blanco breve cada 8–20 s al azar
+      if (type === 'storm') {
+        this.nextLightningInSec -= dt;
+        if (this.nextLightningInSec <= 0) {
+          this.lightningAgeSec = 0;
+          this.nextLightningInSec = 8 + Math.random() * 12;
+          if (norm.thunderSound !== false) {
+            this.tryPlayThunderSfx();
+          }
+        }
+        if (this.lightningAgeSec < 0.28) {
+          this.lightningAgeSec += dt;
+          // Doble destello realista
+          const t = this.lightningAgeSec;
+          const pulse1 = t < 0.09 ? 1 - t / 0.09 : 0;
+          const pulse2 = t >= 0.11 && t < 0.28 ? (1 - (t - 0.11) / 0.17) * 0.72 : 0;
+          this.lightningFlashAlpha = Math.max(pulse1, pulse2) * 0.72 * opacityMul;
+          if (this.lightningFlashAlpha > 0.01) {
+            this.flashGfx.rect(0, 0, sw, sh);
+            this.flashGfx.fill({ color: 0xffffff, alpha: this.lightningFlashAlpha });
+          }
+        } else {
+          this.lightningFlashAlpha = 0;
+        }
+      } else {
+        this.lightningFlashAlpha = 0;
+      }
+    } else if (type === 'snow' || type === 'snowstorm') {
+      const isStorm = type === 'snowstorm';
+      const baseSpeed = (isStorm ? 180 : 75) * speedMul;
+      const windX = Math.cos(windRad) * baseSpeed * (isStorm ? 1.55 : 0.35);
+      const fallY = Math.max(35, Math.abs(Math.sin(windRad)) * baseSpeed + (isStorm ? 85 : 55));
+
+      for (const p of this.particles) {
+        p.x += (windX * p.speed + Math.sin(this.time * 2.2 + p.phase) * (isStorm ? 45 : 22)) * dt;
+        p.y += fallY * p.speed * dt;
         if (p.y > sh + 20) {
           p.y = -20;
           p.x = Math.random() * sw;
@@ -127,38 +348,131 @@ export class WeatherLayer extends Container {
         else if (p.x > sw + 20) p.x -= sw + 40;
 
         this.gfx.circle(p.x, p.y, p.size);
-        this.gfx.fill({ color: 0xf8fafc, alpha: p.alpha * 0.75 });
+        this.gfx.fill({ color: p.color, alpha: p.alpha * 0.78 * opacityMul });
       }
-    } else {
-      this.snowParticles = [];
-    }
+    } else if (type === 'blizzard') {
+      // Nieve horizontal muy rápida + estelas
+      const baseSpeed = 620 * speedMul;
+      const dx = Math.cos(windRad) * baseSpeed * dt;
+      const dy = Math.sin(windRad) * baseSpeed * 0.45 * dt;
+      const streakLen = 16 + intFrac * 18;
 
-    // 3. VIENTO (Hojas / Polvo arrastrado)
-    if (hasWind) {
-      const intensity = Math.min(100, Math.max(1, weather.wind.intensity));
-      const count = Math.round((intensity / 100) * 80);
-      this.initOrResizePool(this.windParticles, count, sw, sh);
-
-      const rad = ((weather.wind.direction ?? 0) * Math.PI) / 180;
-      const windSpeed = 300 + intensity * 5;
-      const dx = Math.cos(rad) * windSpeed * deltaSeconds;
-      const dy = Math.sin(rad) * windSpeed * deltaSeconds;
-
-      for (const p of this.windParticles) {
+      for (const p of this.particles) {
         p.x += dx * p.speed;
-        p.y += dy * p.speed + Math.sin(this.time * 3 + p.swayPhase) * 15 * deltaSeconds;
+        p.y += (dy + Math.sin(this.time * 5 + p.phase) * 30 * dt) * p.speed;
+        if (p.x < -50) p.x += sw + 100;
+        else if (p.x > sw + 50) p.x -= sw + 100;
+        if (p.y < -50) p.y += sh + 100;
+        else if (p.y > sh + 50) p.y -= sh + 100;
 
+        this.gfx.moveTo(p.x, p.y);
+        this.gfx.lineTo(p.x + Math.cos(windRad) * streakLen, p.y + Math.sin(windRad) * streakLen * 0.45);
+        this.gfx.stroke({ width: p.size * 0.9, color: p.color, alpha: p.alpha * 0.65 * opacityMul });
+      }
+    } else if (type === 'sandstorm') {
+      // Partículas ocres horizontales rápidas
+      const baseSpeed = 520 * speedMul;
+      const dx = Math.cos(windRad) * baseSpeed * dt;
+      const dy = Math.sin(windRad) * baseSpeed * 0.35 * dt;
+
+      for (const p of this.particles) {
+        p.x += dx * p.speed;
+        p.y += (dy + Math.sin(this.time * 3.8 + p.phase) * 28 * dt) * p.speed;
         if (p.x < -40) p.x += sw + 80;
         else if (p.x > sw + 40) p.x -= sw + 80;
         if (p.y < -40) p.y += sh + 80;
         else if (p.y > sh + 40) p.y -= sh + 80;
 
-        // Dibujar pequeñas hojas / motas de polvo alargadas
-        this.gfx.ellipse(p.x, p.y, p.size * 2, p.size * 0.8);
-        this.gfx.fill({ color: 0xd97706, alpha: p.alpha * 0.7 });
+        this.gfx.ellipse(p.x, p.y, p.size * 2.4, p.size * 0.75);
+        this.gfx.fill({ color: p.color, alpha: p.alpha * 0.72 * opacityMul });
       }
-    } else {
-      this.windParticles = [];
+    } else if (type === 'volcano') {
+      // Brasas naranjas que suben con parpadeo
+      const riseSpeed = 115 * speedMul;
+      const driftX = Math.cos(windRad) * 65 * speedMul;
+
+      for (const p of this.particles) {
+        p.y -= riseSpeed * p.speed * dt;
+        p.x += (driftX + Math.sin(this.time * 3.5 + p.phase) * 38) * dt;
+        if (p.y < -25) {
+          p.y = sh + 25;
+          p.x = Math.random() * sw;
+        }
+        if (p.x < -25) p.x += sw + 50;
+        else if (p.x > sw + 25) p.x -= sw + 50;
+
+        const flicker = 0.55 + 0.45 * Math.sin(this.time * 12 + p.phase * 3);
+        const alpha = p.alpha * flicker * opacityMul;
+        // Halo suave cálido + núcleo brillante
+        this.gfx.circle(p.x, p.y, p.size * 1.9);
+        this.gfx.fill({ color: 0xea580c, alpha: alpha * 0.32 });
+        this.gfx.circle(p.x, p.y, p.size * 0.9);
+        this.gfx.fill({ color: p.color, alpha: Math.min(1, alpha * 0.95) });
+      }
+    } else if (type === 'fog') {
+      // Bancos de niebla semitransparentes que se desplazan lentamente
+      const driftSpeed = 32 * speedMul;
+      const dx = Math.cos(windRad) * driftSpeed * dt;
+      const dy = Math.sin(windRad) * driftSpeed * dt;
+
+      for (const p of this.particles) {
+        p.x += dx * p.speed;
+        p.y += (dy + Math.sin(this.time * 0.4 + p.phase) * 6 * dt) * p.speed;
+        const margin = p.size * 1.6;
+        if (p.x < -margin) p.x = sw + margin;
+        else if (p.x > sw + margin) p.x = -margin;
+        if (p.y < -margin) p.y = sh + margin;
+        else if (p.y > sh + margin) p.y = -margin;
+
+        const rx = p.size * 1.65;
+        const ry = p.size * 0.85;
+        const a = p.alpha * (0.55 + intFrac * 0.65) * opacityMul;
+        this.gfx.ellipse(p.x, p.y, rx, ry);
+        this.gfx.fill({ color: p.color, alpha: a * 0.45 });
+        this.gfx.ellipse(p.x, p.y, rx * 0.65, ry * 0.65);
+        this.gfx.fill({ color: p.color, alpha: a * 0.55 });
+      }
+    } else if (type === 'hail') {
+      // Bolitas blancas rápidas con pequeño rebote al caer
+      const fallSpeed = 760 * speedMul;
+      const baseVx = Math.cos(windRad) * fallSpeed * 0.35;
+      const baseVy = Math.max(380, Math.abs(Math.sin(windRad)) * fallSpeed + 320);
+
+      for (const p of this.particles) {
+        if (!p.bounced) {
+          p.x += baseVx * p.speed * dt;
+          p.y += baseVy * p.speed * dt;
+          if (p.y >= p.groundY) {
+            p.bounced = true;
+            p.bounceLife = 0.24;
+            p.vx = (Math.random() - 0.5) * 140 + baseVx * 0.25;
+            p.vy = -(130 + Math.random() * 90);
+          }
+        } else {
+          p.bounceLife -= dt;
+          p.vy += 980 * dt;
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          if (p.bounceLife <= 0) {
+            p.bounced = false;
+            p.x = Math.random() * sw;
+            p.y = -20;
+            p.groundY = sh * (0.25 + Math.random() * 0.72);
+          }
+        }
+
+        if (p.x < -30) p.x += sw + 60;
+        else if (p.x > sw + 30) p.x -= sw + 60;
+        if (p.y > sh + 30) {
+          p.bounced = false;
+          p.y = -20;
+          p.x = Math.random() * sw;
+        }
+
+        const bounceAlpha = p.bounced ? Math.max(0, p.bounceLife / 0.24) : 1;
+        this.gfx.circle(p.x, p.y, p.size);
+        this.gfx.fill({ color: p.color, alpha: p.alpha * 0.9 * bounceAlpha * opacityMul });
+      }
     }
   }
 }
