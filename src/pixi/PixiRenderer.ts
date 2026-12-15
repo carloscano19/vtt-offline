@@ -33,6 +33,10 @@ import {
   loadMasterShowWeather,
   MASTER_WEATHER_VISIBILITY_EVENT
 } from '../modules/weather/weatherConfig';
+import {
+  computeActiveMapBounds,
+  computeViewportWorldBounds
+} from './utils/worldBounds';
 import { detectMaxTextureSize, onTextureInvalidated, setMaxTextureSize } from './utils/textureCache';
 import { performanceMonitor } from '../modules/performance/performanceMonitor';
 
@@ -760,30 +764,10 @@ export class PixiRenderer {
     const gridSize = game.grid.size || 70;
     const visibilities = visionManager.getTokensVisibility(game.entities, gridSize);
 
-    // Calcular límites envolventes de los mapas visibles para jugadores
-    let minX = -2000, minY = -2000, maxX = 4000, maxY = 4000;
-    const playerVisibleMaps = game.entities.filter(
-      (e) => e.type === 'map' && e.visibleToPlayers !== false
-    );
-    const targetMaps = playerVisibleMaps.length > 0 ? playerVisibleMaps : game.entities.filter((e) => e.type === 'map');
-    if (targetMaps.length > 0) {
-      minX = Math.min(...targetMaps.map((m) => m.x)) - 1000;
-      minY = Math.min(...targetMaps.map((m) => m.y)) - 1000;
-      maxX = Math.max(...targetMaps.map((m) => m.x + (m.mapData?.gridWidth ?? 10) * (m.mapData?.pixelsPerGrid ?? 70) * m.scaleX)) + 1000;
-      maxY = Math.max(...targetMaps.map((m) => m.y + (m.mapData?.gridHeight ?? 10) * (m.mapData?.pixelsPerGrid ?? 70) * m.scaleY)) + 1000;
-    }
-    if (!Number.isFinite(minX) || !Number.isFinite(minY) || !Number.isFinite(maxX) || !Number.isFinite(maxY)) {
-      minX = -2000;
-      minY = -2000;
-      maxX = 4000;
-      maxY = 4000;
-    }
-    const worldBounds = {
-      x: minX,
-      y: minY,
-      width: Math.max(100, maxX - minX),
-      height: Math.max(100, maxY - minY)
-    };
+    // Calcular límites envolventes exactos de los mapas actualmente presentes en el tablero
+    // (null si no hay mapas -> AmbientLayer no dibuja ningún rectángulo oscuro/marrón)
+    const mapBounds = computeActiveMapBounds(game.entities);
+    const fogBounds = mapBounds ?? (game.fog.enabled ? computeViewportWorldBounds(camera, width, height) : null);
 
     const lights = lightManager.getLightsVisibility(game.entities, gridSize);
 
@@ -794,7 +778,7 @@ export class PixiRenderer {
     this.lastAmbient = game.ambient;
     this.lastLights = lights;
     this.lastVisibilities = visibilities;
-    this.lastWorldBounds = worldBounds;
+    this.lastWorldBounds = mapBounds;
     this.lastSelectedIds = selectedIds;
     this.lastFogEnabled = game.fog.enabled;
     this.lastIsPlayerPreview = isPlayerPreview;
@@ -818,7 +802,7 @@ export class PixiRenderer {
     // Vista de jugadores con niebla: la cuadrícula queda por debajo de la niebla y
     // se dibuja solo dentro de los límites del mapa para no proyectar líneas en el vacío.
     const clipGrid = (!this.isMaster || isPlayerPreview) && game.fog.enabled;
-    this.gridLayer.update(game.grid, camera, width, height, clipGrid ? worldBounds : undefined);
+    this.gridLayer.update(game.grid, camera, width, height, clipGrid && mapBounds ? mapBounds : undefined);
     this.doorsLayer.update(game.entities, selectedIds, gridSize);
     this.fogLayer.update(
       this.app.renderer as Renderer,
@@ -826,7 +810,7 @@ export class PixiRenderer {
       isPlayerPreview,
       visibilities,
       game.fog.explored ?? [],
-      worldBounds,
+      fogBounds,
       gridSize,
       game.fog.revealed ?? [],
       game.fog.rememberExplored ?? false,
@@ -870,7 +854,7 @@ export class PixiRenderer {
       performanceMonitor.setLiveStatusEffectsMetrics(this.statusEffectsLayer.getMetrics());
     }
     this.deathCinematicsLayer?.sync(game.deathAnimations ?? [], isPlayerPreview);
-    this.ambientLayer.update(game.ambient, lights, worldBounds, 0.016, visibilities);
+    this.ambientLayer.update(game.ambient, lights, mapBounds, 0.016, visibilities);
     this.weatherLayer.update(game.weather, camera, width, height, 0.016);
     this.movementPathLayer.update(game.entities, game.grid.size, camera.zoom, isRoomOpen);
     this.lightsLayer.update(game.entities, selectedIds, isPlayerPreview);

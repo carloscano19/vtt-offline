@@ -63,6 +63,7 @@ export class AmbientLayer extends Container {
   private targetDarkness = 0.60;
 
   private lastGeometryKey = '';
+  private lastRenderedBounds: { x: number; y: number; width: number; height: number } | null = null;
   private cachedRegions: {
     outsideMulti: ExploredMultiPolygon;
     totalMulti: ExploredMultiPolygon;
@@ -127,14 +128,41 @@ export class AmbientLayer extends Container {
     }
   }
 
+  public getRenderedBounds(): { x: number; y: number; width: number; height: number } | null {
+    return this.lastRenderedBounds ? { ...this.lastRenderedBounds } : null;
+  }
+
   public update(
     ambientConfig: AmbientConfig,
     lights: LightVisibility[],
-    bounds: { x: number; y: number; width: number; height: number },
+    bounds: { x: number; y: number; width: number; height: number } | null,
     deltaSeconds: number = 0.016,
     visibilities: TokenVisibility[] = []
   ) {
     this.timeSec += deltaSeconds;
+
+    // Sin mapas en el tablero (bounds === null o vacíos): limpiar por completo para no dejar rectángulos oscuros/marrones
+    if (
+      !bounds ||
+      !Number.isFinite(bounds.x) ||
+      !Number.isFinite(bounds.y) ||
+      !Number.isFinite(bounds.width) ||
+      !Number.isFinite(bounds.height) ||
+      bounds.width <= 0 ||
+      bounds.height <= 0
+    ) {
+      this.darknessGfx.clear();
+      this.dimMaskGfx.clear();
+      this.dimContainer.visible = false;
+      this.tintDimContainer.visible = false;
+      this.lastGeometryKey = '';
+      this.cachedRegions = null;
+      this.lastRenderedBounds = null;
+      this.visible = false;
+      return;
+    }
+
+    this.visible = true;
 
     // Tokens de jugador con visión activa que iluminan su entorno
     const illuminatingTokens = (visibilities || []).filter(
@@ -173,10 +201,11 @@ export class AmbientLayer extends Container {
     this.stepColorTransition(deltaSeconds, transitionDuration);
 
     // 3. Clave para invalidar cálculo de polígonos (solo si cambian luces, tokens con visión o bounds)
-    const bx = Number.isFinite(bounds.x) ? Math.round(bounds.x) : -2000;
-    const by = Number.isFinite(bounds.y) ? Math.round(bounds.y) : -2000;
-    const bw = Number.isFinite(bounds.width) && bounds.width > 0 ? Math.round(bounds.width) : 4000;
-    const bh = Number.isFinite(bounds.height) && bounds.height > 0 ? Math.round(bounds.height) : 4000;
+    const bx = Math.round(bounds.x);
+    const by = Math.round(bounds.y);
+    const bw = Math.max(1, Math.round(bounds.width));
+    const bh = Math.max(1, Math.round(bounds.height));
+    this.lastRenderedBounds = { x: bx, y: by, width: bw, height: bh };
 
     const lightsKey = lights
       .map(

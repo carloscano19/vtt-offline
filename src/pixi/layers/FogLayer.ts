@@ -30,6 +30,7 @@ export class FogLayer extends Container {
   private darknessFilter: DarknessInvertFilter | null = null;
 
   private lastKey = '';
+  private lastRenderedBounds: { x: number; y: number; width: number; height: number } | null = null;
   private lastVisibleRegion: ExploredMultiPolygon = [];
 
   public getVisibleRegion(): ExploredMultiPolygon {
@@ -78,13 +79,17 @@ export class FogLayer extends Container {
     }
   }
 
+  public getRenderedBounds(): { x: number; y: number; width: number; height: number } | null {
+    return this.lastRenderedBounds ? { ...this.lastRenderedBounds } : null;
+  }
+
   public update(
     _renderer: Renderer,
     fogEnabled: boolean,
     isPlayerPreview: boolean,
     visibilities: TokenVisibility[],
     explored: ExploredMultiPolygon,
-    bounds: { x: number; y: number; width: number; height: number },
+    bounds: { x: number; y: number; width: number; height: number } | null,
     _gridSize: number,
     revealed: ExploredMultiPolygon = [],
     rememberExplored = false,
@@ -92,18 +97,33 @@ export class FogLayer extends Container {
     showFarLightsInLoS = false
   ) {
     const shouldRenderFog = fogEnabled && (!this.isMaster || isPlayerPreview);
-    if (!shouldRenderFog) {
+    if (
+      !shouldRenderFog ||
+      !bounds ||
+      !Number.isFinite(bounds.x) ||
+      !Number.isFinite(bounds.y) ||
+      !Number.isFinite(bounds.width) ||
+      !Number.isFinite(bounds.height) ||
+      bounds.width <= 0 ||
+      bounds.height <= 0
+    ) {
+      this.unexploredGfx.clear();
+      this.exploredDarkGfx.clear();
+      this.dimMaskGfx.clear();
+      this.lastKey = '';
+      this.lastRenderedBounds = null;
       this.visible = false;
       this.lastVisibleRegion = [];
       return;
     }
     this.visible = true;
 
-    // Validación defensiva de bounds
-    const bx = Number.isFinite(bounds.x) ? bounds.x : -2000;
-    const by = Number.isFinite(bounds.y) ? bounds.y : -2000;
-    const bw = Number.isFinite(bounds.width) && bounds.width > 0 ? bounds.width : 4000;
-    const bh = Number.isFinite(bounds.height) && bounds.height > 0 ? bounds.height : 4000;
+    // Límites exactos de los mapas actuales (o vista si no hay mapa)
+    const bx = bounds.x;
+    const by = bounds.y;
+    const bw = bounds.width;
+    const bh = bounds.height;
+    this.lastRenderedBounds = { x: bx, y: by, width: bw, height: bh };
 
     const visKey = visibilities
       .map(
