@@ -1952,13 +1952,55 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
               </>
             ) : level4Subtab === 'wall' ? (
               <>
+                {/* Opción Sin textura (solo visión) — seleccionada por defecto en mapas con imagen base */}
+                <div className="space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onChangeWallSettings({ assetRef: null });
+                      if (selectedWall) {
+                        onUpdateSelectedWall({
+                          assetRef: { folderId: '', relativePath: '' },
+                          castShadow: false
+                        });
+                      }
+                    }}
+                    aria-pressed={
+                      selectedWall
+                        ? !(selectedWall.assetRef?.folderId && selectedWall.assetRef?.relativePath)
+                        : !wallSettings.assetRef
+                    }
+                    className={`w-full px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center justify-between cursor-pointer transition-colors ${
+                      (selectedWall
+                        ? !(selectedWall.assetRef?.folderId && selectedWall.assetRef?.relativePath)
+                        : !wallSettings.assetRef)
+                        ? 'bg-rose-600/25 border-rose-400/80 text-rose-100'
+                        : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800 hover:text-white'
+                    }`}
+                  >
+                    <span>
+                      Sin textura (solo visión)
+                      {(selectedWall
+                        ? !(selectedWall.assetRef?.folderId && selectedWall.assetRef?.relativePath)
+                        : !wallSettings.assetRef)
+                        ? ' ✓'
+                        : ''}
+                    </span>
+                    <span className="text-[9px] text-slate-400">Invisible al exportar</span>
+                  </button>
+                </div>
+
                 <ContextualAssetGrid
-                  title="Texturas de paredes"
+                  title={
+                    mapDoc.baseImage
+                      ? 'Texturas de paredes (opcional)'
+                      : 'Texturas de paredes'
+                  }
                   assets={wallAssets}
                   toolType="wall"
                   folderHandles={folderHandles}
                   selectedRefs={
-                    selectedWall?.assetRef
+                    selectedWall?.assetRef?.folderId && selectedWall?.assetRef?.relativePath
                       ? [selectedWall.assetRef]
                       : wallSettings.assetRef
                       ? [wallSettings.assetRef]
@@ -1966,8 +2008,12 @@ export const MapEditorToolsPanel: React.FC<MapEditorToolsPanelProps> = ({
                   }
                   onSelectAsset={(asset) => onPickWallAsset(asset)}
                   onOpenAdvancedLibrary={onOpenAdvancedLibrary}
-                  emptyHint="No hay texturas de Paredes cargadas todavía."
-                  maxHeightClass="max-h-48"
+                  emptyHint={
+                    mapDoc.baseImage
+                      ? 'En mapas desde imagen no necesitas textura: traza directamente paredes de visión.'
+                      : 'Sin texturas cargadas: puedes trazar paredes de solo visión igualmente.'
+                  }
+                  maxHeightClass={mapDoc.baseImage ? 'max-h-32' : 'max-h-48'}
                 />
 
                 <div className="space-y-1.5">

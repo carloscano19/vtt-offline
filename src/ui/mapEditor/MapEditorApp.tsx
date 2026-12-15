@@ -819,6 +819,8 @@ export const MapEditorApp: React.FC = () => {
       setRoofModeActive(false);
       setActiveLevel(4);
       setActiveTool('room_rect');
+      // En mapas con imagen base, las paredes van por defecto sin textura (solo visión)
+      setWallSettings((prev) => ({ ...prev, assetRef: null }));
       if (opts.autoGridDetection) {
         setAutoGridDetection(opts.autoGridDetection);
         if (opts.autoGridDetection.confidence === 'high' || opts.autoGridDetection.confidence === 'medium') {
@@ -1020,6 +1022,9 @@ export const MapEditorApp: React.FC = () => {
     historyRef.current.clear();
     setHistoryVersion((v) => v + 1);
     clearSelections();
+    if (loaded.baseImage) {
+      setWallSettings((prev) => ({ ...prev, assetRef: null }));
+    }
     setMapDoc(loaded);
     setTerrainRevision((r) => r + 1);
     setCaveRevision((r) => r + 1);

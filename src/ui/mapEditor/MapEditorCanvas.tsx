@@ -3906,13 +3906,54 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
       for (const wall of wallsList) {
         if (!wall.points || wall.points.length < 2) continue;
+        const wallKind = wall.kind ?? 'wall';
+        const hasTextureRef = hasExpectedTextureAsset(wall.assetRef);
+
+        if (!hasTextureRef) {
+          // Pared de solo visión (sin textura): NO dibuja malla gris ni sombra;
+          // solo una línea de edición discreta y legible para seleccionarla (y la vista "Líneas de visión").
+          const visionGfx = new Graphics();
+          const segs = wall.solidSegments || [];
+          const wStroke = Math.max(3, Math.min(7, (mapDoc.pixelsPerGrid || 64) * 0.055));
+          const color =
+            wallKind === 'low' ? 0xf59e0b : wallKind === 'window' ? 0x38bdf8 : 0xf43f5e;
+          if (wallKind === 'wall') {
+            for (const seg of segs) {
+              visionGfx.moveTo(seg.p1.x, seg.p1.y);
+              visionGfx.lineTo(seg.p2.x, seg.p2.y);
+            }
+            visionGfx.stroke({ color, width: wStroke, alpha: 0.72, cap: 'round' });
+          } else {
+            const dashLen = wallKind === 'low' ? wStroke * 3.2 : wStroke * 0.65;
+            const gapLen = wallKind === 'low' ? wStroke * 2.2 : wStroke * 1.9;
+            for (const seg of segs) {
+              const dx = seg.p2.x - seg.p1.x;
+              const dy = seg.p2.y - seg.p1.y;
+              const len = Math.hypot(dx, dy);
+              if (len < 1) continue;
+              const ux = dx / len;
+              const uy = dy / len;
+              let t = 0;
+              while (t < len) {
+                const tEnd = Math.min(len, t + dashLen);
+                visionGfx.moveTo(seg.p1.x + ux * t, seg.p1.y + uy * t);
+                visionGfx.lineTo(seg.p1.x + ux * tEnd, seg.p1.y + uy * tEnd);
+                t += dashLen + gapLen;
+              }
+            }
+            visionGfx.stroke({ color, width: wStroke, alpha: 0.82, cap: 'round' });
+          }
+          wallsLayerRef.current?.addChild(visionGfx);
+          continue;
+        }
+
         const tex = await localEditorTextureLoader.loadPathTexture(
           wall.assetRef,
           folderHandlesRef.current
         );
         if (cancelled || !wallsLayerRef.current) return;
 
-        if (!tex && hasExpectedTextureAsset(wall.assetRef)) {
+        if (!tex) {
           // No dibujar pared gris sustituta en silencio si faltan permisos o falló la textura
           reportTextureFailure(wall.assetRef);
           continue;
@@ -3923,8 +3964,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           const shadowMeshes = buildWallRibbonMeshes(
             wall,
             portalsList,
-            tex?.width || 512,
-            tex?.height || 64,
+            tex.width || 512,
+            tex.height || 64,
             wall.thicknessPx * 1.48,
             wall.thicknessPx * 0.24,
             wall.thicknessPx * 0.28
@@ -3942,13 +3983,12 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           }
         }
 
-        const wallKind = wall.kind ?? 'wall';
         // Mallas texturizadas de la pared con esquinas en inglete
         const wallMeshes = buildWallRibbonMeshes(
           wall,
           portalsList,
-          tex?.width || 512,
-          tex?.height || 64
+          tex.width || 512,
+          tex.height || 64
         );
 
         for (const wm of wallMeshes) {
@@ -3957,15 +3997,11 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
             uvs: wm.uvs,
             indices: wm.indices
           });
-          const mesh = new Mesh({ geometry: geom, texture: tex || Texture.WHITE });
-          if (!tex) {
-            mesh.tint =
-              wallKind === 'low' ? 0xf59e0b : wallKind === 'window' ? 0x0284c7 : 0x64748b;
-          }
+          const mesh = new Mesh({ geometry: geom, texture: tex });
           mesh.alpha =
             wallKind === 'wall'
               ? wall.opacity ?? 1
-              : Math.min(wall.opacity ?? 1, tex ? 0.8 : 0.32);
+              : Math.min(wall.opacity ?? 1, 0.8);
           wallsLayerRef.current.addChild(mesh);
         }
 
@@ -5050,15 +5086,16 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           redrawOverlay();
           return;
         }
-        if (wallDraftRef.current.length >= 2 && wallSettingsRef.current.assetRef) {
+        if (wallDraftRef.current.length >= 2) {
           const existing = mapDocRef.current.walls || [];
+          const wallAssetRef = wallSettingsRef.current.assetRef ?? { folderId: '', relativePath: '' };
           const newWall = createEditorWallShape({
             points: wallDraftRef.current,
             closed: false,
-            assetRef: wallSettingsRef.current.assetRef,
+            assetRef: wallAssetRef,
             kind: wallSettingsRef.current.kind ?? 'wall',
             thicknessPx: wallSettingsRef.current.thicknessPx,
-            castShadow: wallSettingsRef.current.castShadow,
+            castShadow: hasExpectedTextureAsset(wallAssetRef) ? wallSettingsRef.current.castShadow : false,
             opacity: wallSettingsRef.current.opacity,
             zIndex: existing.length
           });
@@ -6407,12 +6444,8 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       return;
     }
 
-    // ── PAREDES ───────────────────────────────────────────────────────────────
+    // ── PAREDES (funciona con textura o sin textura como pared de solo visión) ──
     if (tool === 'wall_draw') {
-      if (!wallSettingsRef.current.assetRef) {
-        onNotice?.('Elige primero una textura de Paredes en el explorador izquierdo.');
-        return;
-      }
       const prevAnchor = wallDraftRef.current.length > 0 ? wallDraftRef.current[wallDraftRef.current.length - 1] : null;
       const world = resolveInteractivePoint(rawWorld, prevAnchor);
       const pts = wallDraftRef.current;
@@ -6421,13 +6454,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         const closeR = Math.max(18, 18 / Math.max(0.05, cameraRef.current.zoom));
         if (Math.hypot(world.x - pts[0].x, world.y - pts[0].y) <= closeR) {
           const existing = doc.walls || [];
+          const wallAssetRef = wallSettingsRef.current.assetRef ?? { folderId: '', relativePath: '' };
           const closedWall = createEditorWallShape({
             points: pts,
             closed: true,
-            assetRef: wallSettingsRef.current.assetRef,
+            assetRef: wallAssetRef,
             kind: wallSettingsRef.current.kind ?? 'wall',
             thicknessPx: wallSettingsRef.current.thicknessPx,
-            castShadow: wallSettingsRef.current.castShadow,
+            castShadow: hasExpectedTextureAsset(wallAssetRef) ? wallSettingsRef.current.castShadow : false,
             opacity: wallSettingsRef.current.opacity,
             zIndex: existing.length
           });
@@ -6444,10 +6478,6 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     }
 
     if (tool === 'wall_rect') {
-      if (!wallSettingsRef.current.assetRef) {
-        onNotice?.('Elige primero una textura de Paredes en el explorador izquierdo.');
-        return;
-      }
       const world = resolveInteractivePoint(rawWorld);
       e.currentTarget.setPointerCapture(e.pointerId);
       rectDraftRef.current = { x0: world.x, y0: world.y, x1: world.x, y1: world.y, target: 'wall' };
@@ -7507,15 +7537,16 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
           });
           onFloorPatternsChange([...mapDocRef.current.floorPatterns, newPat], true);
           onSelectPattern(newPat.id);
-        } else if (target === 'wall' && wallSettingsRef.current.assetRef) {
+        } else if (target === 'wall') {
           const existing = mapDocRef.current.walls || [];
+          const wallAssetRef = wallSettingsRef.current.assetRef ?? { folderId: '', relativePath: '' };
           const newWall = createEditorWallShape({
             points: createRectanglePoints(x0, y0, x1, y1),
             closed: true,
-            assetRef: wallSettingsRef.current.assetRef,
+            assetRef: wallAssetRef,
             kind: wallSettingsRef.current.kind ?? 'wall',
             thicknessPx: wallSettingsRef.current.thicknessPx,
-            castShadow: wallSettingsRef.current.castShadow,
+            castShadow: hasExpectedTextureAsset(wallAssetRef) ? wallSettingsRef.current.castShadow : false,
             opacity: wallSettingsRef.current.opacity,
             zIndex: existing.length
           });
@@ -7735,19 +7766,20 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       return;
     }
 
-    if (tool === 'wall_draw' && wallDraftRef.current.length >= 2 && wallSettingsRef.current.assetRef) {
+    if (tool === 'wall_draw' && wallDraftRef.current.length >= 2) {
       const pts = [...wallDraftRef.current];
       if (pts.length >= 3 && Math.hypot(pts[pts.length - 1].x - pts[pts.length - 2].x, pts[pts.length - 1].y - pts[pts.length - 2].y) < 12) {
         pts.pop();
       }
       const existing = doc.walls || [];
+      const wallAssetRef = wallSettingsRef.current.assetRef ?? { folderId: '', relativePath: '' };
       const newWall = createEditorWallShape({
         points: pts,
         closed: false,
-        assetRef: wallSettingsRef.current.assetRef,
+        assetRef: wallAssetRef,
         kind: wallSettingsRef.current.kind ?? 'wall',
         thicknessPx: wallSettingsRef.current.thicknessPx,
-        castShadow: wallSettingsRef.current.castShadow,
+        castShadow: hasExpectedTextureAsset(wallAssetRef) ? wallSettingsRef.current.castShadow : false,
         opacity: wallSettingsRef.current.opacity,
         zIndex: existing.length
       });
