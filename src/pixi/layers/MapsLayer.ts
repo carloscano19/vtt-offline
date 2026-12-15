@@ -1,17 +1,110 @@
-import { Container, Sprite, Texture, ColorMatrixFilter } from 'pixi.js';
+import { Container, Graphics, Sprite, Text, Texture, ColorMatrixFilter } from 'pixi.js';
 import { Entity, EntityAnimations, computePivotTransform } from '../../types/entity';
 import { getTextureForAsset, getGifDataForAsset, isAssetPlayingVideo } from '../utils/textureCache';
 import { getFrameTextureForTime, AnimatedGifData } from '../../modules/media/gifDecoder';
 import { videoManager } from '../../modules/media/videoManager';
 
+export const MISSING_MAP_PLACEHOLDER_ZINDEX = -10000;
+
 export class MapsLayer extends Container {
   private isMaster: boolean;
   private spriteMap: Map<string, Sprite> = new Map();
+  private placeholderMap: Map<string, Container> = new Map();
   private animTime = 0;
 
   constructor(isMaster: boolean) {
     super();
     this.isMaster = isMaster;
+    this.sortableChildren = true;
+  }
+
+  private removeMissingPlaceholder(entityId: string): void {
+    const ph = this.placeholderMap.get(entityId);
+    if (!ph) return;
+    this.removeChild(ph);
+    try {
+      ph.destroy({ children: true });
+    } catch {
+      // ignore
+    }
+    this.placeholderMap.delete(entityId);
+  }
+
+  /**
+   * Dibuja un placeholder SIN relleno (solo contorno discontinuo y aviso "Imagen no disponible: <nombre>")
+   * siempre por debajo de todos los demás mapas (`zIndex = -10000`) para no tapar nada.
+   */
+  public showMissingPlaceholder(entity: Entity): Container {
+    this.removeMissingPlaceholder(entity.id);
+
+    const w = Math.max(
+      140,
+      ((entity.mapData?.gridWidth ?? 10) * (entity.mapData?.pixelsPerGrid ?? 70)) *
+        Math.abs(entity.scaleX || 1)
+    );
+    const h = Math.max(
+      140,
+      ((entity.mapData?.gridHeight ?? 10) * (entity.mapData?.pixelsPerGrid ?? 70)) *
+        Math.abs(entity.scaleY || 1)
+    );
+
+    const container = new Container();
+    container.label = `missing_map_${entity.id}`;
+    container.x = entity.x;
+    container.y = entity.y;
+    container.rotation = entity.rotation || 0;
+    container.zIndex = MISSING_MAP_PLACEHOLDER_ZINDEX;
+
+    // Contorno discontinuo SIN relleno (transparente por dentro)
+    const border = new Graphics();
+    const dash = 14;
+    const gap = 10;
+    const drawDashedEdge = (x0: number, y0: number, x1: number, y1: number) => {
+      const len = Math.hypot(x1 - x0, y1 - y0);
+      if (len <= 0) return;
+      const ux = (x1 - x0) / len;
+      const uy = (y1 - y0) / len;
+      let t = 0;
+      while (t < len) {
+        const tEnd = Math.min(len, t + dash);
+        border.moveTo(x0 + ux * t, y0 + uy * t);
+        border.lineTo(x0 + ux * tEnd, y0 + uy * tEnd);
+        t += dash + gap;
+      }
+    };
+    drawDashedEdge(0, 0, w, 0);
+    drawDashedEdge(w, 0, w, h);
+    drawDashedEdge(w, h, 0, h);
+    drawDashedEdge(0, h, 0, 0);
+    border.stroke({ color: 0x94a3b8, width: 2.5, alpha: 0.78 });
+    container.addChild(border);
+
+    const label = new Text({
+      text: `Imagen no disponible: ${entity.name || 'Mapa'}`,
+      style: {
+        fontFamily: 'system-ui, -apple-system, sans-serif',
+        fontSize: 16,
+        fontWeight: '600',
+        fill: '#cbd5e1',
+        stroke: { color: '#0f172a', width: 3 },
+        align: 'center'
+      }
+    });
+    label.anchor.set(0.5);
+    label.x = w / 2;
+    label.y = h / 2;
+    container.addChild(label);
+
+    (container as unknown as { _hasFill?: boolean; _labelText?: string })._hasFill = false;
+    (container as unknown as { _labelText?: string })._labelText = label.text;
+
+    this.placeholderMap.set(entity.id, container);
+    this.addChild(container);
+    return container;
+  }
+
+  public getMissingPlaceholder(id: string): Container | undefined {
+    return this.placeholderMap.get(id);
   }
 
   public async syncEntities(entities: Entity[]) {
@@ -53,6 +146,7 @@ export class MapsLayer extends Container {
 
       if (!entity.assetId) {
         videoManager.unregisterActiveEntityVideo(entity.id);
+        this.showMissingPlaceholder(entity);
       } else if (needsReload) {
         const targetAssetId = entity.assetId;
         (sprite as any)._loadedAssetId = targetAssetId;
@@ -96,10 +190,16 @@ export class MapsLayer extends Container {
         };
 
         getTextureForAsset(targetAssetId, ck).then((tex) => {
-          if (tex && sprite && !sprite.destroyed) {
+          if (!sprite || sprite.destroyed) return;
+          if (tex) {
+            this.removeMissingPlaceholder(entity.id);
             sprite.texture = tex;
+            sprite.visible = true;
             applyMapSpriteScale(sprite, entity);
             videoManager.syncActiveEntityVideo(entity.id, isAssetPlayingVideo(targetAssetId), targetAssetId);
+          } else {
+            sprite.visible = false;
+            this.showMissingPlaceholder(entity);
           }
         });
       }
@@ -161,10 +261,11 @@ export class MapsLayer extends Container {
       }
     }
 
-    // Eliminar sprites que ya no existan o se hayan ocultado
+    // Eliminar sprites y placeholders que ya no existan o se hayan ocultado
     for (const [id, sprite] of this.spriteMap.entries()) {
       if (!currentIds.has(id)) {
         videoManager.unregisterActiveEntityVideo(id);
+        this.removeMissingPlaceholder(id);
         this.removeChild(sprite);
         sprite.destroy();
         this.spriteMap.delete(id);

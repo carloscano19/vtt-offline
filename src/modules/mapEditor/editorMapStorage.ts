@@ -509,3 +509,28 @@ export async function duplicateEditorMap(
 export async function deleteEditorMap(id: string): Promise<void> {
   await db.editorMaps.delete(id);
 }
+
+/**
+ * Limpia `exportedLibraryAssetId` en todos los mapas del editor que apunten a alguno de los
+ * assets de Biblioteca borrados, evitando referencias obsoletas al volver a pulsar "Jugar este mapa".
+ */
+export async function clearExportedLibraryAssetReferences(
+  assetIds: readonly string[]
+): Promise<number> {
+  if (!assetIds || assetIds.length === 0) return 0;
+  const targetSet = new Set(assetIds.filter(Boolean));
+  if (targetSet.size === 0) return 0;
+  let cleared = 0;
+  try {
+    const all = await db.editorMaps.toArray();
+    for (const em of all) {
+      if (em.exportedLibraryAssetId && targetSet.has(em.exportedLibraryAssetId)) {
+        await db.editorMaps.update(em.id, { exportedLibraryAssetId: undefined });
+        cleared++;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return cleared;
+}

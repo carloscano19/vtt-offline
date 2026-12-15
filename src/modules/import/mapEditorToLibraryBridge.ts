@@ -156,13 +156,35 @@ export async function importEditorDd2vttToLibrary(params: {
   const sourceTag = `${EDITOR_SOURCE_TAG_PREFIX}${params.editorMapId}`;
 
   const existingAssets = await getAllAssets();
+  const hasUsableBlob = (a: AssetItem | undefined): a is AssetItem =>
+    Boolean(a && a.type === 'map' && a.blob && a.blob.size > 0);
+
+  // Comprobar si exportedLibraryAssetId sigue existiendo realmente en la Biblioteca (local con blob válido)
+  const linkedExisting = params.exportedLibraryAssetId
+    ? existingAssets.find((a) => a.type === 'map' && a.id === params.exportedLibraryAssetId)
+    : undefined;
+
+  if (params.exportedLibraryAssetId && !hasUsableBlob(linkedExisting)) {
+    // El asset fue borrado de la Biblioteca o quedó corrupto: limpiar referencia y tratar como mapa nuevo
+    if (params.editorMapId) {
+      try {
+        const storedEditorMap = await db.editorMaps.get(params.editorMapId);
+        if (storedEditorMap && storedEditorMap.exportedLibraryAssetId === params.exportedLibraryAssetId) {
+          await db.editorMaps.update(params.editorMapId, {
+            exportedLibraryAssetId: undefined
+          });
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   const existingMap =
-    (params.exportedLibraryAssetId
-      ? existingAssets.find((a) => a.type === 'map' && a.id === params.exportedLibraryAssetId)
-      : undefined) ||
-    existingAssets.find((a) => a.type === 'map' && a.tags?.includes(sourceTag)) ||
+    (hasUsableBlob(linkedExisting) ? linkedExisting : undefined) ||
+    existingAssets.find((a) => hasUsableBlob(a) && a.tags?.includes(sourceTag)) ||
     existingAssets.find(
-      (a) => a.type === 'map' && a.name.trim().toLowerCase() === cleanName.toLowerCase()
+      (a) => hasUsableBlob(a) && a.name.trim().toLowerCase() === cleanName.toLowerCase()
     );
 
   if (mode === 'check' && existingMap) {
@@ -175,6 +197,9 @@ export async function importEditorDd2vttToLibrary(params: {
 
   // Mismo camino exacto que LibraryTab.tsx: parseUVTT -> extraer tejados a assets -> saveAsset -> cloudSync.enqueueUpload
   const parsed = parseUVTT(params.dd2vttJson);
+  if (!parsed.imageBlob || parsed.imageBlob.size <= 0) {
+    throw new Error('No se pudo generar la imagen del mapa para guardarla en la Biblioteca.');
+  }
 
   const isReplace = mode === 'replace' && Boolean(existingMap);
   const finalId = isReplace
@@ -231,7 +256,19 @@ export async function importEditorDd2vttToLibrary(params: {
     tags
   };
 
-  await saveAsset(asset, { skipDeduplication: isReplace || mode === 'copy' });
+  try {
+    await saveAsset(asset, { skipDeduplication: isReplace || mode === 'copy' });
+    const persisted = await db.assets.get(asset.id);
+    if (!persisted || !persisted.blob || persisted.blob.size <= 0) {
+      throw new Error('El archivo de imagen del mapa no se guardó correctamente en local.');
+    }
+  } catch (err) {
+    throw new Error(
+      err instanceof Error
+        ? `No se pudo guardar la imagen del mapa: ${err.message}`
+        : 'No se pudo guardar la imagen del mapa en la Biblioteca.'
+    );
+  }
   invalidateCachedTexture(asset.id);
   cloudSync.enqueueUpload(asset.id);
 

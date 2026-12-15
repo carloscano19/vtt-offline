@@ -266,6 +266,17 @@ export async function searchAssets(query: string): Promise<AssetItem[]> {
 
 export async function deleteAsset(id: string): Promise<void> {
   await db.assets.delete(id);
+  // Limpiar cualquier referencia obsoleta `exportedLibraryAssetId` en los mapas del editor
+  try {
+    const editorMaps = await db.editorMaps.toArray();
+    for (const em of editorMaps) {
+      if (em.exportedLibraryAssetId === id) {
+        await db.editorMaps.update(em.id, { exportedLibraryAssetId: undefined });
+      }
+    }
+  } catch {
+    // ignore si editorMaps no está disponible
+  }
 }
 
 export async function updateAssetName(id: string, name: string): Promise<void> {
