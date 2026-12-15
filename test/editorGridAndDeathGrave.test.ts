@@ -80,20 +80,20 @@ describe('Mejoras del máster — Cuadrícula del editor y Tumba al morir', () =
   });
 
   // ── 1. Cuadrícula del editor ──────────────────────────────────────────────
-  it('cuadrícula del editor: valores por defecto (~45 %, 1,5 px a zoom 100 %, no se adelgaza al alejar) y persistencia', () => {
+  it('cuadrícula del editor: valores por defecto (~22 %, 1 px a zoom 100 %, no desaparece al alejar) y persistencia', () => {
     const initial = loadEditorGridPreferences();
     expect(initial).toEqual(DEFAULT_EDITOR_GRID_PREFERENCES);
-    expect(initial.intensity).toBeCloseTo(0.45, 2);
+    expect(initial.intensity).toBeCloseTo(0.22, 2);
     expect(initial.tone).toBe('dark');
 
     const styleAt100 = computeEditorGridStrokeStyle(initial, 1.0);
-    expect(styleAt100.minorAlpha).toBeCloseTo(0.45, 2);
-    expect(styleAt100.minorWidthWorld).toBeCloseTo(1.5, 2);
+    expect(styleAt100.minorAlpha).toBeCloseTo(0.22, 2);
+    expect(styleAt100.minorWidthWorld).toBeCloseTo(1.0, 2);
 
-    // Al alejar al 20 %, el grosor efectivo en pantalla (worldWidth * zoom) se mantiene legible (>= 1.25 px)
+    // Al alejar al 20 %, el grosor efectivo en pantalla (worldWidth * zoom) se mantiene legible (>= 0.85 px)
     const styleAt20 = computeEditorGridStrokeStyle(initial, 0.2);
-    expect(styleAt20.minorWidthWorld * 0.2).toBeGreaterThanOrEqual(1.25);
-    expect(styleAt20.majorWidthWorld * 0.2).toBeGreaterThanOrEqual(2.0);
+    expect(styleAt20.minorWidthWorld * 0.2).toBeGreaterThanOrEqual(0.85);
+    expect(styleAt20.majorWidthWorld * 0.2).toBeGreaterThanOrEqual(1.3);
 
     // Guardar preferencia personalizada y recargarla
     saveEditorGridPreferences({ intensity: 0.75, tone: 'light' });
