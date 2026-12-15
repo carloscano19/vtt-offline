@@ -105,6 +105,7 @@ import {
   EditorGridPreferences,
   EditorGridTone,
   loadEditorGridPreferences,
+  resolveEffectiveEditorGridPreferences,
   saveEditorGridPreferences
 } from '../../modules/mapEditor/editorGridPreferences';
 import {
@@ -3370,7 +3371,14 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     const grid = gridGfxRef.current;
     grid.clear();
     const darkSurface = isVoid || hasBaseTexture || Boolean(mapDoc.baseImage);
-    const gridStyle = computeEditorGridStrokeStyle(gridPrefs, Math.max(0.05, zoomPercent / 100));
+    const effectiveGridPrefs = resolveEffectiveEditorGridPreferences(
+      gridPrefs,
+      Boolean(mapDoc.baseImage)
+    );
+    const gridStyle = computeEditorGridStrokeStyle(
+      effectiveGridPrefs,
+      Math.max(0.05, zoomPercent / 100)
+    );
     if (mapDoc.showGrid) {
       const step = mapDoc.pixelsPerGrid;
       for (let c = 1; c < mapDoc.cols; c++) {
@@ -8608,15 +8616,22 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
                 <input
                   type="range"
                   aria-label="Intensidad de cuadrícula"
-                  min={10}
+                  min={5}
                   max={100}
                   step={5}
-                  value={Math.round(gridPrefs.intensity * 100)}
+                  value={Math.round(
+                    resolveEffectiveEditorGridPreferences(gridPrefs, Boolean(mapDoc.baseImage))
+                      .intensity * 100
+                  )}
                   onChange={(e) => updateGridPrefs({ intensity: Number(e.target.value) / 100 })}
                   className="w-16 h-1.5 accent-sky-400 cursor-pointer"
                 />
                 <span className="font-mono text-[10px] text-slate-300 w-7 text-right">
-                  {Math.round(gridPrefs.intensity * 100)}%
+                  {Math.round(
+                    resolveEffectiveEditorGridPreferences(gridPrefs, Boolean(mapDoc.baseImage))
+                      .intensity * 100
+                  )}
+                  %
                 </span>
               </label>
               <div className="flex items-center gap-0.5 border-l border-slate-700/80 pl-1">
