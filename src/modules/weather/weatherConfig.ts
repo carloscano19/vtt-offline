@@ -190,7 +190,16 @@ export function normalizeWeatherConfig(
   let windDirection = 100;
   const thunderSound = raw?.thunderSound !== false;
 
-  if (raw?.type && VALID_WEATHER_TYPES.has(raw.type)) {
+  const hasLegacyActive =
+    (legacyRain.enabled && legacyRain.intensity > 0) ||
+    (legacySnow.enabled && legacySnow.intensity > 0) ||
+    (legacyWind.enabled && legacyWind.intensity > 0);
+
+  if (
+    raw?.type &&
+    VALID_WEATHER_TYPES.has(raw.type) &&
+    !(raw.type === 'none' && hasLegacyActive)
+  ) {
     type = raw.type;
     const preset = type !== 'none' ? WEATHER_PRESET_MAP[type] : null;
     intensity =

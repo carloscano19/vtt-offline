@@ -23,7 +23,7 @@ function isPointInPolygon(point: Point2D, vs: Point2D[]): boolean {
   return inside;
 }
 
-const STATUS_ABBREVIATIONS: Record<string, string> = {
+export const STATUS_ABBREVIATIONS: Record<string, string> = {
   Aturdido: 'Atur',
   Cegado: 'Ceg',
   Hechizado: 'Hech',

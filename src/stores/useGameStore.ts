@@ -1138,10 +1138,20 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   setWeatherConfig: (partial) => {
     set((state) => {
-      const nextWeather = normalizeWeatherConfig({
-        ...state.game.weather,
-        ...partial
-      });
+      const mergedRaw: Partial<WeatherConfig> =
+        partial.type === 'none'
+          ? {
+              ...state.game.weather,
+              ...partial,
+              rain: { ...state.game.weather.rain, enabled: false },
+              snow: { ...state.game.weather.snow, enabled: false },
+              wind: { ...state.game.weather.wind, enabled: false }
+            }
+          : {
+              ...state.game.weather,
+              ...partial
+            };
+      const nextWeather = normalizeWeatherConfig(mergedRaw);
       const updatedGame: GameState = {
         ...state.game,
         weather: nextWeather,
