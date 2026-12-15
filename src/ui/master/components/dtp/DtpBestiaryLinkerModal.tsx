@@ -1,5 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, BookOpen, Check, Database, RefreshCw, Search, X } from 'lucide-react';
+import { AlertTriangle, BookOpen, Check, Database, Eye, EyeOff, RefreshCw, Search, X } from 'lucide-react';
+import {
+  loadMasterSectionExpanded,
+  resolveSpoilerListVisibility,
+  saveMasterSectionExpanded
+} from '../../../../modules/settings/masterSpoilerGuard';
 import { useGameStore } from '../../../../stores/useGameStore';
 import { useUIStore } from '../../../../stores/useUIStore';
 import {
@@ -33,6 +38,12 @@ export const DtpBestiaryLinkerModal: React.FC = () => {
   const [bestiaryState, setBestiaryState] = useState<BestiaryLoadResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
+  const [isListExpanded, setIsListExpanded] = useState<boolean>(() =>
+    loadMasterSectionExpanded('bestiary')
+  );
+  const toggleListExpanded = (next: boolean) => {
+    setIsListExpanded(saveMasterSectionExpanded('bestiary', next));
+  };
   const [selectedId, setSelectedId] = useState<string>('');
   const [levelRatio, setLevelRatio] = useState<number>(0.4);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -233,21 +244,62 @@ export const DtpBestiaryLinkerModal: React.FC = () => {
                 onClick={() => setQuery('')}
                 className="absolute right-2 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 cursor-pointer"
               >
-                Ver todas
+                Limpiar
               </button>
             )}
           </div>
-          <div className="text-xs text-slate-400">
-            {filteredMonsters.length} {filteredMonsters.length === 1 ? 'criatura encontrada' : 'criaturas encontradas'}
-            {query && filteredMonsters.length === 0 && (
-              <span className="text-amber-300 ml-1">
-                — Prueba a borrar el filtro o pulsar «Ver todas»
-              </span>
-            )}
+          <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+            <div>
+              {resolveSpoilerListVisibility(isListExpanded, query).showItems ? (
+                <>
+                  {filteredMonsters.length}{' '}
+                  {filteredMonsters.length === 1 ? 'criatura encontrada' : 'criaturas encontradas'}
+                </>
+              ) : (
+                <span>Lista oculta para evitar spoilers. Escribe para buscar o pulsa Mostrar todo.</span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => toggleListExpanded(!isListExpanded)}
+              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0"
+            >
+              {isListExpanded ? (
+                <>
+                  <EyeOff className="w-3 h-3" />
+                  <span>Ocultar</span>
+                </>
+              ) : (
+                <>
+                  <Eye className="w-3 h-3" />
+                  <span>Mostrar todo</span>
+                </>
+              )}
+            </button>
           </div>
         </div>
 
         {/* Cuerpo en dos columnas: lista de criaturas + deslizador de nivel y vista previa */}
+        {(() => {
+          const { showItems } = resolveSpoilerListVisibility(isListExpanded, query);
+          if (!showItems) {
+            return (
+              <div className="flex-1 p-8 text-center flex flex-col items-center justify-center gap-3 text-slate-400">
+                <p className="text-xs max-w-sm">
+                  El bestiario está plegado por defecto para no mostrar spoilers de otras criaturas. Escribe un nombre en el buscador o pulsa el botón para desplegarlo.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => toggleListExpanded(true)}
+                  className="px-4 py-2 rounded-lg bg-amber-700 hover:bg-amber-600 text-white text-xs font-semibold flex items-center gap-1.5 border border-amber-500/60 cursor-pointer"
+                >
+                  <Eye className="w-4 h-4" />
+                  <span>Mostrar todo ({count})</span>
+                </button>
+              </div>
+            );
+          }
+          return (
         <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[240px_1fr] divide-y md:divide-y-0 md:divide-x divide-slate-800 overflow-hidden">
           {/* Lista de criaturas */}
           <div className="overflow-y-auto p-2.5 space-y-1 max-h-56 md:max-h-none bg-slate-950/30">
@@ -396,6 +448,8 @@ export const DtpBestiaryLinkerModal: React.FC = () => {
             )}
           </div>
         </div>
+          );
+        })()}
 
         {/* Pie con acción principal */}
         <div className="px-4 py-3 bg-slate-950/90 border-t border-slate-800 flex items-center justify-end gap-2">

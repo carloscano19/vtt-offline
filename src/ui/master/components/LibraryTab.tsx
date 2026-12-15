@@ -8,7 +8,7 @@ import {
 } from '../../../db/dexie';
 import { AssetItem, GameState } from '../../../types/game';
 import { useGameStore } from '../../../stores/useGameStore';
-import { Search, Upload, Trash2, Edit2, Check, Plus, Film, Cloud, CloudOff, RefreshCw, AlertTriangle, KeyRound, Volume2, Play } from 'lucide-react';
+import { Search, Upload, Trash2, Edit2, Check, Plus, Film, Cloud, CloudOff, RefreshCw, AlertTriangle, KeyRound, Volume2, Play, Eye, EyeOff } from 'lucide-react';
 import { buildLightEntityFromMapLight, parseUVTT } from '../../../modules/import/uvttParser';
 import {
   isRoofAssetTags,
@@ -48,17 +48,28 @@ import {
 import { sfxManager } from '../../../modules/audio/sfxManager';
 import { setCustomSfxAssetCategory, uploadCustomSfxAsset } from '../../../modules/audio/sfxUpload';
 import { CustomSfxUploadModal } from './CustomSfxUploadModal';
+import {
+  loadMasterSectionExpanded,
+  resolveSpoilerListVisibility,
+  saveMasterSectionExpanded
+} from '../../../modules/settings/masterSpoilerGuard';
 
 export interface LibraryTabProps {
   /** Opcional (útil para tests SSR): lista inicial de assets sin esperar a IndexedDB. */
   initialAssets?: AssetItem[];
   /** Opcional (útil para tests SSR): otras partidas guardadas precargadas. */
   initialOtherSavedGames?: Array<{ name: string; game: Partial<GameState> }>;
+  /** Opcional (útil para tests SSR): forzar estado inicial desplegado/plegado. */
+  initialExpanded?: boolean;
+  /** Opcional (útil para tests SSR): texto de búsqueda inicial. */
+  initialSearchQuery?: string;
 }
 
 export const LibraryTab: React.FC<LibraryTabProps> = ({
   initialAssets,
-  initialOtherSavedGames
+  initialOtherSavedGames,
+  initialExpanded,
+  initialSearchQuery
 }) => {
   const [assets, setAssets] = useState<AssetItem[]>(() => initialAssets ?? []);
   const [otherSavedGames, setOtherSavedGames] = useState<
@@ -66,7 +77,13 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
   >(() => initialOtherSavedGames ?? []);
   const [togglingPinId, setTogglingPinId] = useState<string | null>(null);
   const focusCycleRef = useRef<Record<string, number>>({});
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(() => initialSearchQuery ?? '');
+  const [isLibraryExpanded, setIsLibraryExpanded] = useState<boolean>(() =>
+    typeof initialExpanded === 'boolean' ? initialExpanded : loadMasterSectionExpanded('library')
+  );
+  const toggleLibraryExpanded = (next: boolean) => {
+    setIsLibraryExpanded(saveMasterSectionExpanded('library', next));
+  };
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -592,6 +609,17 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
             className="w-full bg-slate-800 border border-slate-700 rounded pl-8 pr-2 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-sky-500"
           />
         </div>
+        {isLibraryExpanded && (
+          <button
+            type="button"
+            onClick={() => toggleLibraryExpanded(false)}
+            className="px-2 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded border border-slate-600/80 text-[11px] font-medium flex items-center gap-1 cursor-pointer shrink-0"
+            title="Ocultar cuadrícula de biblioteca (anti-spoiler)"
+          >
+            <EyeOff className="w-3.5 h-3.5" />
+            <span>Ocultar</span>
+          </button>
+        )}
         <button
           onClick={() => fileInputRef.current?.click()}
           className="p-1.5 bg-sky-700 hover:bg-sky-600 text-white rounded border border-sky-500 shadow-sm cursor-pointer"
@@ -647,15 +675,69 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
         )}
       </div>
 
-      {/* Cuadrícula de assets con miniaturas */}
-      {assets.length === 0 ? (
-        <div className="p-6 text-center text-slate-500">
-          <p>No hay elementos en la biblioteca.</p>
-          <p className="text-[11px] mt-1 text-slate-600">Sube imágenes, mapas o vídeos para empezar.</p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-2 gap-2">
-          {assets.map((asset) => {
+      {/* Cuadrícula de assets con miniaturas (plegada por defecto anti-spoiler) */}
+      {(() => {
+        const { showItems, isSearchOnlyPreview } = resolveSpoilerListVisibility(
+          isLibraryExpanded,
+          searchQuery
+        );
+        const q = searchQuery.trim().toLowerCase();
+        const visibleAssets = q
+          ? assets.filter((a) => (a.name || '').toLowerCase().includes(q))
+          : assets;
+
+        if (!showItems) {
+          return (
+            <div className="p-4 rounded-lg bg-slate-800/60 border border-slate-700/80 text-center space-y-2.5">
+              <p className="text-[11px] text-slate-400">
+                Biblioteca oculta para evitar spoilers. Escribe en el buscador para ver coincidencias o despliega todo.
+              </p>
+              <button
+                type="button"
+                onClick={() => toggleLibraryExpanded(true)}
+                className="w-full py-2 px-3 rounded-lg bg-sky-700 hover:bg-sky-600 text-white text-xs font-semibold flex items-center justify-center gap-1.5 border border-sky-500/70 shadow-sm cursor-pointer transition-colors"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>Mostrar biblioteca</span>
+                {assets.length > 0 && (
+                  <span className="text-[10px] font-mono bg-sky-950/60 px-1.5 py-0.5 rounded">
+                    {assets.length}
+                  </span>
+                )}
+              </button>
+            </div>
+          );
+        }
+
+        if (visibleAssets.length === 0) {
+          return (
+            <div className="p-6 text-center text-slate-500">
+              <p>{q ? `Sin coincidencias para «${searchQuery.trim()}».` : 'No hay elementos en la biblioteca.'}</p>
+              {!q && (
+                <p className="text-[11px] mt-1 text-slate-600">Sube imágenes, mapas o vídeos para empezar.</p>
+              )}
+            </div>
+          );
+        }
+
+        return (
+          <div className="space-y-2">
+            {isSearchOnlyPreview && (
+              <div className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-800/80 border border-slate-700/80 text-[10px] text-slate-300">
+                <span>
+                  Mostrando solo coincidencias ({visibleAssets.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => toggleLibraryExpanded(true)}
+                  className="text-sky-300 hover:text-sky-200 font-semibold cursor-pointer"
+                >
+                  Mostrar biblioteca
+                </button>
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-2">
+              {visibleAssets.map((asset) => {
             const isAudio = asset.type === 'audio';
             const isSfx = isCustomSfxAsset(asset);
             const objectUrl = !isAudio && asset.type !== 'video' ? URL.createObjectURL(asset.blob) : '';
@@ -891,8 +973,10 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
               </div>
             );
           })}
-        </div>
-      )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Modal de autenticación */}
       <AuthModal isOpen={isAuthModalOpen} onClose={() => setIsAuthModalOpen(false)} />

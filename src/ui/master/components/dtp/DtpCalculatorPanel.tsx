@@ -3,12 +3,19 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   BookOpen,
+  Eye,
+  EyeOff,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
   Skull
 } from 'lucide-react';
+import {
+  loadMasterSectionExpanded,
+  resolveSpoilerListVisibility,
+  saveMasterSectionExpanded
+} from '../../../../modules/settings/masterSpoilerGuard';
 import { useGameStore } from '../../../../stores/useGameStore';
 import { useUIStore, DtpToolTab } from '../../../../stores/useUIStore';
 import {
@@ -696,6 +703,12 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   );
   const [bestiaryLoading, setBestiaryLoading] = useState(false);
   const [bestiaryQuery, setBestiaryQuery] = useState('');
+  const [isBestiaryExpanded, setIsBestiaryExpanded] = useState<boolean>(() =>
+    loadMasterSectionExpanded('bestiary')
+  );
+  const toggleBestiaryExpanded = (next: boolean) => {
+    setIsBestiaryExpanded(saveMasterSectionExpanded('bestiary', next));
+  };
   const [selectedMonsterId, setSelectedMonsterId] = useState<string>('trasgo');
   const [levelRatio, setLevelRatio] = useState<number>(0.4);
   const [skippedManualSync, setSkippedManualSync] = useState<
@@ -2115,7 +2128,7 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
             </div>
           )}
 
-          {/* Buscador + refrescar */}
+          {/* Buscador + Ocultar + refrescar */}
           <div className="flex items-center gap-1.5">
             <div className="relative flex-1">
               <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2 top-1/2 -translate-y-1/2" />
@@ -2127,6 +2140,17 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
                 className="w-full bg-slate-900 border border-slate-700 rounded pl-7 pr-2 py-1 text-[11px] text-white focus:outline-none focus:border-sky-500"
               />
             </div>
+            {isBestiaryExpanded && (
+              <button
+                type="button"
+                onClick={() => toggleBestiaryExpanded(false)}
+                className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600/80 text-[10px] font-medium flex items-center gap-1 cursor-pointer shrink-0"
+                title="Ocultar lista del bestiario (anti-spoiler)"
+              >
+                <EyeOff className="w-3 h-3" />
+                <span>Ocultar</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => fetchBestiaryData(true)}
@@ -2137,19 +2161,70 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
             </button>
           </div>
 
-          {/* Selector criatura */}
-          <select
-            aria-label="Seleccionar criatura del bestiario"
-            value={activeMonster?.id || ''}
-            onChange={(e) => setSelectedMonsterId(e.target.value)}
-            className="w-full bg-slate-900 border border-amber-600/50 rounded px-2 py-1.5 text-xs font-semibold text-amber-200 focus:outline-none focus:border-amber-400"
-          >
-            {filteredMonsters.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name}
-              </option>
-            ))}
-          </select>
+          {(() => {
+            const { showItems, isSearchOnlyPreview } = resolveSpoilerListVisibility(
+              isBestiaryExpanded,
+              bestiaryQuery
+            );
+
+            if (!showItems) {
+              const totalCount = (bestiaryState?.monsters || INITIAL_BESTIARY).length;
+              return (
+                <div className="p-3 rounded-lg bg-slate-900/70 border border-slate-800 text-center space-y-2">
+                  <p className="text-[10px] text-slate-400">
+                    Bestiario oculto para evitar spoilers. Escribe para buscar una criatura o pulsa Mostrar todo.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => toggleBestiaryExpanded(true)}
+                    className="w-full py-1.5 px-2.5 rounded bg-amber-700 hover:bg-amber-600 text-white text-[11px] font-semibold flex items-center justify-center gap-1.5 border border-amber-500/60 cursor-pointer transition-colors"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>Mostrar todo</span>
+                    <span className="text-[10px] font-mono bg-amber-950/60 px-1.5 py-0.5 rounded">
+                      {totalCount}
+                    </span>
+                  </button>
+                </div>
+              );
+            }
+
+            if (filteredMonsters.length === 0) {
+              return (
+                <div className="p-3 rounded-lg bg-slate-900/50 border border-slate-800 text-center text-[11px] text-slate-400">
+                  Sin coincidencias para «{bestiaryQuery.trim()}».
+                </div>
+              );
+            }
+
+            return (
+              <>
+                {isSearchOnlyPreview && (
+                  <div className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-900/80 border border-slate-800 text-[10px] text-slate-300">
+                    <span>Solo coincidencias ({filteredMonsters.length})</span>
+                    <button
+                      type="button"
+                      onClick={() => toggleBestiaryExpanded(true)}
+                      className="text-amber-300 hover:text-amber-200 font-semibold cursor-pointer"
+                    >
+                      Mostrar todo
+                    </button>
+                  </div>
+                )}
+
+                {/* Selector criatura */}
+                <select
+                  aria-label="Seleccionar criatura del bestiario"
+                  value={activeMonster?.id || ''}
+                  onChange={(e) => setSelectedMonsterId(e.target.value)}
+                  className="w-full bg-slate-900 border border-amber-600/50 rounded px-2 py-1.5 text-xs font-semibold text-amber-200 focus:outline-none focus:border-amber-400"
+                >
+                  {filteredMonsters.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name}
+                    </option>
+                  ))}
+                </select>
 
           {/* Deslizador de nivel */}
           <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-2 space-y-1">
@@ -2262,6 +2337,9 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
               </div>
             </div>
           )}
+              </>
+            );
+          })()}
         </div>
       )}
 

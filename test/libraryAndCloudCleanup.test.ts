@@ -514,7 +514,8 @@ describe('Mejoras en Biblioteca y limpieza de la nube', () => {
     const html = renderToStaticMarkup(
       React.createElement(LibraryTab, {
         initialAssets: assets,
-        initialOtherSavedGames: otherGames
+        initialOtherSavedGames: otherGames,
+        initialExpanded: true
       })
     );
 

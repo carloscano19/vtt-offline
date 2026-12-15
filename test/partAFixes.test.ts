@@ -145,7 +145,7 @@ describe('Parte A — Limpieza de nombres, Capas, vídeos activos y MM completo'
     useGameStore.getState().addEntity(makeEntity({ id: 'e_copy', type: 'token', name: '(copia)' }));
     useGameStore.getState().addEntity(makeEntity({ id: 'e_map', type: 'map', name: '' }));
 
-    const html = renderToStaticMarkup(React.createElement(LayersTab));
+    const html = renderToStaticMarkup(React.createElement(LayersTab, { initialExpanded: true }));
     expect(html).toContain('Token sin nombre');
     expect(html).toContain('Token sin nombre (copia)');
     expect(html).toContain('Mapa sin nombre');
