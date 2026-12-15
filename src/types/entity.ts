@@ -15,6 +15,7 @@ export const DEFAULT_STATUS_TYPES = [
   'Congelado',
   'Derribado',
   'Dormido',
+  'Enamorado',
   'Ensordecido',
   'Envenenado',
   'Hechizado',
@@ -50,6 +51,7 @@ export const DEFAULT_STATUS_DESCRIPTIONS: Record<string, string> = {
   Quemado: 'Sufre daño continuo por fuego al inicio de su turno.',
   Sangrando: 'Pierde puntos de golpe gradualmente cada asalto.',
   Dormido: 'Sumido en un sueño profundo; incapacitado, no puede moverse ni actuar hasta despertar o recibir daño.',
+  Enamorado: 'Solo tiene ojos para su amor: no puede atacarle y le sigue si puede',
   Bendecido: 'Bonificador a tiradas de ataque y salvaciones.',
   Acelerado: 'Velocidad duplicada, bonificador a CA y acción adicional.'
 };

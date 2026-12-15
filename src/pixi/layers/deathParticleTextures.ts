@@ -12,6 +12,7 @@ export type DeathParticleTextureKey =
   | 'irregularStain'
   | 'sleepZ'
   | 'stunStar'
+  | 'loveHeart'
   | 'poisonBubble'
   | 'frostCrystal'
   | 'frostRim'
@@ -1068,6 +1069,47 @@ function buildImpactStarTexture(): Texture {
   return Texture.from(canvas);
 }
 
+function buildLoveHeartTexture(): Texture {
+  const size = 64;
+  const res = createCanvas(size, size);
+  if (!res) return Texture.WHITE;
+  const { canvas, ctx } = res;
+  const cx = size / 2;
+
+  ctx.save();
+  ctx.beginPath();
+  // Corazón clásico con curvas suaves centrado en 64×64
+  ctx.moveTo(cx, 54);
+  ctx.bezierCurveTo(cx - 26, 38, 6, 22, 14, 12);
+  ctx.bezierCurveTo(20, 5, 30, 8, cx, 18);
+  ctx.bezierCurveTo(34, 8, 44, 5, 50, 12);
+  ctx.bezierCurveTo(58, 22, cx + 26, 38, cx, 54);
+  ctx.closePath();
+
+  // Contorno oscuro bien definido para lectura clara sobre cualquier mapa
+  ctx.strokeStyle = 'rgba(30, 10, 20, 0.92)';
+  ctx.lineWidth = 4.2;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  // Relleno blanco/claro teñible con PixiJS sprite.tint en rosa/rojo
+  const grad = ctx.createRadialGradient(cx - 8, 20, 2, cx, 30, 28);
+  grad.addColorStop(0, 'rgba(255,255,255,1)');
+  grad.addColorStop(0.65, 'rgba(255,235,244,0.98)');
+  grad.addColorStop(1, 'rgba(244,200,220,0.95)');
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // Pequeño brillo especular superior izquierdo
+  ctx.beginPath();
+  ctx.ellipse(22, 18, 4.5, 2.5, -0.5, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(255,255,255,0.65)';
+  ctx.fill();
+
+  ctx.restore();
+  return Texture.from(canvas);
+}
+
 export function getDeathParticleTexture(key: DeathParticleTextureKey): Texture {
   const cached = textureCache.get(key);
   if (cached) return cached;
@@ -1106,6 +1148,9 @@ export function getDeathParticleTexture(key: DeathParticleTextureKey): Texture {
       break;
     case 'stunStar':
       tex = buildStunStarTexture();
+      break;
+    case 'loveHeart':
+      tex = buildLoveHeartTexture();
       break;
     case 'poisonBubble':
       tex = buildPoisonBubbleTexture();

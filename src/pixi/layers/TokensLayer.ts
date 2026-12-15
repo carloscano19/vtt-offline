@@ -43,6 +43,7 @@ const STATUS_ABBREVIATIONS: Record<string, string> = {
   Quemado: 'Quem',
   Sangrando: 'Sangr',
   Dormido: 'Dorm',
+  Enamorado: '♥ Enam',
   Bendecido: 'Bend',
   Acelerado: 'Acel'
 };
@@ -67,6 +68,7 @@ export const STATUS_COLORS: Record<string, number> = {
   Agotamiento: 0x7f1d1d,
   Congelado: 0x0284c7,
   Dormido: 0x6366f1,
+  Enamorado: 0xec4899,
   Hechizado: 0x7c3aed,
   Invisible: 0x4f46e5,
   Bendecido: 0xca8a04,

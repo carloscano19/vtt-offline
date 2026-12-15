@@ -234,7 +234,7 @@ export const GridModal: React.FC<GridModalProps> = ({ isOpen, onClose }) => {
             <div>
               <span className="text-slate-300 font-medium block">Animaciones de estado</span>
               <span className="text-[10px] text-slate-500 block">
-                Efectos visuales en bucle sobre tokens (Aturdido, Congelado, Dormido, Envenenado, Quemado, Sangrando).
+                Efectos visuales en bucle sobre tokens (Aturdido, Congelado, Dormido, Enamorado, Envenenado, Quemado, Sangrando).
               </span>
             </div>
             <input

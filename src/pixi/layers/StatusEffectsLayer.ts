@@ -12,7 +12,8 @@ export type AnimatedStatusKind =
   | 'freeze'
   | 'poison'
   | 'burn'
-  | 'bleed';
+  | 'bleed'
+  | 'love';
 
 export type StatusQualityTier = 'full' | 'half' | 'tint_only';
 
@@ -67,7 +68,9 @@ const STATUS_NAME_TO_KIND: Record<string, AnimatedStatusKind> = {
   envenenada: 'poison',
   quemado: 'burn',
   quemada: 'burn',
-  sangrando: 'bleed'
+  sangrando: 'bleed',
+  enamorado: 'love',
+  enamorada: 'love'
 };
 
 export function resolveAnimatedStatusKind(statusType: string): AnimatedStatusKind | null {
@@ -176,7 +179,9 @@ interface StatusParticle {
     | 'burn_ember'
     | 'burn_smoke'
     | 'bleed_drop'
-    | 'bleed_stain';
+    | 'bleed_stain'
+    | 'love_float'
+    | 'love_pulse';
   sprite: Sprite;
   /** Coordenadas relativas al centro del token (o absolutas para manchas en el suelo) */
   lx: number;
@@ -456,7 +461,8 @@ export class StatusEffectsLayer extends Container {
             freeze: 0,
             poison: 0,
             burn: 0,
-            bleed: 0
+            bleed: 0,
+            love: 0
           },
           appliedTint: null
         };
@@ -686,6 +692,73 @@ export class StatusEffectsLayer extends Container {
           worldY: 0,
           floorYOffset: 0
         });
+      }
+    } else if (kind === 'love') {
+      // Enamorado: 1 corazón algo mayor sobre la cabeza con latido suave (1 -> 1.08 -> 1 cada ~1,2 s)
+      // más 3-5 corazoncitos rosas/rojos con contorno oscuro flotando hacia arriba con leve balanceo.
+      const reduceMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+      const existingPulse = this.countKind(st, 'love', 'love_pulse');
+      if (existingPulse === 0 && spawned < maxSpawn) {
+        push('loveHeart', false, {
+          kind: 'love',
+          subKind: 'love_pulse',
+          lx: 0,
+          ly: -r * 0.94,
+          vx: 0,
+          vy: 0,
+          age: 0,
+          life: 9999,
+          baseSize: Math.max(18, r * 0.62 * visScale),
+          aspect: 1,
+          baseAlpha: 0.96,
+          color: 0xf43f5e,
+          rotation: 0,
+          spin: 0,
+          gravity: 0,
+          phase: 0,
+          orbitIndex: 0,
+          worldAnchored: false,
+          worldX: 0,
+          worldY: 0,
+          floorYOffset: 0
+        });
+      }
+
+      if (!reduceMotion) {
+        st.emitTimers.love -= dt;
+        const currentFloats = this.countKind(st, 'love', 'love_float');
+        const targetMax = Math.min(Math.max(3, quota - 1), Math.max(3, Math.min(5, Math.round(4 * rateMult))));
+        if (st.emitTimers.love <= 0 && currentFloats < targetMax) {
+          st.emitTimers.love = 0.42 / Math.max(0.55, rateMult);
+          const heartColors = [0xf472b6, 0xec4899, 0xfb7185, 0xf43f5e];
+          push('loveHeart', false, {
+            kind: 'love',
+            subKind: 'love_float',
+            lx: (this.rand() - 0.5) * r * 1.15,
+            ly: -r * (0.1 + this.rand() * 0.45),
+            vx: (this.rand() - 0.5) * r * 0.16,
+            vy: -r * (0.58 + this.rand() * 0.24),
+            age: 0,
+            life: 1.85 + this.rand() * 0.45,
+            baseSize: Math.max(11, r * (0.32 + this.rand() * 0.14) * visScale),
+            aspect: 1,
+            baseAlpha: 0.95,
+            color: heartColors[Math.floor(this.rand() * heartColors.length)],
+            rotation: (this.rand() - 0.5) * 0.28,
+            spin: 0,
+            gravity: 0,
+            phase: this.rand() * Math.PI * 2,
+            orbitIndex: 0,
+            worldAnchored: false,
+            worldX: 0,
+            worldY: 0,
+            floorYOffset: 0
+          });
+        }
       }
     } else if (kind === 'freeze') {
       // Congelado: borde visible de escarcha rodeando todo el token + destellos cristalinos
@@ -1081,6 +1154,37 @@ export class StatusEffectsLayer extends Container {
       sp.rotation = p.rotation;
       sp.tint = p.color;
       sp.alpha = p.baseAlpha * fadeOut;
+      return;
+    }
+
+    if (p.subKind === 'love_pulse') {
+      // Latido suave 1 -> 1.08 -> 1 cada ~1,2 s sobre la cabeza
+      const beatCycle = (st.elapsed % 1.2) / 1.2;
+      const beatWave = Math.sin(beatCycle * Math.PI);
+      const scale = 1 + 0.08 * Math.pow(Math.max(0, beatWave), 2);
+      sp.x = st.x;
+      sp.y = st.y - r * 0.94;
+      sp.width = p.baseSize * scale;
+      sp.height = p.baseSize * scale;
+      sp.rotation = Math.sin(st.elapsed * 2.1) * 0.06;
+      sp.tint = p.color;
+      sp.alpha = p.baseAlpha;
+      return;
+    }
+
+    if (p.subKind === 'love_float') {
+      p.lx += (p.vx + Math.sin(p.age * 4.2 + p.phase) * r * 0.26) * dt;
+      p.ly += p.vy * dt;
+      const fadeIn = Math.min(1, lp / 0.16);
+      const fadeOut = Math.pow(1 - lp, 1.3);
+      const scale = 0.85 + Math.min(0.25, lp * 0.35);
+      sp.x = st.x + p.lx;
+      sp.y = st.y + p.ly;
+      sp.width = Math.max(4, p.baseSize * scale);
+      sp.height = Math.max(4, p.baseSize * scale);
+      sp.rotation = p.rotation + Math.sin(p.age * 3.4 + p.phase) * 0.16;
+      sp.tint = p.color;
+      sp.alpha = Math.min(1, p.baseAlpha * fadeIn * fadeOut);
     }
   }
 
