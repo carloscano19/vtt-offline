@@ -7,6 +7,7 @@ export class DoorsLayer extends Container {
   private graphics: Graphics;
   private isMaster: boolean;
   private doorFadeMap = new Map<string, { current: number; target: number }>();
+  private lastDoorFullyOpenMap = new Map<string, boolean>();
   private lastDrawKey = '';
 
   constructor(isMaster: boolean) {
@@ -16,7 +17,12 @@ export class DoorsLayer extends Container {
     this.addChild(this.graphics);
   }
 
-  public update(entities: Entity[], selectedIds: string[] = [], gridSize: number = 70, deltaSeconds: number = 0.016) {
+  public update(
+    entities: Entity[],
+    selectedIds: string[] = [],
+    gridSize: number = 70,
+    deltaSeconds: number = 0.016
+  ): boolean {
     const gSize = Math.max(20, gridSize || 70);
     const mapEntitiesById = new Map<string, Entity>();
     const doorEntities: Entity[] = [];
@@ -29,6 +35,7 @@ export class DoorsLayer extends Container {
     }
 
     const activeDoorIds = new Set<string>();
+    let visionAffectingDoorChanged = false;
     const preparedDoors: Array<{
       ent: Entity;
       p1: Point2D;
@@ -78,6 +85,12 @@ export class DoorsLayer extends Container {
       const p1 = transformPoint(door.p1);
       const p2 = transformPoint(door.p2);
       const progress = doorAnimationManager.update(ent.id, door.isOpen, deltaSeconds);
+      const isNowFullyOpen = doorAnimationManager.isFullyOpen(ent.id, door.isOpen);
+      const prevFullyOpen = this.lastDoorFullyOpenMap.get(ent.id);
+      if (prevFullyOpen !== undefined && prevFullyOpen !== isNowFullyOpen) {
+        visionAffectingDoorChanged = true;
+      }
+      this.lastDoorFullyOpenMap.set(ent.id, isNowFullyOpen);
 
       preparedDoors.push({ ent, p1, p2, progress, fadeFactor, isSelected });
       keyParts.push(
@@ -91,10 +104,16 @@ export class DoorsLayer extends Container {
         this.doorFadeMap.delete(id);
       }
     }
+    for (const id of Array.from(this.lastDoorFullyOpenMap.keys())) {
+      if (!activeDoorIds.has(id)) {
+        this.lastDoorFullyOpenMap.delete(id);
+        visionAffectingDoorChanged = true;
+      }
+    }
 
     const drawKey = keyParts.join('|');
     if (drawKey === this.lastDrawKey) {
-      return;
+      return visionAffectingDoorChanged;
     }
     this.lastDrawKey = drawKey;
 
@@ -366,5 +385,6 @@ export class DoorsLayer extends Container {
         this.graphics.stroke({ width: 1.5, color: 0xffffff, alpha: 1 });
       }
     }
+    return visionAffectingDoorChanged;
   }
 }

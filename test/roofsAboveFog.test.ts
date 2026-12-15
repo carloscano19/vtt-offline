@@ -9,6 +9,9 @@ import {
   RoofsLayer
 } from '../src/pixi/layers/RoofsLayer';
 import { WeatherLayer } from '../src/pixi/layers/WeatherLayer';
+import { DoorsLayer } from '../src/pixi/layers/DoorsLayer';
+import { FogLayer } from '../src/pixi/layers/FogLayer';
+import { doorAnimationManager } from '../src/modules/doors/doorAnimationManager';
 import * as textureCache from '../src/pixi/utils/textureCache';
 import { visionManager } from '../src/modules/vision/visionManager';
 import { multiPolygonArea } from '../src/modules/vision/fogRegions';
@@ -408,7 +411,7 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
     tvLayer.dispose();
   });
 
-  it('6. Clima con niebla activa: ninguna partícula de clima se dibuja fuera del polígono de visión', () => {
+  it('6. Clima con niebla activa: máscara stencil activa, sin partículas fuera de visión y sin redibujar en escena quieta', () => {
     const weatherLayer = new WeatherLayer();
     const rainCfg = buildWeatherPresetConfig('rain');
     rainCfg.intensity = 100;
@@ -427,8 +430,8 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
       ]
     ];
 
-    // Varias actualizaciones para que las partículas se muevan por toda la pantalla
-    for (let i = 0; i < 10; i++) {
+    // 20 fotogramas con la escena quieta → la máscara stencil se construye UNA sola vez
+    for (let i = 0; i < 20; i++) {
       weatherLayer.update(rainCfg, camera, 1000, 1000, 0.016, {
         clipToFog: true,
         visibleRegion: visiblePoly,
@@ -440,15 +443,35 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
     const dbg = weatherLayer.getDebugState();
     expect(dbg.visible).toBe(true);
     expect(dbg.fogMaskActive).toBe(true);
-    expect(dbg.drawnParticleCount).toBeGreaterThan(0);
-    expect(dbg.drawnParticleCount).toBeLessThan(dbg.particleCount);
+    expect(dbg.maskRebuildCount).toBe(1);
+    expect(dbg.particleCount).toBeGreaterThan(0);
 
-    // TODA partícula dibujada cae estrictamente dentro del polígono de visión
-    for (const pt of dbg.drawnParticleWorldPositions) {
-      expect(isPointInMulti(pt.x, pt.y, visiblePoly)).toBe(true);
-    }
+    // Puntos dentro del polígono de visión son visibles; puntos fuera quedan recortados por la máscara
+    expect(weatherLayer.isWorldPointInsideFogMask(500, 500)).toBe(true);
+    expect(weatherLayer.isWorldPointInsideFogMask(50, 50)).toBe(false);
+    expect(weatherLayer.isWorldPointInsideFogMask(950, 950)).toBe(false);
 
-    // Sin ninguna zona visible ni explorada → 0 partículas dibujadas y capa oculta
+    // Al cambiar la visión (mover PJ), la máscara se reconstruye UNA sola vez más
+    const shiftedPoly: ExploredMultiPolygon = [
+      [
+        [
+          [350, 300],
+          [750, 300],
+          [750, 700],
+          [350, 700],
+          [350, 300]
+        ]
+      ]
+    ];
+    weatherLayer.update(rainCfg, camera, 1000, 1000, 0.016, {
+      clipToFog: true,
+      visibleRegion: shiftedPoly,
+      exploredRegion: [],
+      rememberExplored: false
+    });
+    expect(weatherLayer.getDebugState().maskRebuildCount).toBe(2);
+
+    // Sin ninguna zona visible ni explorada → capa oculta (nada sobre niebla negra)
     weatherLayer.update(rainCfg, camera, 1000, 1000, 0.016, {
       clipToFog: true,
       visibleRegion: [],
@@ -456,7 +479,6 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
       rememberExplored: false
     });
     expect(weatherLayer.getDebugState().visible).toBe(false);
-    expect(weatherLayer.getDebugState().drawnParticleCount).toBe(0);
   });
 
   it('7. La vista del máster no cambia con niebla activa: tejado sigue en RoofsLayer al 35 % y respeta sus modos', () => {
@@ -504,5 +526,121 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
     expect(blockedRes.visibleMask).toHaveLength(0);
 
     masterLayer.dispose();
+  });
+
+  it('8. Rendimiento en escena quieta: RoofsLayer no recalcula máscaras entre fotogramas y no crea filtros por tejado', () => {
+    const { entities } = buildHouseScenario({
+      doorOpen: false,
+      pjX: 300,
+      pjY: 350,
+      brightRangeInSquares: 2,
+      dimRangeInSquares: 1
+    });
+
+    const tvLayer = new RoofsLayer(false);
+    const aboveFog = new Container();
+    tvLayer.setAboveFogLayer(aboveFog);
+
+    const vis = visionManager.getTokensVisibility(entities, 100);
+
+    // 30 fotogramas idénticos con la escena quieta → solo 1 construcción inicial de máscara
+    for (let i = 0; i < 30; i++) {
+      tvLayer.syncEntities(entities, vis, 100, false, 'opaque', {
+        fogEnabled: true,
+        explored: [],
+        revealed: [],
+        rememberExplored: false
+      });
+    }
+
+    const metricsStatic = tvLayer.getDebugMetrics();
+    expect(metricsStatic.maskRebuildCount).toBe(1);
+    expect(metricsStatic.perRoofFilterCount).toBe(0);
+    expect(metricsStatic.sharedDimFilterActive).toBe(false); // Con 1 PJ no se usa filtro WebGL
+
+    // Al mover el PJ una casilla → recalcula UNA sola vez
+    const movedEntities = entities.map((e) => (e.id === 'pj-1' ? { ...e, x: 340 } : e));
+    const movedVis = visionManager.getTokensVisibility(movedEntities, 100);
+    tvLayer.syncEntities(movedEntities, movedVis, 100, false, 'opaque', {
+      fogEnabled: true,
+      explored: [],
+      revealed: [],
+      rememberExplored: false
+    });
+    expect(tvLayer.getDebugMetrics().maskRebuildCount).toBe(2);
+
+    // Otros 10 fotogramas quietos tras mover → no vuelve a recalcular
+    for (let i = 0; i < 10; i++) {
+      tvLayer.syncEntities(movedEntities, movedVis, 100, false, 'opaque', {
+        fogEnabled: true,
+        explored: [],
+        revealed: [],
+        rememberExplored: false
+      });
+    }
+    expect(tvLayer.getDebugMetrics().maskRebuildCount).toBe(2);
+
+    tvLayer.dispose();
+  });
+
+  it('9. Abrir una puerta sin tener el PJ seleccionado dispara recálculo de visión, niebla y ocultación del tejado', () => {
+    doorAnimationManager.reset();
+    const { entities } = buildHouseScenario({
+      doorOpen: false,
+      pjX: 280,
+      pjY: 350
+    });
+
+    const doorsLayer = new DoorsLayer(false);
+    const fogLayer = new FogLayer(false);
+    const roofsLayer = new RoofsLayer(false);
+    const aboveFog = new Container();
+    roofsLayer.setAboveFogLayer(aboveFog);
+
+    const bounds = { x: 0, y: 0, width: 1600, height: 1000 };
+
+    // Estado inicial: puerta cerrada, solo la puerta está seleccionada (el PJ NO está seleccionado)
+    expect(doorsLayer.update(entities, ['door-west'], 100, 0)).toBe(false);
+    const visClosed = visionManager.getTokensVisibility(entities, 100);
+    fogLayer.update({} as any, true, false, visClosed, [], bounds, 100, [], false);
+    roofsLayer.syncEntities(entities, visClosed, 100, false, 'opaque', {
+      fogEnabled: true,
+      explored: [],
+      revealed: [],
+      rememberExplored: false
+    });
+
+    expect(roofsLayer.getRoofFogMaskState('map-village', 'roof-house')?.hidden).toBe(false);
+    expect(isPointInMulti(550, 350, fogLayer.getVisibleRegion())).toBe(false);
+    const rebuildsBefore = roofsLayer.getDebugMetrics().maskRebuildCount;
+
+    // El máster abre la puerta (sin seleccionar el PJ)
+    const entitiesDoorOpen = entities.map((e) =>
+      e.id === 'door-west' && e.door ? { ...e, door: { ...e.door, isOpen: true } } : e
+    );
+
+    // Durante la animación (t = 0.2s): aún no se ha abierto del todo
+    expect(doorsLayer.update(entitiesDoorOpen, ['door-west'], 100, 0.2)).toBe(false);
+
+    // Al completarse la apertura (t = 0.55s): DoorsLayer notifica cambio de visión (`true`)
+    const visionChanged = doorsLayer.update(entitiesDoorOpen, ['door-west'], 100, 0.35);
+    expect(visionChanged).toBe(true);
+
+    // Recálculo disparado por `doorVisionChanged` actualiza visión del PJ no seleccionado, niebla y tejado
+    const visOpen = visionManager.getTokensVisibility(entitiesDoorOpen, 100);
+    fogLayer.update({} as any, true, false, visOpen, [], bounds, 100, [], false);
+    roofsLayer.syncEntities(entitiesDoorOpen, visOpen, 100, false, 'opaque', {
+      fogEnabled: true,
+      explored: [],
+      revealed: [],
+      rememberExplored: false
+    });
+
+    // Ahora la niebla revela el interior y el tejado se oculta automáticamente
+    expect(isPointInMulti(550, 350, fogLayer.getVisibleRegion())).toBe(true);
+    expect(roofsLayer.getRoofFogMaskState('map-village', 'roof-house')?.hidden).toBe(true);
+    expect(roofsLayer.getDebugMetrics().maskRebuildCount).toBe(rebuildsBefore + 1);
+
+    roofsLayer.dispose();
   });
 });

@@ -6,6 +6,7 @@ import {
   normalizeWeatherConfig,
   type WeatherPerformanceTier
 } from '../../modules/weather/weatherConfig';
+import { exploredSignature } from '../../modules/vision/fogMemory';
 import { sfxManager } from '../../modules/audio/sfxManager';
 import { BUILTIN_SFX_LIST } from '../../modules/audio/sfxCatalog';
 
@@ -71,9 +72,8 @@ export interface WeatherLayerDebugState {
   activeType: WeatherType;
   visible: boolean;
   particleCount: number;
-  drawnParticleCount: number;
-  drawnParticleWorldPositions: Array<{ x: number; y: number }>;
   fogMaskActive: boolean;
+  maskRebuildCount: number;
   effectiveOpacity: number;
   performanceTier: WeatherPerformanceTier;
   lightningFlashAlpha: number;
@@ -86,8 +86,8 @@ export interface WeatherLayerDebugState {
  *
  * Se dibuja en coordenadas de pantalla compensando la cámara dentro de `worldContainer`
  * (por debajo de `FogLayer`) y, cuando la niebla está activa en TV/jugadores, recorta
- * partículas, velos y relámpagos a la zona visible (y explorada si está activa) para que
- * nunca aparezca clima sobre la niebla negra.
+ * partículas, velos y relámpagos con una máscara stencil GPU cacheada (solo se redibuja
+ * cuando cambia la visión, la zona explorada o la cámara, nunca en cada fotograma).
  */
 export class WeatherLayer extends Container {
   private contentContainer = new Container();
@@ -97,8 +97,10 @@ export class WeatherLayer extends Container {
   private flashGfx = new Graphics();
 
   private particles: WeatherParticle[] = [];
-  private drawnParticleWorldPositions: Array<{ x: number; y: number }> = [];
   private fogMaskActive = false;
+  private lastFogMaskKey = '';
+  private maskRebuildCount = 0;
+  private lastAllowedRegions: ExploredMultiPolygon[] = [];
   private activeType: WeatherType = 'none';
   private time = 0;
   private smoothedFps = 60;
@@ -159,13 +161,24 @@ export class WeatherLayer extends Container {
       activeType: this.activeType,
       visible: this.visible,
       particleCount: this.particles.length,
-      drawnParticleCount: this.drawnParticleWorldPositions.length,
-      drawnParticleWorldPositions: this.drawnParticleWorldPositions,
       fogMaskActive: this.fogMaskActive,
+      maskRebuildCount: this.maskRebuildCount,
       effectiveOpacity: this.lastEffectiveOpacity,
       performanceTier: this.performanceTier,
       lightningFlashAlpha: this.lightningFlashAlpha
     };
+  }
+
+  /**
+   * Comprueba si un punto del mundo queda dentro de la máscara stencil de clima activa.
+   * Si no hay máscara activa (sin niebla o pantalla del máster), devuelve `true`.
+   */
+  public isWorldPointInsideFogMask(wx: number, wy: number): boolean {
+    if (!this.fogMaskActive) return true;
+    for (let r = 0; r < this.lastAllowedRegions.length; r++) {
+      if (isPointInMultiPolygon(wx, wy, this.lastAllowedRegions[r])) return true;
+    }
+    return false;
   }
 
   private clearVisuals(): void {
@@ -175,8 +188,9 @@ export class WeatherLayer extends Container {
     this.fogMaskGfx.clear();
     this.contentContainer.mask = null;
     this.fogMaskActive = false;
+    this.lastFogMaskKey = '';
+    this.lastAllowedRegions = [];
     this.particles = [];
-    this.drawnParticleWorldPositions = [];
     this.lightningFlashAlpha = 0;
     this.visible = false;
   }
@@ -381,10 +395,13 @@ export class WeatherLayer extends Container {
         this.veilGfx.clear();
         this.gfx.clear();
         this.flashGfx.clear();
-        this.fogMaskGfx.clear();
+        if (this.lastFogMaskKey !== 'empty') {
+          this.fogMaskGfx.clear();
+          this.lastFogMaskKey = 'empty';
+        }
         this.contentContainer.mask = null;
         this.fogMaskActive = true;
-        this.drawnParticleWorldPositions = [];
+        this.lastAllowedRegions = [];
         this.lightningFlashAlpha = 0;
         this.visible = false;
         return;
@@ -396,14 +413,30 @@ export class WeatherLayer extends Container {
     this.syncCameraTransform(camera, sw, sh);
 
     if (clipToFog) {
-      this.renderFogMaskInScreenCoords(allowedRegions, camera, sw, sh);
-      this.contentContainer.mask = this.fogMaskGfx;
+      const safeZoom = Math.max(0.05, camera?.zoom || 1);
+      const visSig = fogClip?.visibleRegion ? exploredSignature(fogClip.visibleRegion) : '';
+      const expSig =
+        fogClip?.rememberExplored && fogClip?.exploredRegion
+          ? exploredSignature(fogClip.exploredRegion)
+          : '';
+      const fogMaskKey = `${visSig}#${expSig}#${Math.round((camera?.x || 0) * 10)}:${Math.round((camera?.y || 0) * 10)}:${Math.round(safeZoom * 1000)}:${sw}x${sh}`;
+      if (fogMaskKey !== this.lastFogMaskKey) {
+        this.lastFogMaskKey = fogMaskKey;
+        this.lastAllowedRegions = allowedRegions;
+        this.renderFogMaskInScreenCoords(allowedRegions, camera, sw, sh);
+        this.maskRebuildCount++;
+      }
+      if (this.contentContainer.mask !== this.fogMaskGfx) {
+        this.contentContainer.mask = this.fogMaskGfx;
+      }
       this.fogMaskActive = true;
     } else {
-      if (this.fogMaskActive) {
+      if (this.fogMaskActive || this.lastFogMaskKey !== '') {
         this.fogMaskGfx.clear();
         this.contentContainer.mask = null;
         this.fogMaskActive = false;
+        this.lastFogMaskKey = '';
+        this.lastAllowedRegions = [];
       }
     }
 
@@ -412,30 +445,6 @@ export class WeatherLayer extends Container {
     this.veilGfx.clear();
     this.gfx.clear();
     this.flashGfx.clear();
-    this.drawnParticleWorldPositions = [];
-
-    const safeZoom = Math.max(0.05, camera?.zoom || 1);
-    const camX = camera?.x || 0;
-    const camY = camera?.y || 0;
-    const halfW = sw / 2;
-    const halfH = sh / 2;
-
-    const shouldDrawParticle = (sx: number, sy: number): boolean => {
-      const wx = camX + (sx - halfW) / safeZoom;
-      const wy = camY + (sy - halfH) / safeZoom;
-      if (clipToFog) {
-        let inside = false;
-        for (let r = 0; r < allowedRegions.length; r++) {
-          if (isPointInMultiPolygon(wx, wy, allowedRegions[r])) {
-            inside = true;
-            break;
-          }
-        }
-        if (!inside) return false;
-      }
-      this.drawnParticleWorldPositions.push({ x: wx, y: wy });
-      return true;
-    };
 
     const intFrac = intensity / 100;
 
@@ -473,7 +482,6 @@ export class WeatherLayer extends Container {
         if (p.y < -60) p.y += sh + 120;
         else if (p.y > sh + 60) p.y -= sh + 120;
 
-        if (!shouldDrawParticle(p.x, p.y)) continue;
         this.gfx.moveTo(p.x, p.y);
         this.gfx.lineTo(p.x + Math.cos(windRad) * dropLen, p.y + Math.sin(windRad) * dropLen);
         this.gfx.stroke({ width: strokeW, color: p.color, alpha: p.alpha * 0.68 * opacityMul });
@@ -522,7 +530,6 @@ export class WeatherLayer extends Container {
         if (p.x < -20) p.x += sw + 40;
         else if (p.x > sw + 20) p.x -= sw + 40;
 
-        if (!shouldDrawParticle(p.x, p.y)) continue;
         this.gfx.circle(p.x, p.y, p.size);
         this.gfx.fill({ color: p.color, alpha: p.alpha * 0.78 * opacityMul });
       }
@@ -541,7 +548,6 @@ export class WeatherLayer extends Container {
         if (p.y < -50) p.y += sh + 100;
         else if (p.y > sh + 50) p.y -= sh + 100;
 
-        if (!shouldDrawParticle(p.x, p.y)) continue;
         this.gfx.moveTo(p.x, p.y);
         this.gfx.lineTo(p.x + Math.cos(windRad) * streakLen, p.y + Math.sin(windRad) * streakLen * 0.45);
         this.gfx.stroke({ width: p.size * 0.9, color: p.color, alpha: p.alpha * 0.65 * opacityMul });
@@ -560,7 +566,6 @@ export class WeatherLayer extends Container {
         if (p.y < -40) p.y += sh + 80;
         else if (p.y > sh + 40) p.y -= sh + 80;
 
-        if (!shouldDrawParticle(p.x, p.y)) continue;
         this.gfx.ellipse(p.x, p.y, p.size * 2.4, p.size * 0.75);
         this.gfx.fill({ color: p.color, alpha: p.alpha * 0.72 * opacityMul });
       }
@@ -579,7 +584,6 @@ export class WeatherLayer extends Container {
         if (p.x < -25) p.x += sw + 50;
         else if (p.x > sw + 25) p.x -= sw + 50;
 
-        if (!shouldDrawParticle(p.x, p.y)) continue;
         const flicker = 0.55 + 0.45 * Math.sin(this.time * 12 + p.phase * 3);
         const alpha = p.alpha * flicker * opacityMul;
         // Halo suave cálido + núcleo brillante
@@ -603,7 +607,6 @@ export class WeatherLayer extends Container {
         if (p.y < -margin) p.y = sh + margin;
         else if (p.y > sh + margin) p.y = -margin;
 
-        if (!shouldDrawParticle(p.x, p.y)) continue;
         const rx = p.size * 1.65;
         const ry = p.size * 0.85;
         const a = p.alpha * (0.55 + intFrac * 0.65) * opacityMul;
@@ -649,7 +652,6 @@ export class WeatherLayer extends Container {
           p.x = Math.random() * sw;
         }
 
-        if (!shouldDrawParticle(p.x, p.y)) continue;
         const bounceAlpha = p.bounced ? Math.max(0, p.bounceLife / 0.24) : 1;
         this.gfx.circle(p.x, p.y, p.size);
         this.gfx.fill({ color: p.color, alpha: p.alpha * 0.9 * bounceAlpha * opacityMul });

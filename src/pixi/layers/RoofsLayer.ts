@@ -1068,11 +1068,17 @@ interface RoofAboveFogRuntime {
   visibleGroup: Container;
   visibleMaskGfx: Graphics;
   visibleSprite: Sprite;
-  dimContainer: Container;
-  dimMaskGfx: Graphics;
-  dimSpritesContainer: Container;
-  dimSprites: Sprite[];
+  lastMaskSig: string;
+}
+
+interface SharedAboveFogDimOverlay {
+  container: Container;
+  maskGfx: Graphics;
+  spritesContainer: Container;
+  sprites: Sprite[];
   darknessFilter: DarknessInvertFilter | null;
+  filterActive: boolean;
+  lastSig: string;
 }
 
 interface RoofSpriteRuntime {
@@ -1093,7 +1099,8 @@ interface RoofSpriteRuntime {
  * - En TV y jugadores remotos con niebla activa, cada tejado visible se dibuja POR ENCIMA de `FogLayer`
  *   recortado exactamente a la unión de los polígonos de visión de los PJ (tratando como transparentes
  *   las paredes de ese edificio pero respetando el resto de paredes y el alcance brillante + penumbra),
- *   con el mismo borde suave que la niebla y memoria explorada atenuada si `rememberExplored` está activo.
+ *   con degradado suave compartido (sin filtros por tejado) y memoria explorada atenuada si `rememberExplored` está activo.
+ * - Las máscaras `Graphics` solo se reconstruyen cuando cambia la firma de visión (nunca cada fotograma).
  * - Si un PJ entra o ve el interior (puerta abierta o ventana), el tejado se oculta con prioridad absoluta.
  * - En la pantalla del máster respeta la preferencia LOCAL `masterRoofViewMode` (transparente 35 % por defecto / opaco / oculto).
  * - Cachea texturas por `imageAssetId` y deduplica cargas asíncronas para mantener 60 FPS incluso con muchos tejados.
@@ -1105,10 +1112,12 @@ export class RoofsLayer extends Container {
   private lastIsPlayerPreview: boolean = false;
   private lastFogEnabled: boolean = false;
   private aboveFogLayer: Container | null = null;
+  private sharedDimOverlay: SharedAboveFogDimOverlay | null = null;
   private mapContainers: Map<string, Container> = new Map();
   private aboveFogMapContainers: Map<string, Container> = new Map();
   private roofSprites: Map<string, RoofSpriteRuntime> = new Map();
   private lastVisibilitySignature: string = '';
+  private maskRebuildCount: number = 0;
   private cachedRoofHidden: Map<string, boolean> = new Map();
   private cachedRoofFogVisibility: Map<string, RoofFogVisibility> = new Map();
   private cachedRoofFogMasks: Map<string, RoofFogMaskData> = new Map();
@@ -1174,6 +1183,18 @@ export class RoofsLayer extends Container {
     };
   }
 
+  public getDebugMetrics(): {
+    maskRebuildCount: number;
+    sharedDimFilterActive: boolean;
+    perRoofFilterCount: number;
+  } {
+    return {
+      maskRebuildCount: this.maskRebuildCount,
+      sharedDimFilterActive: Boolean(this.sharedDimOverlay?.filterActive),
+      perRoofFilterCount: 0
+    };
+  }
+
   private ensureAboveFogRuntime(
     rt: RoofSpriteRuntime,
     key: string,
@@ -1204,7 +1225,7 @@ export class RoofsLayer extends Container {
     group.addChild(exploredMaskGfx);
     group.addChild(exploredSprite);
 
-    // 2. Parte actualmente visible recortada a `visibleMask` + borde suave de penumbra
+    // 2. Parte actualmente visible recortada a `visibleMask` (sin filtro por tejado)
     const visibleMaskGfx = new Graphics();
     visibleMaskGfx.label = `${key}::visibleMask`;
     const visibleGroup = new Container();
@@ -1221,24 +1242,6 @@ export class RoofsLayer extends Container {
     visibleSprite.tint = 0xffffff;
     visibleGroup.addChild(visibleSprite);
 
-    const dimContainer = new Container();
-    const dimMaskGfx = new Graphics();
-    const dimSpritesContainer = new Container();
-    dimContainer.mask = dimMaskGfx;
-    dimContainer.addChild(dimMaskGfx);
-    dimContainer.addChild(dimSpritesContainer);
-
-    let darknessFilter: DarknessInvertFilter | null = null;
-    if (typeof document !== 'undefined') {
-      try {
-        darknessFilter = new DarknessInvertFilter(2 / 255, 6 / 255, 23 / 255, 1.0);
-        dimContainer.filters = [darknessFilter];
-      } catch {
-        darknessFilter = null;
-      }
-    }
-    visibleGroup.addChild(dimContainer);
-
     group.addChild(visibleMaskGfx);
     group.addChild(visibleGroup);
     group.visible = false;
@@ -1251,67 +1254,159 @@ export class RoofsLayer extends Container {
       visibleGroup,
       visibleMaskGfx,
       visibleSprite,
-      dimContainer,
-      dimMaskGfx,
-      dimSpritesContainer,
-      dimSprites: [],
-      darknessFilter
+      lastMaskSig: ''
     };
     return rt.aboveFog;
   }
 
-  private applyTextureToRuntime(rt: RoofSpriteRuntime, tex: Texture): void {
-    rt.sprite.texture = tex;
-    rt.sprite.width = rt.boundsWidth;
-    rt.sprite.height = rt.boundsHeight;
-    if (rt.aboveFog) {
-      rt.aboveFog.visibleSprite.texture = tex;
-      rt.aboveFog.visibleSprite.width = rt.boundsWidth;
-      rt.aboveFog.visibleSprite.height = rt.boundsHeight;
-      rt.aboveFog.exploredSprite.texture = tex;
-      rt.aboveFog.exploredSprite.width = rt.boundsWidth;
-      rt.aboveFog.exploredSprite.height = rt.boundsHeight;
+  private ensureSharedDimOverlay(): SharedAboveFogDimOverlay | null {
+    if (!this.aboveFogLayer) return null;
+    if (this.sharedDimOverlay) {
+      if (this.sharedDimOverlay.container.parent !== this.aboveFogLayer) {
+        this.aboveFogLayer.addChild(this.sharedDimOverlay.container);
+      }
+      return this.sharedDimOverlay;
+    }
+    const container = new Container();
+    container.label = 'RoofsAboveFogSharedDim';
+    container.zIndex = 100000;
+    const maskGfx = new Graphics();
+    const spritesContainer = new Container();
+    container.mask = maskGfx;
+    container.addChild(maskGfx);
+    container.addChild(spritesContainer);
+    container.visible = false;
+    this.aboveFogLayer.addChild(container);
+
+    this.sharedDimOverlay = {
+      container,
+      maskGfx,
+      spritesContainer,
+      sprites: [],
+      darknessFilter: null,
+      filterActive: false,
+      lastSig: ''
+    };
+    return this.sharedDimOverlay;
+  }
+
+  private renderWorldMultiPolygonDirect(
+    graphics: Graphics,
+    polysList: ExploredMultiPolygon[]
+  ): void {
+    graphics.clear();
+    for (let m = 0; m < polysList.length; m++) {
+      const multi = polysList[m];
+      for (const poly of multi) {
+        const outer = poly[0];
+        if (!outer || outer.length < 3) continue;
+        graphics.poly(outer.flat());
+        graphics.fill({ color: 0xffffff, alpha: 1 });
+        for (let h = 1; h < poly.length; h++) {
+          const hole = poly[h];
+          if (!hole || hole.length < 3) continue;
+          graphics.poly(hole.flat());
+          graphics.cut();
+        }
+      }
     }
   }
 
-  private syncAboveFogDimOverlay(
-    af: RoofAboveFogRuntime,
-    mapEntity: Entity,
-    visibleMask: ExploredMultiPolygon,
+  private syncSharedDimOverlay(
+    sig: string,
+    visibleMasks: ExploredMultiPolygon[],
     revealed: ExploredMultiPolygon,
     visionSources: readonly RoofVisionSource[]
   ): void {
-    const dimRegion =
-      revealed.length > 0
-        ? simplifyMulti(safeClip.difference(visibleMask, revealed), REALTIME_MASK_SIMPLIFY_TOLERANCE)
-        : visibleMask;
+    const dim = this.ensureSharedDimOverlay();
+    if (!dim) return;
+    if (dim.lastSig === sig) return;
+    dim.lastSig = sig;
 
-    if (dimRegion.length === 0 || visionSources.length === 0) {
-      af.dimMaskGfx.clear();
-      af.dimContainer.visible = false;
-      for (const s of af.dimSprites) s.visible = false;
+    // Filtrar fuentes con penumbra real (`totalRangePx > 0` y `brightRangePx < totalRangePx`)
+    const dimSources: RoofVisionSource[] = [];
+    const seenKeys = new Set<string>();
+    for (let i = 0; i < visionSources.length; i++) {
+      const s = visionSources[i];
+      if (!s.totalRangePx || s.totalRangePx <= 0) continue;
+      const k = `${Math.round(s.center.x)}:${Math.round(s.center.y)}:${Math.round(s.brightRangePx)}:${Math.round(s.totalRangePx)}:${s.shape || 'c'}:${Math.round((s.rotation || 0) * 100)}`;
+      if (seenKeys.has(k)) continue;
+      seenKeys.add(k);
+      dimSources.push(s);
+    }
+
+    if (visibleMasks.length === 0 || dimSources.length === 0) {
+      dim.maskGfx.clear();
+      dim.container.visible = false;
+      dim.container.filters = null;
+      dim.filterActive = false;
+      for (const s of dim.sprites) s.visible = false;
       return;
     }
 
-    af.dimContainer.visible = true;
-    renderWorldMultiPolygonInMapLocal(af.dimMaskGfx, dimRegion, mapEntity);
+    // Restar zonas reveladas manualmente si existen
+    const dimRegions: ExploredMultiPolygon[] = [];
+    if (revealed.length > 0) {
+      for (let i = 0; i < visibleMasks.length; i++) {
+        const diff = simplifyMulti(
+          safeClip.difference(visibleMasks[i], revealed),
+          REALTIME_MASK_SIMPLIFY_TOLERANCE
+        );
+        if (diff.length > 0) dimRegions.push(diff);
+      }
+    } else {
+      for (let i = 0; i < visibleMasks.length; i++) {
+        if (visibleMasks[i].length > 0) dimRegions.push(visibleMasks[i]);
+      }
+    }
 
-    const scaleX = Math.max(0.01, Math.abs(mapEntity.scaleX || 1));
-    const scaleY = Math.max(0.01, Math.abs(mapEntity.scaleY || 1));
-    const mapRot = mapEntity.rotation || 0;
+    if (dimRegions.length === 0) {
+      dim.maskGfx.clear();
+      dim.container.visible = false;
+      dim.container.filters = null;
+      dim.filterActive = false;
+      for (const s of dim.sprites) s.visible = false;
+      return;
+    }
+
+    dim.container.visible = true;
+    this.renderWorldMultiPolygonDirect(dim.maskGfx, dimRegions);
+
+    // Con 1 sola fuente de visión (caso más habitual): ZERO filtros WebGL (un solo quad con degradado radial directo).
+    // Con 2+ fuentes: 1 único DarknessInvertFilter compartido para todos los tejados juntos (nunca 1 por tejado).
+    const needSharedFilter = dimSources.length > 1 && typeof document !== 'undefined';
+    if (needSharedFilter) {
+      if (!dim.darknessFilter) {
+        try {
+          dim.darknessFilter = new DarknessInvertFilter(2 / 255, 6 / 255, 23 / 255, 1.0);
+        } catch {
+          dim.darknessFilter = null;
+        }
+      }
+      if (dim.darknessFilter) {
+        dim.container.filters = [dim.darknessFilter];
+        dim.filterActive = true;
+      } else {
+        dim.container.filters = null;
+        dim.filterActive = false;
+      }
+    } else {
+      dim.container.filters = null;
+      dim.filterActive = false;
+    }
 
     let spriteIdx = 0;
-    for (const src of visionSources) {
+    for (const src of dimSources) {
       const rBright = src.brightRangePx || 0;
       const rTotal = src.totalRangePx || 0;
       if (rTotal <= 0) continue;
 
-      let sprite = af.dimSprites[spriteIdx];
+      let sprite = dim.sprites[spriteIdx];
       if (!sprite) {
         sprite = new Sprite();
         sprite.anchor.set(0.5);
-        af.dimSprites.push(sprite);
-        af.dimSpritesContainer.addChild(sprite);
+        dim.sprites.push(sprite);
+        dim.spritesContainer.addChild(sprite);
       }
       sprite.visible = true;
 
@@ -1319,10 +1414,9 @@ export class RoofsLayer extends Container {
       const ratio = effectiveR > 0 ? Math.min(1.0, rBright / effectiveR) : 1.0;
       const isCone = src.shape === 'cone';
       const coneAngle = src.coneAngle ?? 60;
-      const totalAngleRad =
-        (src.rotation || 0) + ((src.directionOffset || 0) * Math.PI) / 180 - mapRot;
+      const totalAngleRad = (src.rotation || 0) + ((src.directionOffset || 0) * Math.PI) / 180;
 
-      if (af.darknessFilter) {
+      if (dim.filterActive) {
         sprite.texture = isCone
           ? getConeTintGradientTexture(ratio, coneAngle)
           : getTintRadialGradientTexture(ratio);
@@ -1336,16 +1430,29 @@ export class RoofsLayer extends Container {
         sprite.blendMode = 'normal';
       }
 
-      const localCenter = worldPointToMapLocal(mapEntity, src.center);
-      sprite.position.set(localCenter.x, localCenter.y);
+      sprite.position.set(src.center.x, src.center.y);
       sprite.rotation = isCone ? totalAngleRad : 0;
-      sprite.width = (effectiveR * 2) / scaleX;
-      sprite.height = (effectiveR * 2) / scaleY;
+      sprite.width = effectiveR * 2;
+      sprite.height = effectiveR * 2;
       spriteIdx++;
     }
 
-    for (let i = spriteIdx; i < af.dimSprites.length; i++) {
-      af.dimSprites[i].visible = false;
+    for (let i = spriteIdx; i < dim.sprites.length; i++) {
+      dim.sprites[i].visible = false;
+    }
+  }
+
+  private applyTextureToRuntime(rt: RoofSpriteRuntime, tex: Texture): void {
+    rt.sprite.texture = tex;
+    rt.sprite.width = rt.boundsWidth;
+    rt.sprite.height = rt.boundsHeight;
+    if (rt.aboveFog) {
+      rt.aboveFog.visibleSprite.texture = tex;
+      rt.aboveFog.visibleSprite.width = rt.boundsWidth;
+      rt.aboveFog.visibleSprite.height = rt.boundsHeight;
+      rt.aboveFog.exploredSprite.texture = tex;
+      rt.aboveFog.exploredSprite.width = rt.boundsWidth;
+      rt.aboveFog.exploredSprite.height = rt.boundsHeight;
     }
   }
 
@@ -1440,18 +1547,34 @@ export class RoofsLayer extends Container {
         );
       } else if (e.type === 'door') {
         const open = doorAnimationManager.isFullyOpen(e.id, Boolean(e.door?.isOpen)) ? 1 : 0;
+        const targetOpen = e.door?.isOpen ? 1 : 0;
         parts.push(
-          `d:${e.id}:${open}:${Math.round(e.door?.p1.x || 0)}:${Math.round(e.door?.p1.y || 0)}:${Math.round(e.door?.p2.x || 0)}:${Math.round(e.door?.p2.y || 0)}`
+          `d:${e.id}:${open}:${targetOpen}:${Math.round(e.door?.p1.x || 0)}:${Math.round(e.door?.p1.y || 0)}:${Math.round(e.door?.p2.x || 0)}:${Math.round(e.door?.p2.y || 0)}`
         );
       } else if (e.type === 'wall') {
-        parts.push(`w:${e.id}:${Math.round(e.x)}:${Math.round(e.y)}:${e.points?.length || 0}`);
+        let wHash = 0;
+        const pts = e.points || [];
+        for (let i = 0; i < pts.length; i++) {
+          wHash = ((wHash * 31) ^ (Math.round(pts[i].x) * 73856093) ^ (Math.round(pts[i].y) * 19349663)) | 0;
+        }
+        parts.push(`w:${e.id}:${Math.round(e.x)}:${Math.round(e.y)}:${pts.length}:${e.closed ? 1 : 0}:${wHash}`);
       }
     }
     for (const m of mapsWithRoofs) {
       const roofSig = (m.mapData?.roofs || [])
         .map((r) => `${r.id}:${r.manualHidden ? 1 : 0}`)
         .join(',');
-      parts.push(`m:${m.id}:${Math.round(m.x)}:${Math.round(m.y)}:${m.scaleX}:${m.rotation}:${roofSig}`);
+      const mw = m.mapData?.walls || [];
+      let mwHash = mw.length;
+      for (let i = 0; i < mw.length; i++) {
+        mwHash =
+          ((mwHash * 31) ^
+            (Math.round(mw[i].p1.x) * 73856093) ^
+            (Math.round(mw[i].p2.y) * 19349663) ^
+            (mw[i].kind === 'window' ? 7 : mw[i].kind === 'low' ? 13 : 1)) |
+          0;
+      }
+      parts.push(`m:${m.id}:${Math.round(m.x)}:${Math.round(m.y)}:${m.scaleX}:${m.rotation}:${mwHash}:${roofSig}`);
     }
     return parts.join('|');
   }
@@ -1524,6 +1647,9 @@ export class RoofsLayer extends Container {
 
     const activeMapIds = new Set<string>();
     const activeRoofKeys = new Set<string>();
+    const collectedVisibleMasksForDim: ExploredMultiPolygon[] = [];
+    const collectedVisionSourcesForDim: RoofVisionSource[] = [];
+    let rebuiltAnyMaskThisSync = false;
 
     for (const mapEntity of mapsWithRoofs) {
       activeMapIds.add(mapEntity.id);
@@ -1676,54 +1802,62 @@ export class RoofsLayer extends Container {
           if (aboveFogMapCont) {
             const hasVisible = !hidden && Boolean(maskData && maskData.visibleMask.length > 0);
             const hasExplored = !hidden && Boolean(maskData && maskData.exploredOnlyMask.length > 0);
+            if (hasVisible && maskData) {
+              collectedVisibleMasksForDim.push(maskData.visibleMask);
+              for (let s = 0; s < maskData.visionSources.length; s++) {
+                collectedVisionSourcesForDim.push(maskData.visionSources[s]);
+              }
+            }
             if (hasVisible || hasExplored) {
               const af = this.ensureAboveFogRuntime(rt, key, aboveFogMapCont);
               af.group.visible = true;
 
-              if (hasExplored && maskData) {
-                af.exploredSprite.visible = true;
-                af.exploredSprite.alpha = 1;
-                af.exploredSprite.tint = EXPLORED_ROOF_TINT;
-                renderWorldMultiPolygonInMapLocal(
-                  af.exploredMaskGfx,
-                  maskData.exploredOnlyMask,
-                  mapEntity
-                );
-              } else {
-                af.exploredSprite.visible = false;
-                af.exploredMaskGfx.clear();
-              }
+              // Solo redibujar las máscaras Graphics cuando cambie la firma de visión (nunca en cada fotograma)
+              if (af.lastMaskSig !== visSignature) {
+                af.lastMaskSig = visSignature;
+                rebuiltAnyMaskThisSync = true;
 
-              if (hasVisible && maskData) {
-                af.visibleGroup.visible = true;
-                af.visibleSprite.visible = true;
-                af.visibleSprite.alpha = 1;
-                af.visibleSprite.tint = 0xffffff;
-                renderWorldMultiPolygonInMapLocal(
-                  af.visibleMaskGfx,
-                  maskData.visibleMask,
-                  mapEntity
-                );
-                this.syncAboveFogDimOverlay(
-                  af,
-                  mapEntity,
-                  maskData.visibleMask,
-                  revealed,
-                  maskData.visionSources
-                );
-              } else {
-                af.visibleGroup.visible = false;
-                af.visibleMaskGfx.clear();
-                af.dimMaskGfx.clear();
-                af.dimContainer.visible = false;
+                if (hasExplored && maskData) {
+                  af.exploredSprite.visible = true;
+                  af.exploredSprite.alpha = 1;
+                  af.exploredSprite.tint = EXPLORED_ROOF_TINT;
+                  renderWorldMultiPolygonInMapLocal(
+                    af.exploredMaskGfx,
+                    maskData.exploredOnlyMask,
+                    mapEntity
+                  );
+                } else {
+                  af.exploredSprite.visible = false;
+                  af.exploredMaskGfx.clear();
+                }
+
+                if (hasVisible && maskData) {
+                  af.visibleGroup.visible = true;
+                  af.visibleSprite.visible = true;
+                  af.visibleSprite.alpha = 1;
+                  af.visibleSprite.tint = 0xffffff;
+                  renderWorldMultiPolygonInMapLocal(
+                    af.visibleMaskGfx,
+                    maskData.visibleMask,
+                    mapEntity
+                  );
+                } else {
+                  af.visibleGroup.visible = false;
+                  af.visibleMaskGfx.clear();
+                }
               }
             } else if (rt.aboveFog) {
-              rt.aboveFog.group.visible = false;
-              rt.aboveFog.visibleGroup.visible = false;
-              rt.aboveFog.exploredSprite.visible = false;
-              rt.aboveFog.visibleMaskGfx.clear();
-              rt.aboveFog.exploredMaskGfx.clear();
-              rt.aboveFog.dimMaskGfx.clear();
+              if (rt.aboveFog.lastMaskSig !== visSignature) {
+                rt.aboveFog.lastMaskSig = visSignature;
+                rebuiltAnyMaskThisSync = true;
+                rt.aboveFog.group.visible = false;
+                rt.aboveFog.visibleGroup.visible = false;
+                rt.aboveFog.exploredSprite.visible = false;
+                rt.aboveFog.visibleMaskGfx.clear();
+                rt.aboveFog.exploredMaskGfx.clear();
+              } else {
+                rt.aboveFog.group.visible = false;
+              }
             }
           }
         } else {
@@ -1795,6 +1929,25 @@ export class RoofsLayer extends Container {
           }
         }
       }
+    }
+
+    // Actualizar la capa compartida de penumbra (una sola para todos los tejados, solo cuando cambia la firma)
+    if (applyPlayerFog && this.aboveFogLayer) {
+      this.syncSharedDimOverlay(
+        visSignature,
+        collectedVisibleMasksForDim,
+        revealed,
+        collectedVisionSourcesForDim
+      );
+    } else if (this.sharedDimOverlay) {
+      this.sharedDimOverlay.container.visible = false;
+      this.sharedDimOverlay.container.filters = null;
+      this.sharedDimOverlay.filterActive = false;
+      this.sharedDimOverlay.lastSig = '';
+    }
+
+    if (rebuiltAnyMaskThisSync) {
+      this.maskRebuildCount++;
     }
 
     // Limpiar sprites de tejados eliminados
@@ -1871,5 +2024,14 @@ export class RoofsLayer extends Container {
       }
     }
     this.aboveFogMapContainers.clear();
+    if (this.sharedDimOverlay) {
+      try {
+        this.sharedDimOverlay.container.parent?.removeChild(this.sharedDimOverlay.container);
+        this.sharedDimOverlay.container.destroy({ children: true });
+      } catch {
+        // ignore
+      }
+      this.sharedDimOverlay = null;
+    }
   }
 }

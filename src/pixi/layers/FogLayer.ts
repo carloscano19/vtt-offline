@@ -11,6 +11,16 @@ const FOG_COLOR = 0x020617;
 const EXPLORED_ALPHA = 0.65;
 const DIM_ALPHA = 0.50;
 
+/** Hash numérico rápido de vértices de un polígono (evita falsos aciertos de caché si cambia la forma con igual nº de vértices). */
+function hashPolygonPoints(poly?: readonly { x: number; y: number }[]): number {
+  if (!poly || poly.length === 0) return 0;
+  let h = poly.length | 0;
+  for (let i = 0; i < poly.length; i++) {
+    h = ((h * 31) ^ (Math.round(poly[i].x) * 73856093) ^ (Math.round(poly[i].y) * 19349663)) | 0;
+  }
+  return h;
+}
+
 /**
  * Capa de niebla de guerra. Utiliza regiones calculadas mediante álgebra booleana de polígonos
  * (polygon-clipping), de forma que visibleBright, visibleDim, exploradoNoVisible y noExplorado son completamente
@@ -128,13 +138,13 @@ export class FogLayer extends Container {
     const visKey = visibilities
       .map(
         (v) =>
-          `${v.tokenId}:${Math.round(v.center.x)}:${Math.round(v.center.y)}:${v.brightPolygon?.length || 0}:${v.totalPolygon?.length || 0}:${v.shape || 'circle'}:${v.coneAngle || 60}:${v.directionOffset || 0}:${Math.round((v.rotation || 0) * 100) / 100}`
+          `${v.tokenId}:${Math.round(v.center.x)}:${Math.round(v.center.y)}:${hashPolygonPoints(v.brightPolygon)}:${hashPolygonPoints(v.totalPolygon)}:${v.shape || 'circle'}:${v.coneAngle || 60}:${v.directionOffset || 0}:${Math.round((v.rotation || 0) * 100) / 100}`
       )
       .join('|');
     const lightsKey = lights
       .map(
         (l) =>
-          `${l.lightId}:${Math.round(l.center?.x || 0)}:${Math.round(l.center?.y || 0)}:${l.brightPolygon?.length || 0}:${l.totalPolygon?.length || 0}:${l.shape || 'circle'}:${l.coneAngle || 60}:${l.directionOffset || 0}:${Math.round((l.rotation || 0) * 100) / 100}`
+          `${l.lightId}:${Math.round(l.center?.x || 0)}:${Math.round(l.center?.y || 0)}:${hashPolygonPoints(l.brightPolygon)}:${hashPolygonPoints(l.totalPolygon)}:${l.shape || 'circle'}:${l.coneAngle || 60}:${l.directionOffset || 0}:${Math.round((l.rotation || 0) * 100) / 100}`
       )
       .join('|');
     const key = `${exploredSignature(explored)}#${exploredSignature(revealed)}#${rememberExplored}#${showFarLightsInLoS}#${visKey}#${lightsKey}#${Math.round(bx)},${Math.round(by)},${Math.round(bw)},${Math.round(bh)}`;

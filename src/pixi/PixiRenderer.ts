@@ -546,12 +546,15 @@ export class PixiRenderer {
           }
         }
 
+        let doorVisionChanged = false;
         if (this.lastEntities && this.lastGridSize) {
-          this.doorsLayer?.update(
-            this.lastEntities,
-            this.isMaster ? this.lastSelectedIds : [],
-            this.lastGridSize,
-            deltaSec
+          doorVisionChanged = Boolean(
+            this.doorsLayer?.update(
+              this.lastEntities,
+              this.isMaster ? this.lastSelectedIds : [],
+              this.lastGridSize,
+              deltaSec
+            )
           );
         }
 
@@ -559,67 +562,23 @@ export class PixiRenderer {
           this.tokensLayer?.tick(deltaSec);
         }
 
-        // Recálculo de visión limitado a como mucho 10 veces por segundo para cruces giratorias activas
+        // Recálculo de visión al completarse la apertura/cierre de una puerta (sin necesidad de volver a seleccionar el PJ)
+        // o limitado a 10 Hz para cruces giratorias activas.
         const hasSpinningCross = this.lastEntities?.some(
           (e) => e.type === 'effect' && e.effect?.preset === 'cross_revolving_door' && !e.effect.crossPaused
         );
 
-        if (hasSpinningCross && this.lastEntities && this.lastCamera && this.app && this.app.renderer) {
+        let shouldRecomputeDynamicVision = doorVisionChanged;
+        if (!shouldRecomputeDynamicVision && hasSpinningCross) {
           this.crossVisionThrottleTimer += deltaSec;
-          // Como mucho 10 veces por segundo (cada 100 ms)
           if (this.crossVisionThrottleTimer >= 0.1) {
             this.crossVisionThrottleTimer = 0;
-            const currentGrid = this.lastGridSize || 70;
-            const visibilities = visionManager.getTokensVisibility(this.lastEntities, currentGrid);
-            const lights = lightManager.getLightsVisibility(this.lastEntities, currentGrid);
-            this.lastVisibilities = visibilities;
-            this.lastLights = lights;
-            this.roofsLayer?.syncEntities(
-              this.lastEntities,
-              visibilities,
-              currentGrid,
-              this.lastIsPlayerPreview,
-              this.isMaster ? this.lastMasterRoofViewMode : 'opaque',
-              {
-                fogEnabled: this.lastFogEnabled,
-                explored: this.lastFogExplored,
-                revealed: this.lastFogRevealed,
-                rememberExplored: this.lastRememberExplored
-              }
-            );
-
-            if (this.lastAmbient && this.lastWorldBounds) {
-              this.ambientLayer?.update(
-                this.lastAmbient,
-                lights,
-                this.lastWorldBounds,
-                deltaSec,
-                visibilities
-              );
-            }
-
-            if (this.lastWorldBounds && this.fogLayer) {
-              const isPlayerPrev = this.lastIsPlayerPreview ?? false;
-              const fogEn = this.lastFogEnabled ?? false;
-              this.fogLayer.update(
-                this.app.renderer as Renderer,
-                fogEn,
-                isPlayerPrev,
-                visibilities,
-                this.lastFogExplored ?? [],
-                this.lastWorldBounds,
-                currentGrid,
-                this.lastFogRevealed ?? [],
-                this.lastRememberExplored ?? false,
-                lights,
-                this.lastShowFarLightsInLoS ?? false
-              );
-            }
-
-            if (this.lastShowDebugOverlay && !this.lastIsPlayerPreview) {
-              this.debugVttLayer?.update(this.lastEntities, true);
-            }
+            shouldRecomputeDynamicVision = true;
           }
+        }
+
+        if (shouldRecomputeDynamicVision && this.lastEntities && this.lastCamera && this.app && this.app.renderer) {
+          this.recomputeVisionAndDependentLayers(deltaSec);
         }
       });
 
@@ -938,6 +897,122 @@ export class PixiRenderer {
     this.lastSyncOnlineRoomOpen = isRoomOpen;
     this.lastSyncScreenW = width;
     this.lastSyncScreenH = height;
+  }
+
+  /**
+   * Recalcula visión, luces, niebla, tejados, tokens, efectos y clima para TODOS los PJ
+   * cuando cambia una puerta animada (apertura/cierre) o una cruz giratoria, sin depender de qué ficha esté seleccionada.
+   */
+  private recomputeVisionAndDependentLayers(deltaSec: number): void {
+    if (!this.lastEntities || !this.lastCamera || !this.app || !this.app.renderer) return;
+    const currentGrid = this.lastGridSize || 70;
+    const width = this.app.screen.width;
+    const height = this.app.screen.height;
+    const isPlayerPrev = this.lastIsPlayerPreview ?? false;
+    const fogEn = this.lastFogEnabled ?? false;
+
+    const visibilities = visionManager.getTokensVisibility(this.lastEntities, currentGrid);
+    const lights = lightManager.getLightsVisibility(this.lastEntities, currentGrid);
+    this.lastVisibilities = visibilities;
+    this.lastLights = lights;
+
+    const fogBounds =
+      this.lastWorldBounds ??
+      (fogEn ? computeViewportWorldBounds(this.lastCamera, width, height) : null);
+
+    if (this.fogLayer) {
+      this.fogLayer.update(
+        this.app.renderer as Renderer,
+        fogEn,
+        isPlayerPrev,
+        visibilities,
+        this.lastFogExplored ?? [],
+        fogBounds,
+        currentGrid,
+        this.lastFogRevealed ?? [],
+        this.lastRememberExplored ?? false,
+        lights,
+        this.lastShowFarLightsInLoS ?? false
+      );
+    }
+
+    this.roofsLayer?.syncEntities(
+      this.lastEntities,
+      visibilities,
+      currentGrid,
+      isPlayerPrev,
+      this.isMaster ? this.lastMasterRoofViewMode : 'opaque',
+      {
+        fogEnabled: fogEn,
+        explored: this.lastFogExplored ?? [],
+        revealed: this.lastFogRevealed ?? [],
+        rememberExplored: this.lastRememberExplored ?? false
+      }
+    );
+
+    if (this.lastAmbient) {
+      this.ambientLayer?.update(
+        this.lastAmbient,
+        lights,
+        this.lastWorldBounds,
+        deltaSec,
+        visibilities
+      );
+    }
+
+    const visibleRegion = this.fogLayer?.getVisibleRegion();
+    this.tokensLayer?.syncEntities(
+      this.lastEntities,
+      this.lastSelectedIds,
+      visibilities,
+      isPlayerPrev,
+      fogEn,
+      currentGrid,
+      this.lastCamera.zoom,
+      visibleRegion
+    );
+    this.effectsLayer?.update(
+      this.lastEntities,
+      this.lastCamera,
+      width,
+      height,
+      deltaSec,
+      isPlayerPrev,
+      fogEn,
+      visibleRegion
+    );
+    this.statusEffectsLayer?.sync(
+      this.lastEntities,
+      visibilities,
+      isPlayerPrev,
+      fogEn,
+      currentGrid,
+      visibleRegion,
+      this.tokensLayer
+    );
+
+    if (this.lastWeather && isWeatherActive(this.lastWeather)) {
+      const clipWeatherToFog = fogEn && (!this.isMaster || isPlayerPrev);
+      this.weatherLayer?.update(
+        this.lastWeather,
+        this.lastCamera,
+        width,
+        height,
+        deltaSec,
+        clipWeatherToFog
+          ? {
+              clipToFog: true,
+              visibleRegion,
+              exploredRegion: this.lastFogExplored ?? [],
+              rememberExplored: this.lastRememberExplored ?? false
+            }
+          : undefined
+      );
+    }
+
+    if (this.lastShowDebugOverlay && !isPlayerPrev) {
+      this.debugVttLayer?.update(this.lastEntities, true);
+    }
   }
 
   public setMasterRoofViewMode(mode: MasterRoofViewMode): void {
