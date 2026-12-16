@@ -7,7 +7,12 @@ import {
   extractContentHashFromTags
 } from '../modules/storage/assetContentHash';
 import type { EditorAssetToolType, EditorMapRecord } from '../types/mapEditor';
-import type { TokenDtpStats, TokenVision } from '../types/entity';
+import type {
+  EntityChromaKey,
+  EntityFilters,
+  TokenDtpStats,
+  TokenVision
+} from '../types/entity';
 
 export type { EditorAssetToolType, EditorMapRecord };
 
@@ -21,6 +26,12 @@ export interface PlayerCharacterTemplateRecord {
   ppMax: number;
   arrows: number;
   coins: number;
+  /** Tamaño de la ficha en casillas (por defecto 1). Se adapta automáticamente al pixelsPerGrid de cada mapa. */
+  sizeInCells?: number;
+  chromaKey?: EntityChromaKey;
+  showRing?: boolean;
+  showRingCustom?: boolean;
+  filters?: EntityFilters;
   vision?: TokenVision;
   dtpExtra?: Partial<TokenDtpStats>;
   createdAt: number;

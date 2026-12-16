@@ -4,6 +4,7 @@ import {
   DEATH_CINEMATICS,
   DeathPreferences,
   DeathRemainsMode,
+  GraveVariantPreference,
   loadDeathPreferences,
   resolveDeathRemainsForEntity,
   saveDeathPreferences
@@ -164,6 +165,32 @@ export const DeathCinematicPopover: React.FC<DeathCinematicPopoverProps> = ({
               ))}
             </div>
           </div>
+          {prefs.enemyRemains === 'grave' && (
+            <div className="flex items-center justify-between gap-2 pl-2 text-[10px] text-slate-400">
+              <span className="shrink-0">Tipo de tumba</span>
+              <div className="flex items-center gap-0.5 bg-slate-950/80 border border-slate-700/80 rounded p-0.5">
+                {([
+                  ['cross', 'Cruz'],
+                  ['headstone', 'Lápida'],
+                  ['mixed', 'Variado']
+                ] as [GraveVariantPreference, string][]).map(([variant, lbl]) => (
+                  <button
+                    key={variant}
+                    type="button"
+                    onClick={() => updatePref({ enemyGraveVariant: variant })}
+                    aria-pressed={prefs.enemyGraveVariant === variant}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-semibold cursor-pointer transition-colors ${
+                      prefs.enemyGraveVariant === variant
+                        ? 'bg-rose-600/85 text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
             <span className="shrink-0">PJ</span>
             <div className="flex items-center gap-0.5 bg-slate-950/80 border border-slate-700/80 rounded p-0.5">
@@ -188,6 +215,32 @@ export const DeathCinematicPopover: React.FC<DeathCinematicPopoverProps> = ({
               ))}
             </div>
           </div>
+          {prefs.playerRemains === 'grave' && (
+            <div className="flex items-center justify-between gap-2 pl-2 text-[10px] text-slate-400">
+              <span className="shrink-0">Tipo de tumba</span>
+              <div className="flex items-center gap-0.5 bg-slate-950/80 border border-slate-700/80 rounded p-0.5">
+                {([
+                  ['cross', 'Cruz'],
+                  ['headstone', 'Lápida'],
+                  ['mixed', 'Variado']
+                ] as [GraveVariantPreference, string][]).map(([variant, lbl]) => (
+                  <button
+                    key={variant}
+                    type="button"
+                    onClick={() => updatePref({ playerGraveVariant: variant })}
+                    aria-pressed={prefs.playerGraveVariant === variant}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-semibold cursor-pointer transition-colors ${
+                      prefs.playerGraveVariant === variant
+                        ? 'bg-sky-600/85 text-white'
+                        : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
         <label className="flex items-center justify-between gap-2 text-[11px] text-slate-300 cursor-pointer hover:text-white">
           <span>Temblor de cámara</span>

@@ -19,7 +19,7 @@ import { getMediaDimensions, persistAssetDimensions } from '../utils/mediaDimens
 import { cleanTokenName } from '../utils/tokenName';
 import { findBestiaryMatchForTokenName, loadBestiary } from '../modules/dtp/bestiaryService';
 import {
-  createTokenEntityFromPlayerTemplate,
+  placePlayerCharacterTemplateOnBoard,
   type PlayerCharacterTemplate
 } from '../modules/party/playerCharactersService';
 import { FastActionBar } from '../ui/master/components/FastActionBar';
@@ -2001,10 +2001,10 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
         const localMouse = getLocalPointer(e);
         let worldPos = screenToWorld(localMouse, camera, width, height);
         const currentGridSize = game.grid.size || 70;
-        if (game.grid.snapToGrid && currentGridSize > 0) {
-          worldPos = snapPointToGrid(worldPos, currentGridSize);
-        }
-        const newPj = createTokenEntityFromPlayerTemplate(tpl, worldPos);
+        const newPj = await placePlayerCharacterTemplateOnBoard(tpl, worldPos, {
+          gridSize: currentGridSize,
+          snapToGridCellCenter: Boolean(game.grid.snapToGrid)
+        });
         addEntity(newPj);
         selectEntity(newPj.id);
         return;

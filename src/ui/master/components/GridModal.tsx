@@ -11,6 +11,7 @@ import { EyeDropperButton } from '../../common/EyeDropperButton';
 import {
   DeathPreferences,
   DeathRemainsMode,
+  GraveVariantPreference,
   loadDeathPreferences,
   saveDeathPreferences
 } from '../../../modules/combat/deathCinematics';
@@ -306,6 +307,32 @@ export const GridModal: React.FC<GridModalProps> = ({ isOpen, onClose }) => {
                 ))}
               </div>
             </div>
+            {deathPrefs.enemyRemains === 'grave' && (
+              <div className="flex items-center justify-between gap-2 pl-3 text-[10px] text-slate-400">
+                <span>Tipo de tumba</span>
+                <div className="flex items-center gap-0.5 bg-slate-950/80 border border-slate-700/80 rounded p-0.5">
+                  {([
+                    ['cross', 'Cruz'],
+                    ['headstone', 'Lápida'],
+                    ['mixed', 'Variado']
+                  ] as [GraveVariantPreference, string][]).map(([variant, lbl]) => (
+                    <button
+                      key={variant}
+                      type="button"
+                      onClick={() => updateDeathPrefs({ enemyGraveVariant: variant })}
+                      aria-pressed={deathPrefs.enemyGraveVariant === variant}
+                      className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer transition-colors ${
+                        deathPrefs.enemyGraveVariant === variant
+                          ? 'bg-rose-600/85 text-white'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="flex items-center justify-between gap-2 text-[11px] text-slate-300">
               <span>PJ</span>
               <div className="flex items-center gap-0.5 bg-slate-950/80 border border-slate-700/80 rounded p-0.5">
@@ -330,6 +357,32 @@ export const GridModal: React.FC<GridModalProps> = ({ isOpen, onClose }) => {
                 ))}
               </div>
             </div>
+            {deathPrefs.playerRemains === 'grave' && (
+              <div className="flex items-center justify-between gap-2 pl-3 text-[10px] text-slate-400">
+                <span>Tipo de tumba</span>
+                <div className="flex items-center gap-0.5 bg-slate-950/80 border border-slate-700/80 rounded p-0.5">
+                  {([
+                    ['cross', 'Cruz'],
+                    ['headstone', 'Lápida'],
+                    ['mixed', 'Variado']
+                  ] as [GraveVariantPreference, string][]).map(([variant, lbl]) => (
+                    <button
+                      key={variant}
+                      type="button"
+                      onClick={() => updateDeathPrefs({ playerGraveVariant: variant })}
+                      aria-pressed={deathPrefs.playerGraveVariant === variant}
+                      className={`px-2 py-0.5 rounded text-[10px] font-semibold cursor-pointer transition-colors ${
+                        deathPrefs.playerGraveVariant === variant
+                          ? 'bg-sky-600/85 text-white'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
 

@@ -21,7 +21,7 @@ import {
 import { useGameStore } from '../../../../stores/useGameStore';
 import { useUIStore } from '../../../../stores/useUIStore';
 import {
-  buildPlayerCharacterTemplateFromEntity,
+  buildPlayerCharacterTemplateFromBoardEntity,
   listPlayerCharacters,
   savePlayerCharacterTemplate
 } from '../../../../modules/party/playerCharactersService';
@@ -977,7 +977,11 @@ export const DtpCombatSidebar: React.FC = () => {
                                 (pj.assetId
                                   ? templates.find((t) => t.assetId === pj.assetId)
                                   : undefined);
-                              const tpl = buildPlayerCharacterTemplateFromEntity(pj, existing);
+                              const tpl = await buildPlayerCharacterTemplateFromBoardEntity(
+                                pj,
+                                useGameStore.getState().game.grid.size || 70,
+                                existing
+                              );
                               const res = await savePlayerCharacterTemplate(tpl);
                               addToast(
                                 existing

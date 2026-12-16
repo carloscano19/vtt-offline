@@ -8,11 +8,12 @@
  *   a local y devuelve `cloudTableMissing: true` para mostrar un aviso sin romper nada.
  */
 
-import { db, type PlayerCharacterTemplateRecord } from '../../db/dexie';
-import type { Entity, TokenDtpStats, TokenVision } from '../../types/entity';
+import { db, getAsset, type PlayerCharacterTemplateRecord } from '../../db/dexie';
+import type { Entity, EntityChromaKey, EntityFilters, TokenDtpStats, TokenVision } from '../../types/entity';
 import { supabase as defaultSupabaseClient } from '../supabase/supabaseClient';
 import { authManager } from '../auth/authManager';
 import { createDefaultTokenDtp, normalizeTokenDtp } from '../dtp/tokenDtpHelpers';
+import { getMediaDimensions, persistAssetDimensions } from '../../utils/mediaDimensions';
 
 export type PlayerCharacterTemplate = PlayerCharacterTemplateRecord;
 
@@ -66,12 +67,20 @@ function toNonNegInt(val: unknown, fallback = 0): number {
   return Number.isFinite(n) ? Math.max(0, Math.round(n)) : fallback;
 }
 
+function toOptionalSizeInCells(val: unknown): number | undefined {
+  if (val === undefined || val === null || val === '') return undefined;
+  const n = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  return Math.max(0.25, Math.min(10, Math.round(n * 100) / 100));
+}
+
 function normalizeTemplate(raw: Partial<PlayerCharacterTemplate>): PlayerCharacterTemplate {
   const now = Date.now();
   const pvMax = Math.max(1, toNonNegInt(raw.pvMax, 30));
   const pvCurrent = Math.min(pvMax, toNonNegInt(raw.pvCurrent, pvMax));
   const ppMax = toNonNegInt(raw.ppMax, 0);
   const ppCurrent = ppMax > 0 ? Math.min(ppMax, toNonNegInt(raw.ppCurrent, ppMax)) : 0;
+  const sizeInCells = toOptionalSizeInCells(raw.sizeInCells);
   return {
     id:
       typeof raw.id === 'string' && raw.id.trim().length > 0
@@ -85,6 +94,11 @@ function normalizeTemplate(raw: Partial<PlayerCharacterTemplate>): PlayerCharact
     ppMax,
     arrows: toNonNegInt(raw.arrows, 0),
     coins: toNonNegInt(raw.coins, 0),
+    ...(sizeInCells !== undefined ? { sizeInCells } : {}),
+    ...(raw.chromaKey ? { chromaKey: { ...raw.chromaKey } } : {}),
+    ...(typeof raw.showRing === 'boolean' ? { showRing: raw.showRing } : {}),
+    ...(typeof raw.showRingCustom === 'boolean' ? { showRingCustom: raw.showRingCustom } : {}),
+    ...(raw.filters ? { filters: { ...raw.filters } } : {}),
     vision: raw.vision ? { ...raw.vision } : undefined,
     dtpExtra: raw.dtpExtra ? { ...raw.dtpExtra } : undefined,
     createdAt: typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt) ? raw.createdAt : now,
@@ -97,6 +111,21 @@ function rowToTemplate(row: Record<string, unknown>): PlayerCharacterTemplate {
     typeof row.created_at === 'string' ? Date.parse(row.created_at) : Number(row.created_at);
   const updatedMs =
     typeof row.updated_at === 'string' ? Date.parse(row.updated_at) : Number(row.updated_at);
+  const rawExtra = (row.dtp_extra as Record<string, unknown> | null) || null;
+  const visualMeta = rawExtra && typeof rawExtra._tokenVisual === 'object' && rawExtra._tokenVisual
+    ? (rawExtra._tokenVisual as {
+        sizeInCells?: number;
+        chromaKey?: EntityChromaKey;
+        showRing?: boolean;
+        showRingCustom?: boolean;
+        filters?: EntityFilters;
+      })
+    : undefined;
+  let cleanDtpExtra: Partial<TokenDtpStats> | undefined;
+  if (rawExtra) {
+    const { _tokenVisual: _ignored, ...rest } = rawExtra;
+    cleanDtpExtra = Object.keys(rest).length > 0 ? (rest as Partial<TokenDtpStats>) : undefined;
+  }
   return normalizeTemplate({
     id: String(row.id || ''),
     name: String(row.name || 'Héroe'),
@@ -107,14 +136,34 @@ function rowToTemplate(row: Record<string, unknown>): PlayerCharacterTemplate {
     ppMax: Number(row.pp_max),
     arrows: Number(row.arrows),
     coins: Number(row.coins),
+    sizeInCells: visualMeta?.sizeInCells,
+    chromaKey: visualMeta?.chromaKey,
+    showRing: visualMeta?.showRing,
+    showRingCustom: visualMeta?.showRingCustom,
+    filters: visualMeta?.filters,
     vision: (row.vision as TokenVision | null) || undefined,
-    dtpExtra: (row.dtp_extra as Partial<TokenDtpStats> | null) || undefined,
+    dtpExtra: cleanDtpExtra,
     createdAt: Number.isFinite(createdMs) ? createdMs : Date.now(),
     updatedAt: Number.isFinite(updatedMs) ? updatedMs : Date.now()
   });
 }
 
 function templateToRow(tpl: PlayerCharacterTemplate, userId?: string | null) {
+  const tokenVisual: Record<string, unknown> = {};
+  if (tpl.sizeInCells !== undefined) tokenVisual.sizeInCells = tpl.sizeInCells;
+  if (tpl.chromaKey) tokenVisual.chromaKey = tpl.chromaKey;
+  if (typeof tpl.showRing === 'boolean') tokenVisual.showRing = tpl.showRing;
+  if (typeof tpl.showRingCustom === 'boolean') tokenVisual.showRingCustom = tpl.showRingCustom;
+  if (tpl.filters) tokenVisual.filters = tpl.filters;
+
+  const packedExtra: Record<string, unknown> | null =
+    tpl.dtpExtra || Object.keys(tokenVisual).length > 0
+      ? {
+          ...(tpl.dtpExtra || {}),
+          ...(Object.keys(tokenVisual).length > 0 ? { _tokenVisual: tokenVisual } : {})
+        }
+      : null;
+
   return {
     id: tpl.id,
     ...(userId ? { user_id: userId } : {}),
@@ -127,7 +176,7 @@ function templateToRow(tpl: PlayerCharacterTemplate, userId?: string | null) {
     arrows: tpl.arrows,
     coins: tpl.coins,
     vision: tpl.vision ?? null,
-    dtp_extra: tpl.dtpExtra ?? null,
+    dtp_extra: packedExtra,
     updated_at: new Date(tpl.updatedAt).toISOString()
   };
 }
@@ -253,12 +302,55 @@ export async function deletePlayerCharacterTemplate(
   return { cloudTableMissing };
 }
 
+async function resolveAssetDimensions(
+  assetId?: string
+): Promise<{ width: number; height: number } | undefined> {
+  if (!assetId) return undefined;
+  try {
+    const asset = await getAsset(assetId);
+    if (!asset) return undefined;
+    if (asset.width && asset.height && asset.width > 0 && asset.height > 0) {
+      return { width: asset.width, height: asset.height };
+    }
+    if (asset.blob) {
+      const dims = await getMediaDimensions(asset.blob);
+      if (dims && dims.width > 0 && dims.height > 0) {
+        persistAssetDimensions(asset.id, dims.width, dims.height);
+        return dims;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return undefined;
+}
+
+/**
+ * Calcula el tamaño en casillas de una ficha del tablero a partir de su escala y las dimensiones del asset.
+ */
+export function computeTokenSizeInCells(
+  entity: Pick<Entity, 'scaleX' | 'scaleY'>,
+  gridSize: number,
+  assetDimensions?: { width: number; height: number }
+): number {
+  const safeGrid = gridSize > 0 ? gridSize : 70;
+  const maxDim = assetDimensions
+    ? Math.max(assetDimensions.width || 0, assetDimensions.height || 0)
+    : 0;
+  if (maxDim <= 0) return 1;
+  const scale = Math.max(Math.abs(entity.scaleX || 0), Math.abs(entity.scaleY || 0));
+  if (scale <= 0) return 1;
+  const cells = (maxDim * scale) / safeGrid;
+  return toOptionalSizeInCells(cells) ?? 1;
+}
+
 /**
  * Construye (o actualiza) una plantilla de "Personajes del grupo" a partir de una ficha PJ del tablero.
  */
 export function buildPlayerCharacterTemplateFromEntity(
   entity: Entity,
-  existingTemplate?: PlayerCharacterTemplate
+  existingTemplate?: PlayerCharacterTemplate,
+  options?: { gridSize?: number; assetDimensions?: { width: number; height: number } }
 ): PlayerCharacterTemplate {
   const dtp = entity.dtp ? normalizeTokenDtp(entity.dtp) : createDefaultTokenDtp('jugador');
   const pvMax = Math.max(1, dtp?.pvMax ?? 30);
@@ -280,6 +372,11 @@ export function buildPlayerCharacterTemplateFromEntity(
       }
     : existingTemplate?.dtpExtra;
 
+  const computedSizeInCells =
+    options?.assetDimensions && options.gridSize
+      ? computeTokenSizeInCells(entity, options.gridSize, options.assetDimensions)
+      : existingTemplate?.sizeInCells ?? 1;
+
   return normalizeTemplate({
     id: existingTemplate?.id,
     createdAt: existingTemplate?.createdAt,
@@ -291,6 +388,12 @@ export function buildPlayerCharacterTemplateFromEntity(
     ppMax,
     arrows: dtp?.arrows ?? existingTemplate?.arrows ?? 0,
     coins: dtp?.coins ?? existingTemplate?.coins ?? 0,
+    sizeInCells: computedSizeInCells,
+    chromaKey: entity.chromaKey ? { ...entity.chromaKey } : existingTemplate?.chromaKey,
+    showRing: entity.showRing !== undefined ? entity.showRing : existingTemplate?.showRing,
+    showRingCustom:
+      entity.showRingCustom !== undefined ? entity.showRingCustom : existingTemplate?.showRingCustom,
+    filters: entity.filters ? { ...entity.filters } : existingTemplate?.filters,
     vision: entity.vision ? { ...entity.vision } : existingTemplate?.vision,
     dtpExtra,
     updatedAt: Date.now()
@@ -298,13 +401,50 @@ export function buildPlayerCharacterTemplateFromEntity(
 }
 
 /**
+ * Versión asíncrona que resuelve las dimensiones reales del asset en Dexie para guardar `sizeInCells` exacto.
+ */
+export async function buildPlayerCharacterTemplateFromBoardEntity(
+  entity: Entity,
+  gridSize: number,
+  existingTemplate?: PlayerCharacterTemplate
+): Promise<PlayerCharacterTemplate> {
+  const assetDimensions = await resolveAssetDimensions(entity.assetId);
+  return buildPlayerCharacterTemplateFromEntity(entity, existingTemplate, {
+    gridSize,
+    assetDimensions
+  });
+}
+
+/**
  * Crea una ficha lista para el tablero a partir de una plantilla de "Personajes del grupo":
- * siempre con bando `'jugador'`, PV/PP, flechas, monedas y visión configurados.
+ * - Tamaño exacto en casillas (`tpl.sizeInCells ?? 1`) escalado según `gridSize` y las dimensiones reales del asset (igual que una ficha creada desde la Biblioteca).
+ * - Preserva `chromaKey`, `showRing` y `filters` para el mismo recorte y marco que una ficha normal.
+ * - Siempre con bando `'jugador'`, PV/PP, flechas, monedas y visión configurados.
  */
 export function createTokenEntityFromPlayerTemplate(
   tpl: PlayerCharacterTemplate,
-  pos: { x: number; y: number }
+  pos: { x: number; y: number },
+  options?: {
+    gridSize?: number;
+    assetDimensions?: { width: number; height: number };
+    snapToGridCellCenter?: boolean;
+  }
 ): Entity {
+  const safeGrid = options?.gridSize && options.gridSize > 0 ? options.gridSize : 70;
+  const sizeInCells = toOptionalSizeInCells(tpl.sizeInCells) ?? 1;
+  const assetW = options?.assetDimensions?.width || safeGrid;
+  const assetH = options?.assetDimensions?.height || safeGrid;
+  const maxDim = Math.max(assetW, assetH);
+  const scale = maxDim > 0 ? (sizeInCells * safeGrid) / maxDim : 1;
+
+  let finalX = pos.x;
+  let finalY = pos.y;
+  if (options?.snapToGridCellCenter) {
+    const halfGrid = safeGrid / 2;
+    finalX = Math.floor(pos.x / safeGrid) * safeGrid + halfGrid;
+    finalY = Math.floor(pos.y / safeGrid) * safeGrid + halfGrid;
+  }
+
   const baseDtp = createDefaultTokenDtp('jugador');
   const mergedDtp: TokenDtpStats = {
     ...baseDtp,
@@ -332,18 +472,38 @@ export function createTokenEntityFromPlayerTemplate(
     name: tpl.name,
     assetId: tpl.assetId,
     side: 'jugador',
-    showRing: true,
-    x: pos.x,
-    y: pos.y,
-    scaleX: 1,
-    scaleY: 1,
+    showRing: tpl.showRing !== undefined ? tpl.showRing : true,
+    ...(tpl.showRingCustom !== undefined ? { showRingCustom: tpl.showRingCustom } : {}),
+    ...(tpl.chromaKey ? { chromaKey: { ...tpl.chromaKey } } : {}),
+    ...(tpl.filters ? { filters: { ...tpl.filters } } : {}),
+    x: finalX,
+    y: finalY,
+    scaleX: scale,
+    scaleY: scale,
     rotation: 0,
-    zIndex: 20,
+    zIndex: 10,
     visibleToPlayers: true,
     locked: false,
+    statuses: [],
     vision: tpl.vision ? { ...tpl.vision } : defaultVision,
     dtp: normalizeTokenDtp(mergedDtp) || mergedDtp
   };
+}
+
+/**
+ * Versión asíncrona para colocar una plantilla en el tablero leyendo las dimensiones reales del asset en Dexie.
+ */
+export async function placePlayerCharacterTemplateOnBoard(
+  tpl: PlayerCharacterTemplate,
+  pos: { x: number; y: number },
+  options: { gridSize: number; snapToGridCellCenter?: boolean }
+): Promise<Entity> {
+  const assetDimensions = await resolveAssetDimensions(tpl.assetId);
+  return createTokenEntityFromPlayerTemplate(tpl, pos, {
+    gridSize: options.gridSize,
+    assetDimensions,
+    snapToGridCellCenter: options.snapToGridCellCenter
+  });
 }
 
 /**

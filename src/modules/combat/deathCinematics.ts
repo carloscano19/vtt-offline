@@ -124,6 +124,7 @@ export const DEATH_CINEMATIC_MAP: Record<DeathCinematicType, DeathCinematicMeta>
 );
 
 export type DeathRemainsMode = 'blood' | 'grave' | 'none';
+export type GraveVariantPreference = 'cross' | 'headstone' | 'mixed';
 
 export interface DeathPreferences {
   removeToken: boolean;
@@ -133,23 +134,37 @@ export interface DeathPreferences {
   enemyRemains: DeathRemainsMode;
   /** Qué restos aparecen al morir un PJ (bando jugador): Sangre, Tumba o Nada. */
   playerRemains: DeathRemainsMode;
+  /** Tipo de tumba para enemigos cuando `enemyRemains === 'grave'`: Cruz, Lápida o Variado (por defecto). */
+  enemyGraveVariant: GraveVariantPreference;
+  /** Tipo de tumba para PJ cuando `playerRemains === 'grave'`: Cruz, Lápida o Variado (por defecto). */
+  playerGraveVariant: GraveVariantPreference;
   soundEnabled: boolean;
   cameraShake: boolean;
 }
 
 const PREFS_STORAGE_KEY = 'vtt_death_cinematic_prefs_v1';
+let memoryFallbackPrefs: DeathPreferences | null = null;
 
 const DEFAULT_DEATH_PREFS: DeathPreferences = {
   removeToken: true,
   leaveDecal: true,
   enemyRemains: 'blood',
   playerRemains: 'blood',
+  enemyGraveVariant: 'mixed',
+  playerGraveVariant: 'mixed',
   soundEnabled: true,
   cameraShake: true
 };
 
 function sanitizeRemainsMode(val: unknown, fallback: DeathRemainsMode): DeathRemainsMode {
   return val === 'blood' || val === 'grave' || val === 'none' ? val : fallback;
+}
+
+function sanitizeGraveVariantPreference(
+  val: unknown,
+  fallback: GraveVariantPreference = 'mixed'
+): GraveVariantPreference {
+  return val === 'cross' || val === 'headstone' || val === 'mixed' ? val : fallback;
 }
 
 export function isPlayerTokenEntity(entity: Pick<Entity, 'side'> | null | undefined): boolean {
@@ -169,6 +184,24 @@ export function resolveDeathRemainsForEntity(
   return isPlayerTokenEntity(entity) ? prefs.playerRemains : prefs.enemyRemains;
 }
 
+/**
+ * Resuelve la variante concreta de tumba (`'cross'` o `'headstone'`) según el bando de la ficha
+ * y la preferencia configurada (`'cross'` | `'headstone'` | `'mixed'`).
+ */
+export function resolveGraveVariantForEntity(
+  entity: Pick<Entity, 'id' | 'side'>,
+  prefs: Pick<DeathPreferences, 'enemyGraveVariant' | 'playerGraveVariant'>,
+  explicitVariant?: GraveVariantPreference
+): 'cross' | 'headstone' {
+  const pref =
+    explicitVariant ??
+    (isPlayerTokenEntity(entity) ? prefs.playerGraveVariant : prefs.enemyGraveVariant);
+  if (pref === 'cross' || pref === 'headstone') {
+    return pref;
+  }
+  return pickGraveVariantForEntityId(entity.id);
+}
+
 export function shouldReduceGraveAnimation(): boolean {
   if (typeof window === 'undefined') return false;
   try {
@@ -183,7 +216,7 @@ export function shouldReduceGraveAnimation(): boolean {
 
 export function loadDeathPreferences(): DeathPreferences {
   if (typeof window === 'undefined' || !window.localStorage) {
-    return { ...DEFAULT_DEATH_PREFS };
+    return memoryFallbackPrefs ? { ...memoryFallbackPrefs } : { ...DEFAULT_DEATH_PREFS };
   }
   try {
     const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
@@ -199,6 +232,8 @@ export function loadDeathPreferences(): DeathPreferences {
       leaveDecal: enemyRemains !== 'none' || playerRemains !== 'none',
       enemyRemains,
       playerRemains,
+      enemyGraveVariant: sanitizeGraveVariantPreference(parsed.enemyGraveVariant, 'mixed'),
+      playerGraveVariant: sanitizeGraveVariantPreference(parsed.playerGraveVariant, 'mixed'),
       soundEnabled: typeof parsed.soundEnabled === 'boolean' ? parsed.soundEnabled : DEFAULT_DEATH_PREFS.soundEnabled,
       cameraShake: typeof parsed.cameraShake === 'boolean' ? parsed.cameraShake : DEFAULT_DEATH_PREFS.cameraShake
     };
@@ -231,8 +266,17 @@ export function saveDeathPreferences(prefs: Partial<DeathPreferences>): DeathPre
     ...prefs,
     enemyRemains: nextEnemy,
     playerRemains: nextPlayer,
+    enemyGraveVariant: sanitizeGraveVariantPreference(
+      prefs.enemyGraveVariant ?? current.enemyGraveVariant,
+      'mixed'
+    ),
+    playerGraveVariant: sanitizeGraveVariantPreference(
+      prefs.playerGraveVariant ?? current.playerGraveVariant,
+      'mixed'
+    ),
     leaveDecal: nextEnemy !== 'none' || nextPlayer !== 'none'
   };
+  memoryFallbackPrefs = { ...merged };
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
       window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(merged));

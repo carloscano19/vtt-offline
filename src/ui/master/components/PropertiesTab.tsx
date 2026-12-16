@@ -1,7 +1,7 @@
 import React from 'react';
 import { useGameStore } from '../../../stores/useGameStore';
 import {
-  buildPlayerCharacterTemplateFromEntity,
+  buildPlayerCharacterTemplateFromBoardEntity,
   listPlayerCharacters,
   savePlayerCharacterTemplate
 } from '../../../modules/party/playerCharactersService';
@@ -563,7 +563,11 @@ export const PropertiesTab: React.FC = () => {
                   (selectedEntity.assetId
                     ? templates.find((t) => t.assetId === selectedEntity.assetId)
                     : undefined);
-                const tpl = buildPlayerCharacterTemplateFromEntity(selectedEntity, existing);
+                const tpl = await buildPlayerCharacterTemplateFromBoardEntity(
+                  selectedEntity,
+                  useGameStore.getState().game.grid.size || 70,
+                  existing
+                );
                 const res = await savePlayerCharacterTemplate(tpl);
                 useUIStore.getState().addToast(
                   existing

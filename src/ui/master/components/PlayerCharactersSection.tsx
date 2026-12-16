@@ -4,12 +4,12 @@ import { getAsset } from '../../../db/dexie';
 import { useGameStore } from '../../../stores/useGameStore';
 import { useUIStore } from '../../../stores/useUIStore';
 import {
-  buildPlayerCharacterTemplateFromEntity,
-  createTokenEntityFromPlayerTemplate,
+  buildPlayerCharacterTemplateFromBoardEntity,
   deletePlayerCharacterTemplate,
   findMatchingBoardPjForTemplate,
   listPlayerCharacters,
   onPlayerCharactersChanged,
+  placePlayerCharacterTemplateOnBoard,
   savePlayerCharacterTemplate,
   type PlayerCharacterTemplate
 } from '../../../modules/party/playerCharactersService';
@@ -70,6 +70,7 @@ export const PlayerCharactersSection: React.FC = () => {
 
   const entities = useGameStore((s) => s.game.entities);
   const masterCamera = useGameStore((s) => s.game.masterCamera);
+  const gridSize = useGameStore((s) => s.game.grid.size || 70);
   const addEntity = useGameStore((s) => s.addEntity);
   const selectEntity = useUIStore((s) => s.selectEntity);
   const addToast = useUIStore((s) => s.addToast);
@@ -87,11 +88,12 @@ export const PlayerCharactersSection: React.FC = () => {
     });
   }, [loadTemplates]);
 
-  const handlePlaceTemplate = (tpl: PlayerCharacterTemplate) => {
-    const entity = createTokenEntityFromPlayerTemplate(tpl, {
-      x: masterCamera.x,
-      y: masterCamera.y
-    });
+  const handlePlaceTemplate = async (tpl: PlayerCharacterTemplate) => {
+    const entity = await placePlayerCharacterTemplateOnBoard(
+      tpl,
+      { x: masterCamera.x, y: masterCamera.y },
+      { gridSize, snapToGridCellCenter: true }
+    );
     addEntity(entity);
     selectEntity(entity.id);
     addToast(`PJ colocado en el tablero: ${tpl.name}`, 'success', 2000);
@@ -103,7 +105,7 @@ export const PlayerCharactersSection: React.FC = () => {
       addToast(`No hay ninguna ficha de "${tpl.name}" en el tablero`, 'info', 2500);
       return;
     }
-    const updated = buildPlayerCharacterTemplateFromEntity(match, tpl);
+    const updated = await buildPlayerCharacterTemplateFromBoardEntity(match, gridSize, tpl);
     const res = await savePlayerCharacterTemplate(updated);
     setCloudTableMissing(res.cloudTableMissing);
     addToast(`Plantilla "${tpl.name}" actualizada desde el tablero`, 'success', 2200);
@@ -176,7 +178,7 @@ export const PlayerCharactersSection: React.FC = () => {
                     <div className="flex items-center gap-1 pt-0.5">
                       <button
                         type="button"
-                        onClick={() => handlePlaceTemplate(tpl)}
+                        onClick={() => void handlePlaceTemplate(tpl)}
                         className="flex-1 px-2 py-1 rounded bg-emerald-600/80 hover:bg-emerald-500 text-white text-[10px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
                       >
                         <Plus className="w-3 h-3" />

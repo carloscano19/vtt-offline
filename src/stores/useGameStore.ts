@@ -37,10 +37,12 @@ import {
 import {
   DEATH_CINEMATIC_MAP,
   DeathRemainsMode,
+  GraveVariantPreference,
   createDeathDecalEntity,
   createDeathGraveEntity,
   loadDeathPreferences,
   resolveDeathRemainsForEntity,
+  resolveGraveVariantForEntity,
   scheduleMasterDeathFinalizer,
   cancelAllPendingDeathFinalizers,
   playDeathCinematicSound
@@ -1770,10 +1772,17 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         options.remainsMode ?? (options.leaveDecal ? 'blood' : 'none');
 
       if (effectiveRemains === 'grave') {
+        const prefs = loadDeathPreferences();
+        const resolvedVariant = resolveGraveVariantForEntity(
+          targetEntity,
+          prefs,
+          (options as { graveVariant?: GraveVariantPreference }).graveVariant
+        );
         const grave = createDeathGraveEntity(
           targetEntity,
           state.game.grid.size || 70,
-          options.radius
+          options.radius,
+          resolvedVariant
         );
         nextEntities = [...nextEntities, grave];
       } else if (effectiveRemains === 'blood') {
