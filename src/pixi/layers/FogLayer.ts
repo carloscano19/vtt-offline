@@ -6,6 +6,7 @@ import { safeClip } from '../../modules/vision/safeClip';
 import { computeFogRegions } from '../../modules/vision/fogRegions';
 import { getDimRadialGradientTexture, getTintRadialGradientTexture, getConeTintGradientTexture } from '../utils/gradientTextures';
 import { DarknessInvertFilter } from '../filters/DarknessInvertFilter';
+import { performanceMonitor } from '../../modules/performance/performanceMonitor';
 
 const FOG_COLOR = 0x020617;
 const EXPLORED_ALPHA = 0.65;
@@ -150,6 +151,7 @@ export class FogLayer extends Container {
     const key = `${exploredSignature(explored)}#${exploredSignature(revealed)}#${rememberExplored}#${showFarLightsInLoS}#${visKey}#${lightsKey}#${Math.round(bx)},${Math.round(by)},${Math.round(bw)},${Math.round(bh)}`;
     if (key === this.lastKey) return;
     this.lastKey = key;
+    performanceMonitor.noteFrameWork('FogLayer');
 
     const regions = computeFogRegions(
       explored,

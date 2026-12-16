@@ -69,6 +69,12 @@ function normalizePartyStatus(raw: PartyMemberStatus[] | undefined): PartyMember
       clean.ppCurrent = ppCurrent;
       clean.ppMax = ppMax;
     }
+    if (typeof item.arrows === 'number' && Number.isFinite(item.arrows)) {
+      clean.arrows = Math.max(0, Math.round(item.arrows));
+    }
+    if (typeof item.coins === 'number' && Number.isFinite(item.coins)) {
+      clean.coins = Math.max(0, Math.round(item.coins));
+    }
     out.push(clean);
   }
   return out;
@@ -590,6 +596,10 @@ export function normalizeGameState(game: GameState): GameState {
       tokenNameVisibility: (game.tokenNameVisibility === 'all' || game.tokenNameVisibility === 'none')
         ? game.tokenNameVisibility
         : 'master_only',
+      playerRoofsMode:
+        game.playerRoofsMode === 'hide_all' || game.playerRoofsMode === 'show_all'
+          ? game.playerRoofsMode
+          : 'auto',
       tokenStatusPosition: game.tokenStatusPosition === 'above' ? 'above' : 'center',
       showPartyStatusToPlayers: game.showPartyStatusToPlayers !== false,
       statusAnimationsEnabled: game.statusAnimationsEnabled !== false,

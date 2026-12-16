@@ -173,6 +173,8 @@ export interface MapLight {
   rotation?: number;
 }
 
+export type RoofPlayerVisibilityMode = 'global' | 'revealed' | 'always_covered';
+
 export interface MapRoof {
   id: string;
   name?: string;
@@ -185,8 +187,15 @@ export interface MapRoof {
    * Nunca debe quedar poblado en el estado activo de la partida ni enviarse por Realtime.
    */
   image?: string;
-  /** Si el máster ocultó manualmente este tejado (sincronizado con jugadores/TV). */
+  /** Si el máster ocultó manualmente este tejado (legado, equivale a `playerVisibility: 'revealed'`). */
   manualHidden?: boolean;
+  /**
+   * Modo individual del tejado para jugadores (prevalece sobre `playerRoofsMode`):
+   * - `'global'` (por defecto): sigue el modo global.
+   * - `'revealed'`: los jugadores ven siempre el interior.
+   * - `'always_covered'`: no se quita aunque entren o vean dentro.
+   */
+  playerVisibility?: RoofPlayerVisibilityMode;
 }
 
 export interface MapData {
@@ -334,6 +343,10 @@ export interface TokenDtpStats {
   pvMax: number;
   ppCurrent?: number;
   ppMax?: number;
+  /** Flechas disponibles del PJ (entero ≥ 0, opcional). */
+  arrows?: number;
+  /** Monedas del PJ (entero ≥ 0, opcional). */
+  coins?: number;
   BO: number;
   BD: number;
   BL: number;

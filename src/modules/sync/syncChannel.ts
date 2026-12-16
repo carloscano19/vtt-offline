@@ -19,7 +19,14 @@ export type SyncMessage =
   | { type: 'DICE_ROLL_SYNC'; roll: DiceRollResult }
   | { type: 'ATTACK_ANIMATION'; event: AttackAnimationEvent }
   | { type: 'TURN_ENDED_NOTICE'; message: string }
-  | { type: 'TV_PERF_REPORT'; currentFps: number; avgFps: number; timestamp: number }
+  | {
+      type: 'TV_PERF_REPORT';
+      currentFps: number;
+      avgFps: number;
+      timestamp: number;
+      throttled?: boolean;
+      longFrames?: Array<{ timestamp: number; durationMs: number; cause: string; source: 'master' | 'tv' }>;
+    }
   | { type: 'MASTER_HELLO'; id: string }
   | { type: 'MASTER_PRESENT'; id: string }
   | { type: 'MASTER_TAKEOVER'; id: string }
@@ -69,7 +76,15 @@ class SyncManager {
   private diceRollListeners: Set<(roll: DiceRollResult) => void> = new Set();
   private attackAnimationListeners: Set<(event: AttackAnimationEvent) => void> = new Set();
   private turnEndedNoticeListeners: Set<(message: string) => void> = new Set();
-  private tvPerfListeners: Set<(report: { currentFps: number; avgFps: number; timestamp: number }) => void> = new Set();
+  private tvPerfListeners: Set<
+    (report: {
+      currentFps: number;
+      avgFps: number;
+      timestamp: number;
+      throttled?: boolean;
+      longFrames?: Array<{ timestamp: number; durationMs: number; cause: string; source: 'master' | 'tv' }>;
+    }) => void
+  > = new Set();
   private isDraggingActive = false;
 
   // Control de pestaña máster única
@@ -176,7 +191,9 @@ class SyncManager {
               listener({
                 currentFps: msg.currentFps,
                 avgFps: msg.avgFps,
-                timestamp: msg.timestamp
+                timestamp: msg.timestamp,
+                throttled: msg.throttled,
+                longFrames: msg.longFrames
               })
             );
             break;
@@ -518,13 +535,20 @@ class SyncManager {
     return () => this.turnEndedNoticeListeners.delete(callback);
   }
 
-  public sendTvPerfReport(currentFps: number, avgFps: number) {
+  public sendTvPerfReport(
+    currentFps: number,
+    avgFps: number,
+    throttled?: boolean,
+    longFrames?: Array<{ timestamp: number; durationMs: number; cause: string; source: 'master' | 'tv' }>
+  ) {
     if (this.channel) {
       try {
         this.channel.postMessage({
           type: 'TV_PERF_REPORT',
           currentFps,
           avgFps,
+          throttled: Boolean(throttled),
+          longFrames,
           timestamp: Date.now()
         });
       } catch {}
@@ -532,7 +556,13 @@ class SyncManager {
   }
 
   public onTvPerfReport(
-    callback: (report: { currentFps: number; avgFps: number; timestamp: number }) => void
+    callback: (report: {
+      currentFps: number;
+      avgFps: number;
+      timestamp: number;
+      throttled?: boolean;
+      longFrames?: Array<{ timestamp: number; durationMs: number; cause: string; source: 'master' | 'tv' }>;
+    }) => void
   ): () => void {
     this.tvPerfListeners.add(callback);
     return () => this.tvPerfListeners.delete(callback);

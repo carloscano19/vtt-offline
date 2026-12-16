@@ -165,6 +165,9 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
   const setFollowMasterCamera = useGameStore((s) => s.setFollowMasterCamera);
   const setFogConfig = useGameStore((s) => s.setFogConfig);
   const resetFogExploration = useGameStore((s) => s.resetFogExploration);
+  const revealAllMapSnapshot = useGameStore((s) => s.revealAllMapSnapshot);
+  const revealAllMap = useGameStore((s) => s.revealAllMap);
+  const undoRevealAllMap = useGameStore((s) => s.undoRevealAllMap);
   const setAmbientConfig = useGameStore((s) => s.setAmbientConfig);
   const setWeatherConfig = useGameStore((s) => s.setWeatherConfig);
   const nextTurn = useGameStore((s) => s.nextTurn);
@@ -932,6 +935,35 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
                   {isPlayerPreviewMode ? 'ACTIVA' : 'NORMAL'}
                 </span>
               </button>
+
+              {/* Revelar todo el mapa / Deshacer revelado */}
+              {revealAllMapSnapshot ? (
+                <button
+                  onClick={() => {
+                    undoRevealAllMap();
+                    addToast('Revelado deshecho: niebla y tejados restaurados', 'info', 2500);
+                    setShowFogMenu(false);
+                  }}
+                  className="w-full p-2 rounded flex items-center justify-center gap-2 border bg-amber-600/25 hover:bg-amber-600/40 border-amber-500 text-amber-200 font-semibold transition-all cursor-pointer"
+                  title="Restaura exactamente la niebla, el explorado y los modos de tejado anteriores"
+                >
+                  <Undo2 className="w-4 h-4 text-amber-300" />
+                  <span>Deshacer revelado</span>
+                </button>
+              ) : (
+                <button
+                  onClick={() => {
+                    revealAllMap();
+                    addToast('Mapa revelado: niebla desactivada y todos los tejados ocultos', 'info', 2800);
+                    setShowFogMenu(false);
+                  }}
+                  className="w-full p-2 rounded flex items-center justify-center gap-2 border bg-emerald-950/60 hover:bg-emerald-900/70 border-emerald-600/60 text-emerald-200 font-semibold transition-all cursor-pointer"
+                  title="Quita la niebla y oculta todos los tejados para los jugadores de golpe (puedes deshacerlo)"
+                >
+                  <Eye className="w-4 h-4 text-emerald-400" />
+                  <span>Revelar todo el mapa</span>
+                </button>
+              )}
 
               {/* Reiniciar niebla */}
               <button

@@ -860,6 +860,107 @@ export const DtpCombatSidebar: React.FC = () => {
                               </div>
                             )}
                           </div>
+
+                          {/* Flechas y monedas rápidas (PJ) */}
+                          <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-800/70">
+                            <div className="flex items-center justify-between gap-1 bg-slate-900/70 border border-slate-800 rounded-md px-1.5 py-1">
+                              <span className="text-xs select-none" title="Flechas">🏹</span>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  aria-label={`Restar flecha a ${pj.name}`}
+                                  onClick={() =>
+                                    patchTokenDtp(pj.id, {
+                                      arrows: Math.max(0, (dtp?.arrows ?? 0) - 1)
+                                    })
+                                  }
+                                  className="w-6 h-6 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer"
+                                >
+                                  −
+                                </button>
+                                <input
+                                  type="number"
+                                  aria-label={`Flechas de ${pj.name}`}
+                                  min={0}
+                                  placeholder="—"
+                                  value={dtp?.arrows ?? ''}
+                                  onChange={(e) => {
+                                    const raw = e.target.value.trim();
+                                    if (raw === '') {
+                                      patchTokenDtp(pj.id, { arrows: undefined });
+                                    } else {
+                                      const n = parseInt(raw, 10);
+                                      if (Number.isFinite(n)) {
+                                        patchTokenDtp(pj.id, { arrows: Math.max(0, n) });
+                                      }
+                                    }
+                                  }}
+                                  className="w-11 h-6 bg-slate-950 border border-slate-700 rounded text-center text-xs font-mono text-amber-200 focus:outline-none focus:border-amber-400"
+                                />
+                                <button
+                                  type="button"
+                                  aria-label={`Sumar flecha a ${pj.name}`}
+                                  onClick={() =>
+                                    patchTokenDtp(pj.id, {
+                                      arrows: Math.max(0, (dtp?.arrows ?? 0) + 1)
+                                    })
+                                  }
+                                  className="w-6 h-6 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer"
+                                >
+                                  +
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-between gap-1 bg-slate-900/70 border border-slate-800 rounded-md px-1.5 py-1">
+                              <span className="text-xs select-none" title="Monedas">🪙</span>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  aria-label={`Restar moneda a ${pj.name}`}
+                                  onClick={() =>
+                                    patchTokenDtp(pj.id, {
+                                      coins: Math.max(0, (dtp?.coins ?? 0) - 1)
+                                    })
+                                  }
+                                  className="w-6 h-6 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer"
+                                >
+                                  −
+                                </button>
+                                <input
+                                  type="number"
+                                  aria-label={`Monedas de ${pj.name}`}
+                                  min={0}
+                                  placeholder="—"
+                                  value={dtp?.coins ?? ''}
+                                  onChange={(e) => {
+                                    const raw = e.target.value.trim();
+                                    if (raw === '') {
+                                      patchTokenDtp(pj.id, { coins: undefined });
+                                    } else {
+                                      const n = parseInt(raw, 10);
+                                      if (Number.isFinite(n)) {
+                                        patchTokenDtp(pj.id, { coins: Math.max(0, n) });
+                                      }
+                                    }
+                                  }}
+                                  className="w-11 h-6 bg-slate-950 border border-slate-700 rounded text-center text-xs font-mono text-yellow-200 focus:outline-none focus:border-yellow-400"
+                                />
+                                <button
+                                  type="button"
+                                  aria-label={`Sumar moneda a ${pj.name}`}
+                                  onClick={() =>
+                                    patchTokenDtp(pj.id, {
+                                      coins: Math.max(0, (dtp?.coins ?? 0) + 1)
+                                    })
+                                  }
+                                  className="w-6 h-6 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold cursor-pointer"
+                                >
+                                  +
+                                </button>
+                              </div>
+                            </div>
+                          </div>
                         </div>
                       )}
 

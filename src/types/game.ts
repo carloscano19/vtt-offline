@@ -124,7 +124,10 @@ export interface TokenSpotlightState {
   relativeRotation?: 0 | 90 | 180 | 270;
 }
 
-/** Resumen estrictamente filtrado para mostrar PV/PP de los PJ visibles a TV y jugadores remotos. */
+/** Modo global de visibilidad de tejados para los jugadores (sincronizado con TV y remotos, guardado en la partida). */
+export type PlayerRoofsMode = 'auto' | 'hide_all' | 'show_all';
+
+/** Resumen estrictamente filtrado para mostrar PV/PP (y opcionalmente flechas/monedas) de los PJ visibles a TV y jugadores remotos. */
 export interface PartyMemberStatus {
   id: string;
   name: string;
@@ -133,6 +136,8 @@ export interface PartyMemberStatus {
   pvMax: number;
   ppCurrent?: number;
   ppMax?: number;
+  arrows?: number;
+  coins?: number;
 }
 
 export type DeathCinematicType =
@@ -181,6 +186,8 @@ export interface GameState {
   tokenStatusPosition?: TokenStatusPosition;
   /** Mostrar el panel compacto de estado del grupo (PV/PP de PJs visibles) en TV y jugadores remotos (default true). */
   showPartyStatusToPlayers?: boolean;
+  /** Modo global de tejados para jugadores: automático / ocultar todos / mostrar siempre (default 'auto'). */
+  playerRoofsMode?: PlayerRoofsMode;
   /** Activar animaciones visuales en bucle sobre tokens con estados (default true). */
   statusAnimationsEnabled?: boolean;
   /** Intensidad de partículas de las animaciones de estado (default 'medium'). */

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   X,
@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { useUIStore } from '../../../stores/useUIStore';
 import { useGameStore } from '../../../stores/useGameStore';
-import { getAllAssets } from '../../../db/dexie';
+import { db } from '../../../db/dexie';
 import { videoManager } from '../../../modules/media/videoManager';
 import {
   analyzeScenePerformance,
@@ -33,6 +33,7 @@ import {
   type AssetPerfMetadata,
   type FpsHealth,
   type FpsSnapshot,
+  type LongFrameEntry,
   type PerfCategory,
   type PerfRankingItem,
   type ScenePerformanceReport,
@@ -74,8 +75,10 @@ export const PerformancePanel: React.FC = () => {
 
   const [masterFps, setMasterFps] = useState<FpsSnapshot>(() => performanceMonitor.getLocalFps());
   const [tvFps, setTvFps] = useState<TvFpsSnapshot | null>(() => performanceMonitor.getTvFps());
+  const [longFrames, setLongFrames] = useState<LongFrameEntry[]>(() => performanceMonitor.getCombinedLongFrames());
   const [report, setReport] = useState<ScenePerformanceReport | null>(null);
   const [assetsById, setAssetsById] = useState<Record<string, AssetPerfMetadata>>({});
+  const assetMetaCacheRef = useRef<Record<string, AssetPerfMetadata>>({});
   const [lightMode, setLightMode] = useState<boolean>(() => performanceMonitor.isLightModeEnabled());
   const [categoryFilter, setCategoryFilter] = useState<'all' | PerfCategory>('all');
   const [reducingEntityId, setReducingEntityId] = useState<string | null>(null);
@@ -85,27 +88,41 @@ export const PerformancePanel: React.FC = () => {
     const fps = performanceMonitor.sampleLocalFps();
     setMasterFps(fps);
     setTvFps(performanceMonitor.getTvFps());
+    setLongFrames(performanceMonitor.getCombinedLongFrames());
     setLightMode(performanceMonitor.isLightModeEnabled());
 
-    let assetMap: Record<string, AssetPerfMetadata> = {};
-    try {
-      const assets = await getAllAssets();
-      for (const a of assets) {
-        assetMap[a.id] = {
-          name: a.name,
-          type: a.type,
-          mimeType: a.mimeType,
-          width: a.width,
-          height: a.height
-        };
+    const currentGame = useGameStore.getState().game;
+
+    // Cargar metadatos ÚNICAMENTE de los assetIds presentes en la escena que aún no estén cacheados
+    // (evita leer todos los blobs de IndexedDB cada 2 s, que provocaba tirones de GC/IDB de 1-2 s).
+    const neededIds = new Set<string>();
+    for (const ent of currentGame.entities) {
+      if (ent.assetId && !assetMetaCacheRef.current[ent.assetId]) {
+        neededIds.add(ent.assetId);
       }
-      setAssetsById(assetMap);
-    } catch {
-      assetMap = {};
+    }
+    if (neededIds.size > 0) {
+      try {
+        const fetched = await db.assets.bulkGet(Array.from(neededIds));
+        const nextCache = { ...assetMetaCacheRef.current };
+        for (const a of fetched) {
+          if (!a) continue;
+          nextCache[a.id] = {
+            name: a.name,
+            type: a.type,
+            mimeType: a.mimeType,
+            width: a.width,
+            height: a.height
+          };
+        }
+        assetMetaCacheRef.current = nextCache;
+        setAssetsById(nextCache);
+      } catch {
+        // ignore
+      }
     }
 
-    const currentGame = useGameStore.getState().game;
-    setReport(analyzeScenePerformance(currentGame, assetMap));
+    setReport(analyzeScenePerformance(currentGame, assetMetaCacheRef.current));
   }, []);
 
   // Refresco estrictamente cada 2 segundos solo mientras el panel está abierto (nada por frame)
@@ -265,34 +282,58 @@ export const PerformancePanel: React.FC = () => {
       <div className="p-3 border-b border-slate-800 bg-slate-950/40 space-y-2.5">
         <div className="grid grid-cols-2 gap-2">
           {/* Máster FPS */}
-          <div className={`rounded-lg border px-3 py-2 flex items-center justify-between ${healthBadgeClass(masterHealth)}`}>
-            <div className="flex items-center gap-2">
-              <Monitor className="w-4 h-4 opacity-80" />
-              <div>
+          <div
+            className={`rounded-lg border px-3 py-2 flex items-center justify-between ${
+              masterFps.throttled
+                ? 'bg-slate-900/80 border-slate-600 text-slate-300'
+                : healthBadgeClass(masterHealth)
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Monitor className="w-4 h-4 opacity-80 shrink-0" />
+              <div className="min-w-0">
                 <div className="text-[10px] uppercase tracking-wider opacity-80 font-semibold">Máster</div>
-                <div className="text-[11px] opacity-85">Media: {masterFps.avgFps} fps</div>
+                <div className="text-[11px] opacity-85 truncate">
+                  {masterFps.throttled ? 'Ventana en segundo plano o tapada' : `Media: ${masterFps.avgFps} fps`}
+                </div>
               </div>
             </div>
-            <div className={`text-xl font-black font-mono ${healthTextClass(masterHealth)}`}>
-              {masterFps.currentFps}
-              <span className="text-[10px] font-semibold ml-0.5">fps</span>
-            </div>
+            {masterFps.throttled ? (
+              <span className="text-[10px] font-mono text-slate-400 shrink-0 ml-1">en pausa</span>
+            ) : (
+              <div className={`text-xl font-black font-mono ${healthTextClass(masterHealth)}`}>
+                {masterFps.currentFps}
+                <span className="text-[10px] font-semibold ml-0.5">fps</span>
+              </div>
+            )}
           </div>
 
           {/* Tele FPS */}
           {tvFps && tvHealth ? (
-            <div className={`rounded-lg border px-3 py-2 flex items-center justify-between ${healthBadgeClass(tvHealth)}`}>
-              <div className="flex items-center gap-2">
-                <Tv className="w-4 h-4 opacity-80" />
-                <div>
+            <div
+              className={`rounded-lg border px-3 py-2 flex items-center justify-between ${
+                tvFps.throttled
+                  ? 'bg-slate-900/80 border-slate-600 text-slate-300'
+                  : healthBadgeClass(tvHealth)
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Tv className="w-4 h-4 opacity-80 shrink-0" />
+                <div className="min-w-0">
                   <div className="text-[10px] uppercase tracking-wider opacity-80 font-semibold">Tele (TV)</div>
-                  <div className="text-[11px] opacity-85">Media: {tvFps.avgFps} fps</div>
+                  <div className="text-[11px] opacity-85 truncate">
+                    {tvFps.throttled ? 'Ventana en segundo plano o tapada' : `Media: ${tvFps.avgFps} fps`}
+                  </div>
                 </div>
               </div>
-              <div className={`text-xl font-black font-mono ${healthTextClass(tvHealth)}`}>
-                {tvFps.currentFps}
-                <span className="text-[10px] font-semibold ml-0.5">fps</span>
-              </div>
+              {tvFps.throttled ? (
+                <span className="text-[10px] font-mono text-slate-400 shrink-0 ml-1">en pausa</span>
+              ) : (
+                <div className={`text-xl font-black font-mono ${healthTextClass(tvHealth)}`}>
+                  {tvFps.currentFps}
+                  <span className="text-[10px] font-semibold ml-0.5">fps</span>
+                </div>
+              )}
             </div>
           ) : (
             <div className="rounded-lg border border-slate-800 bg-slate-900/60 px-3 py-2 flex items-center justify-between text-slate-500">
@@ -305,6 +346,47 @@ export const PerformancePanel: React.FC = () => {
               </div>
               <span className="text-xs font-mono">—</span>
             </div>
+          )}
+        </div>
+
+        {/* Registro de fotogramas largos (> 100 ms) */}
+        <div className="rounded-lg border border-slate-800 bg-slate-900/70 px-2.5 py-2 space-y-1">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] uppercase tracking-wider font-semibold text-slate-400">
+              Fotogramas largos (&gt; 100 ms) · últimos {longFrames.length}/10
+            </span>
+            {longFrames.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  performanceMonitor.clearLongFrames();
+                  setLongFrames([]);
+                }}
+                className="text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer"
+              >
+                Limpiar
+              </button>
+            )}
+          </div>
+          {longFrames.length === 0 ? (
+            <div className="text-[11px] text-emerald-400/90">Sin tirones detectados</div>
+          ) : (
+            <ul className="space-y-0.5 max-h-24 overflow-y-auto pr-1 text-[10px] font-mono">
+              {longFrames.map((lf, idx) => (
+                <li
+                  key={`${lf.timestamp}-${idx}`}
+                  className="flex items-center justify-between gap-2 text-slate-300"
+                >
+                  <span className="truncate">
+                    <span className={lf.source === 'tv' ? 'text-sky-400' : 'text-amber-300'}>
+                      [{lf.source === 'tv' ? 'TV' : 'Máster'}]
+                    </span>{' '}
+                    {lf.cause}
+                  </span>
+                  <span className="text-rose-400 font-bold shrink-0">{lf.durationMs} ms</span>
+                </li>
+              ))}
+            </ul>
           )}
         </div>
 

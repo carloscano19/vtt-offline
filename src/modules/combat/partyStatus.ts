@@ -76,6 +76,14 @@ export function buildPartyStatusSummary(state: GameState): PartyMemberStatus[] {
       item.ppMax = ppMax;
     }
 
+    if (typeof dtp.arrows === 'number' && Number.isFinite(dtp.arrows)) {
+      item.arrows = Math.max(0, Math.round(dtp.arrows));
+    }
+
+    if (typeof dtp.coins === 'number' && Number.isFinite(dtp.coins)) {
+      item.coins = Math.max(0, Math.round(dtp.coins));
+    }
+
     summary.push(item);
   }
 

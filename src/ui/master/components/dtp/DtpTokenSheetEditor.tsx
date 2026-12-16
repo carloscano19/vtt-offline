@@ -90,6 +90,12 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
   const [ppMax, setPpMax] = useState(
     existing && existing.ppMax !== undefined ? String(existing.ppMax) : ''
   );
+  const [arrows, setArrows] = useState(
+    existing && existing.arrows !== undefined ? String(existing.arrows) : ''
+  );
+  const [coins, setCoins] = useState(
+    existing && existing.coins !== undefined ? String(existing.coins) : ''
+  );
   const [BO, setBO] = useState(existing ? String(existing.BO) : '');
   const [BD, setBD] = useState(existing ? String(existing.BD) : '');
   const [BL, setBL] = useState(existing ? String(existing.BL) : '');
@@ -180,12 +186,21 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
     const nextPpMax = Math.max(0, parsedPpMax ?? parsedPpCur ?? 0);
     const nextPpCur = parsedPpCur !== null ? Math.max(0, parsedPpCur) : nextPpMax;
 
+    const parsedArrows = parseOptInt(arrows);
+    const parsedCoins = parseOptInt(coins);
+
     setErrorMsg(null);
     patchTokenDtp(entity.id, {
       pvCurrent: nextPvCur,
       pvMax: nextPvMax,
       ...(hasPp || (isPj && existing?.ppMax !== undefined)
         ? { ppCurrent: nextPpCur, ppMax: nextPpMax }
+        : {}),
+      ...(isPj
+        ? {
+            arrows: parsedArrows !== null ? Math.max(0, parsedArrows) : undefined,
+            coins: parsedCoins !== null ? Math.max(0, parsedCoins) : undefined
+          }
         : {}),
       BO: parseOptInt(BO) ?? 0,
       BD: parseOptInt(BD) ?? 0,
@@ -404,6 +419,38 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Flechas y monedas opcionales (solo PJ) */}
+      {isPj && (
+        <div className="grid grid-cols-2 gap-1.5">
+          <div>
+            <label className="block text-[10px] text-amber-300 font-semibold mb-0.5">
+              🏹 Flechas (opcional)
+            </label>
+            <input
+              type="number"
+              min={0}
+              placeholder="Sin definir"
+              value={arrows}
+              onChange={(e) => setArrows(e.target.value)}
+              className="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-white font-mono text-center focus:outline-none focus:border-amber-500 placeholder:text-slate-600"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] text-yellow-300 font-semibold mb-0.5">
+              🪙 Monedas (opcional)
+            </label>
+            <input
+              type="number"
+              min={0}
+              placeholder="Sin definir"
+              value={coins}
+              onChange={(e) => setCoins(e.target.value)}
+              className="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-white font-mono text-center focus:outline-none focus:border-yellow-500 placeholder:text-slate-600"
+            />
+          </div>
+        </div>
+      )}
 
       {/* Stats numéricos */}
       <div className="grid grid-cols-4 gap-1.5">

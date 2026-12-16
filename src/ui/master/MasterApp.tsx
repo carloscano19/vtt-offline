@@ -113,7 +113,13 @@ export const MasterApp: React.FC = () => {
     const cleanupConflict = syncChannel.onConflict((conflict) => setHasConflict(conflict));
     const cleanupControl = syncChannel.onControl((ctrl) => setHasControl(ctrl));
     const cleanupTvPerf = syncChannel.onTvPerfReport((report) => {
-      performanceMonitor.reportTvFps(report.currentFps, report.avgFps, report.timestamp);
+      performanceMonitor.reportTvFps(
+        report.currentFps,
+        report.avgFps,
+        report.timestamp,
+        report.throttled,
+        report.longFrames
+      );
     });
     return () => {
       cleanupConflict();

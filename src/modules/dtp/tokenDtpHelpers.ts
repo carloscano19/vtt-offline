@@ -113,6 +113,14 @@ export function normalizeTokenDtp(raw: unknown): TokenDtpStats | undefined {
   if (ppCurrent !== undefined) {
     result.ppCurrent = ppCurrent;
   }
+  const arrows = toOptionalNonNegInt(r.arrows);
+  if (arrows !== undefined) {
+    result.arrows = arrows;
+  }
+  const coins = toOptionalNonNegInt(r.coins);
+  if (coins !== undefined) {
+    result.coins = coins;
+  }
   if (defaultAttackType) {
     result.defaultAttackType = defaultAttackType;
   }

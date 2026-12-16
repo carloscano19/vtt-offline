@@ -15,9 +15,16 @@ import {
   TokenStatusPosition,
   StatusAnimationIntensity,
   DeathCinematicType,
-  DeathAnimationEvent
+  DeathAnimationEvent,
+  PlayerRoofsMode
 } from '../types/game';
-import { Entity, recalculateDoorEndpoints, TokenStatus, TokenDtpStats } from '../types/entity';
+import {
+  Entity,
+  recalculateDoorEndpoints,
+  TokenStatus,
+  TokenDtpStats,
+  type RoofPlayerVisibilityMode
+} from '../types/entity';
 import type { DtpMonster } from '../modules/dtp/dtpTables';
 import {
   createDefaultTokenDtp,
@@ -153,6 +160,7 @@ function createDefaultGame(): GameState {
     tokenNameVisibility: 'master_only',
     tokenStatusPosition: 'center',
     showPartyStatusToPlayers: true,
+    playerRoofsMode: 'auto',
     statusAnimationsEnabled: true,
     statusAnimationsIntensity: 'medium',
     attackAnimationsEnabled: true,
@@ -165,6 +173,17 @@ function createDefaultGame(): GameState {
     spotlight: null,
     deathAnimations: []
   };
+}
+
+export interface RevealAllMapSnapshot {
+  fog: FogConfig;
+  playerRoofsMode: PlayerRoofsMode;
+  roofStates: Array<{
+    mapId: string;
+    roofId: string;
+    playerVisibility?: RoofPlayerVisibilityMode;
+    manualHidden?: boolean;
+  }>;
 }
 
 export interface HistorySnapshot {
@@ -284,6 +303,13 @@ interface GameStoreState {
   revealFogRect: (rect: { x: number; y: number; width: number; height: number }) => void;
   hideFogRect: (rect: { x: number; y: number; width: number; height: number }) => void;
   setPlayerViewport: (viewport: PlayerViewport) => void;
+
+  // Control de tejados para jugadores y Revelar todo el mapa
+  revealAllMapSnapshot: RevealAllMapSnapshot | null;
+  setPlayerRoofsMode: (mode: PlayerRoofsMode) => void;
+  setRoofPlayerVisibility: (mapId: string, roofId: string, mode: RoofPlayerVisibilityMode) => void;
+  revealAllMap: () => void;
+  undoRevealAllMap: () => void;
 
   // Puertas
   toggleDoor: (doorEntityId: string) => void;
@@ -1301,6 +1327,163 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         playerViewport: viewport
       }
     }));
+  },
+
+  revealAllMapSnapshot: null,
+
+  setPlayerRoofsMode: (mode) => {
+    set((state) => {
+      const updatedGame: GameState = {
+        ...state.game,
+        playerRoofsMode: mode,
+        updatedAt: Date.now()
+      };
+      syncChannel.sendState(updatedGame, true);
+      return { game: updatedGame };
+    });
+  },
+
+  setRoofPlayerVisibility: (mapId, roofId, mode) => {
+    set((state) => {
+      const entities = state.game.entities.map((ent) => {
+        if (ent.id !== mapId || ent.type !== 'map' || !ent.mapData?.roofs) return ent;
+        const nextRoofs = ent.mapData.roofs.map((r) => {
+          if (r.id !== roofId) return r;
+          return {
+            ...r,
+            playerVisibility: mode,
+            manualHidden: mode === 'revealed'
+          };
+        });
+        return {
+          ...ent,
+          mapData: {
+            ...ent.mapData,
+            roofs: nextRoofs
+          }
+        };
+      });
+      const updatedGame: GameState = {
+        ...state.game,
+        entities,
+        updatedAt: Date.now()
+      };
+      syncChannel.sendState(updatedGame, true);
+      return { game: updatedGame };
+    });
+  },
+
+  revealAllMap: () => {
+    set((state) => {
+      const roofStates: RevealAllMapSnapshot['roofStates'] = [];
+      const nextEntities = state.game.entities.map((ent) => {
+        if (ent.type !== 'map' || !ent.mapData?.roofs || ent.mapData.roofs.length === 0) return ent;
+        const nextRoofs = ent.mapData.roofs.map((r) => {
+          roofStates.push({
+            mapId: ent.id,
+            roofId: r.id,
+            playerVisibility: r.playerVisibility,
+            manualHidden: r.manualHidden
+          });
+          // Quitar cualquier override 'always_covered' para que todos los tejados queden revelados
+          return {
+            ...r,
+            playerVisibility: 'global' as RoofPlayerVisibilityMode,
+            manualHidden: false
+          };
+        });
+        return {
+          ...ent,
+          mapData: {
+            ...ent.mapData,
+            roofs: nextRoofs
+          }
+        };
+      });
+
+      const snapshot: RevealAllMapSnapshot = state.revealAllMapSnapshot ?? {
+        fog: {
+          ...state.game.fog,
+          explored: state.game.fog.explored ? [...state.game.fog.explored] : [],
+          revealed: state.game.fog.revealed ? [...state.game.fog.revealed] : []
+        },
+        playerRoofsMode: state.game.playerRoofsMode ?? 'auto',
+        roofStates
+      };
+
+      const updatedGame: GameState = {
+        ...state.game,
+        fog: {
+          ...state.game.fog,
+          enabled: false
+        },
+        playerRoofsMode: 'hide_all',
+        entities: nextEntities,
+        updatedAt: Date.now()
+      };
+      syncChannel.sendState(updatedGame, true);
+      return {
+        game: updatedGame,
+        revealAllMapSnapshot: snapshot
+      };
+    });
+  },
+
+  undoRevealAllMap: () => {
+    set((state) => {
+      const snap = state.revealAllMapSnapshot;
+      if (!snap) return state;
+
+      const roofStateByKey = new Map<
+        string,
+        { playerVisibility?: RoofPlayerVisibilityMode; manualHidden?: boolean }
+      >();
+      for (const rs of snap.roofStates) {
+        roofStateByKey.set(`${rs.mapId}::${rs.roofId}`, {
+          playerVisibility: rs.playerVisibility,
+          manualHidden: rs.manualHidden
+        });
+      }
+
+      const restoredEntities = state.game.entities.map((ent) => {
+        if (ent.type !== 'map' || !ent.mapData?.roofs || ent.mapData.roofs.length === 0) return ent;
+        const nextRoofs = ent.mapData.roofs.map((r) => {
+          const prev = roofStateByKey.get(`${ent.id}::${r.id}`);
+          if (!prev) return r;
+          const restored = { ...r, manualHidden: prev.manualHidden };
+          if (prev.playerVisibility !== undefined) {
+            restored.playerVisibility = prev.playerVisibility;
+          } else {
+            delete restored.playerVisibility;
+          }
+          return restored;
+        });
+        return {
+          ...ent,
+          mapData: {
+            ...ent.mapData,
+            roofs: nextRoofs
+          }
+        };
+      });
+
+      const updatedGame: GameState = {
+        ...state.game,
+        fog: {
+          ...snap.fog,
+          explored: snap.fog.explored ? [...snap.fog.explored] : [],
+          revealed: snap.fog.revealed ? [...snap.fog.revealed] : []
+        },
+        playerRoofsMode: snap.playerRoofsMode,
+        entities: restoredEntities,
+        updatedAt: Date.now()
+      };
+      syncChannel.sendState(updatedGame, true);
+      return {
+        game: updatedGame,
+        revealAllMapSnapshot: null
+      };
+    });
   },
 
   toggleDoor: (doorEntityId) => {

@@ -130,6 +130,21 @@ const PartyMemberRow: React.FC<{ member: PartyMemberStatus }> = ({ member }) => 
             />
           </div>
         )}
+
+        {/* Línea compacta de flechas y monedas (solo si están definidas en ese PJ) */}
+        {(typeof member.arrows === 'number' || typeof member.coins === 'number') && (
+          <div
+            data-party-resources={member.id}
+            className="flex items-center gap-2.5 text-[10px] font-mono font-semibold text-slate-300 leading-none pt-0.5"
+          >
+            {typeof member.arrows === 'number' && (
+              <span title={`Flechas: ${member.arrows}`}>🏹 {member.arrows}</span>
+            )}
+            {typeof member.coins === 'number' && (
+              <span title={`Monedas: ${member.coins}`}>🪙 {member.coins}</span>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

@@ -22,18 +22,30 @@ import { resolveTokenDisplayName } from '../../utils/tokenName';
 
 export const TEXTURE_WARNING_BYTES = 16 * 1024 * 1024; // 16 MB
 export const PERF_REFRESH_INTERVAL_MS = 2000;
+export const LONG_FRAME_THRESHOLD_MS = 100;
+export const MAX_LONG_FRAMES = 10;
 const TV_FPS_STALE_MS = 6500;
 
 export type FpsHealth = 'green' | 'amber' | 'red';
 export type PerfCategory = 'video' | 'texture' | 'light' | 'effect' | 'walls';
 
+export interface LongFrameEntry {
+  timestamp: number;
+  durationMs: number;
+  cause: string;
+  source: 'master' | 'tv';
+}
+
 export interface FpsSnapshot {
   currentFps: number;
   avgFps: number;
+  /** True si document.hidden o el ticker está estrangulado por el navegador (ventana en segundo plano/tapada). */
+  throttled?: boolean;
 }
 
 export interface TvFpsSnapshot extends FpsSnapshot {
   lastSeenAt: number;
+  longFrames?: LongFrameEntry[];
 }
 
 export interface PerfRankingItem {
@@ -648,11 +660,17 @@ interface LightModeMemory {
 class PerformanceMonitor {
   private frameCount = 0;
   private lastSampleMs = 0;
+  private lastFrameMs = 0;
+  private wasHiddenOnLastFrame = false;
   private currentFps = 60;
   private avgFps = 60;
+  private throttled = false;
   private recentSamples: number[] = [];
   private tvFps: TvFpsSnapshot | null = null;
   private lastViewport = { width: 1280, height: 720 };
+  private pendingFrameCauses = new Set<string>();
+  private longFrames: LongFrameEntry[] = [];
+  private localSource: 'master' | 'tv' = 'master';
 
   private lightMode: LightModeMemory = {
     active: false,
@@ -661,6 +679,10 @@ class PerformanceMonitor {
   };
   private lightModeListeners = new Set<(active: boolean) => void>();
   private liveStatusEffectsMetrics: StatusEffectsMetrics | null = null;
+
+  public setLocalSource(source: 'master' | 'tv'): void {
+    this.localSource = source;
+  }
 
   public setLiveStatusEffectsMetrics(metrics: StatusEffectsMetrics | null): void {
     this.liveStatusEffectsMetrics = metrics;
@@ -671,10 +693,85 @@ class PerformanceMonitor {
   }
 
   /**
-   * Llamada mínima en el ticker de PixiJS: 1 suma entera por frame, sin asignaciones ni React.
+   * Registra trabajo pesado ejecutado durante el fotograma actual (máscaras de tejados, FogLayer,
+   * syncEntities completo, BroadcastChannel, Supabase, subida de texturas…) para atribuir causa
+   * si el fotograma supera `LONG_FRAME_THRESHOLD_MS` (100 ms).
    */
-  public recordFrame(): void {
+  public noteFrameWork(cause: string): void {
+    if (cause) {
+      this.pendingFrameCauses.add(cause);
+    }
+  }
+
+  private isDocumentHidden(): boolean {
+    return typeof document !== 'undefined' && Boolean(document.hidden);
+  }
+
+  /**
+   * Llamada ligera en el ticker de PixiJS: contabiliza el frame y detecta fotogramas largos (> 100 ms)
+   * ignorando pausas reales por pestaña oculta (`document.hidden`).
+   */
+  public recordFrame(
+    nowMs: number = typeof performance !== 'undefined' ? performance.now() : Date.now(),
+    hiddenOverride?: boolean
+  ): void {
+    const isHidden = hiddenOverride ?? this.isDocumentHidden();
+    if (isHidden) {
+      this.wasHiddenOnLastFrame = true;
+      this.throttled = true;
+      this.lastFrameMs = nowMs;
+      this.pendingFrameCauses.clear();
+      return;
+    }
+
+    if (this.wasHiddenOnLastFrame) {
+      // Primer frame al volver de segundo plano: no registrar un falso fotograma largo
+      this.wasHiddenOnLastFrame = false;
+      this.throttled = false;
+      this.lastFrameMs = nowMs;
+      this.pendingFrameCauses.clear();
+      this.frameCount++;
+      return;
+    }
+
+    if (this.lastFrameMs > 0) {
+      const dt = nowMs - this.lastFrameMs;
+      if (dt > LONG_FRAME_THRESHOLD_MS) {
+        const cause =
+          this.pendingFrameCauses.size > 0
+            ? Array.from(this.pendingFrameCauses).join(' + ')
+            : dt > 700
+              ? 'Pausa del navegador / GC o ventana tapada'
+              : 'GC / pausa del hilo principal';
+        this.longFrames.push({
+          timestamp: Date.now(),
+          durationMs: Math.round(dt),
+          cause,
+          source: this.localSource
+        });
+        if (this.longFrames.length > MAX_LONG_FRAMES) {
+          this.longFrames.shift();
+        }
+      }
+    }
+
+    this.lastFrameMs = nowMs;
+    this.pendingFrameCauses.clear();
     this.frameCount++;
+  }
+
+  public getLongFrames(): LongFrameEntry[] {
+    return [...this.longFrames];
+  }
+
+  public getCombinedLongFrames(): LongFrameEntry[] {
+    const combined = [...this.longFrames, ...(this.tvFps?.longFrames || [])];
+    combined.sort((a, b) => b.timestamp - a.timestamp);
+    return combined.slice(0, MAX_LONG_FRAMES);
+  }
+
+  public clearLongFrames(): void {
+    this.longFrames = [];
   }
 
   public setViewportSize(width: number, height: number): void {
@@ -689,39 +786,83 @@ class PerformanceMonitor {
 
   /**
    * Muestrea los FPS actuales y medios (pensado para llamarse cada 2 segundos).
+   * Si la ventana está en segundo plano o estrangulada por el navegador (`document.hidden` o ≤ 3 frames en ≥ 1,5 s),
+   * marca `throttled: true` y NO contamina la media con 0–1 fps.
    */
-  public sampleLocalFps(nowMs: number = typeof performance !== 'undefined' ? performance.now() : Date.now()): FpsSnapshot {
+  public sampleLocalFps(
+    nowMs: number = typeof performance !== 'undefined' ? performance.now() : Date.now(),
+    hiddenOverride?: boolean
+  ): FpsSnapshot {
+    const isHidden = hiddenOverride ?? this.isDocumentHidden();
+    if (isHidden) {
+      this.throttled = true;
+      this.wasHiddenOnLastFrame = true;
+      this.frameCount = 0;
+      this.lastSampleMs = nowMs;
+      return { currentFps: this.currentFps, avgFps: this.avgFps, throttled: true };
+    }
+
     if (this.lastSampleMs === 0) {
       this.lastSampleMs = nowMs;
       this.frameCount = 0;
-      return { currentFps: this.currentFps, avgFps: this.avgFps };
+      return { currentFps: this.currentFps, avgFps: this.avgFps, throttled: false };
     }
+
     const elapsed = nowMs - this.lastSampleMs;
-    if (elapsed >= 250) {
-      const fps = Math.max(0, Math.min(240, Math.round((this.frameCount * 1000) / elapsed)));
-      this.currentFps = fps;
+    // Evitar que dos temporizadores (TopToolbar y PerformancePanel) se pisen reiniciando frameCount
+    if (elapsed < 900) {
+      return { currentFps: this.currentFps, avgFps: this.avgFps, throttled: this.throttled };
+    }
+
+    // Si el navegador ha estrangulado el ticker (ventana tapada en macOS / segundo plano: <= 3 frames en >= 1.5 s)
+    if (elapsed >= 1500 && this.frameCount <= 3) {
+      this.throttled = true;
       this.frameCount = 0;
       this.lastSampleMs = nowMs;
-      this.recentSamples.push(fps);
-      if (this.recentSamples.length > 15) {
-        this.recentSamples.shift();
-      }
-      const sum = this.recentSamples.reduce((acc, v) => acc + v, 0);
-      this.avgFps = Math.round(sum / this.recentSamples.length);
+      return { currentFps: this.currentFps, avgFps: this.avgFps, throttled: true };
     }
-    return { currentFps: this.currentFps, avgFps: this.avgFps };
+
+    const fps = Math.max(0, Math.min(240, Math.round((this.frameCount * 1000) / elapsed)));
+    this.throttled = false;
+    this.currentFps = fps;
+    this.frameCount = 0;
+    this.lastSampleMs = nowMs;
+    this.recentSamples.push(fps);
+    if (this.recentSamples.length > 15) {
+      this.recentSamples.shift();
+    }
+    const sum = this.recentSamples.reduce((acc, v) => acc + v, 0);
+    this.avgFps = Math.round(sum / this.recentSamples.length);
+
+    return { currentFps: this.currentFps, avgFps: this.avgFps, throttled: false };
   }
 
   public getLocalFps(): FpsSnapshot {
-    return { currentFps: this.currentFps, avgFps: this.avgFps };
+    return { currentFps: this.currentFps, avgFps: this.avgFps, throttled: this.throttled };
   }
 
-  public reportTvFps(currentFps: number, avgFps: number, timestamp: number = Date.now()): void {
-    this.tvFps = {
+  public reportTvFps(
+    currentFps: number,
+    avgFps: number,
+    timestamp: number = Date.now(),
+    throttled?: boolean,
+    longFrames?: LongFrameEntry[]
+  ): void {
+    const snap: TvFpsSnapshot = {
       currentFps: Math.max(0, Math.round(currentFps)),
       avgFps: Math.max(0, Math.round(avgFps)),
       lastSeenAt: timestamp
     };
+    if (throttled) {
+      snap.throttled = true;
+    }
+    const resolvedLongs = Array.isArray(longFrames)
+      ? longFrames.slice(-MAX_LONG_FRAMES)
+      : this.tvFps?.longFrames;
+    if (resolvedLongs && resolvedLongs.length > 0) {
+      snap.longFrames = resolvedLongs;
+    }
+    this.tvFps = snap;
   }
 
   public getTvFps(nowMs: number = Date.now()): TvFpsSnapshot | null {

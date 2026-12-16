@@ -1,6 +1,6 @@
 import { Container, Graphics, Sprite, Texture } from 'pixi.js';
-import type { Entity, MapRoof, Point2D } from '../../types/entity';
-import type { ExploredMultiPolygon } from '../../types/game';
+import type { Entity, MapRoof, Point2D, RoofPlayerVisibilityMode } from '../../types/entity';
+import type { ExploredMultiPolygon, PlayerRoofsMode } from '../../types/game';
 import {
   clipPolygonToCone,
   computeVisibilityPolygon,
@@ -29,6 +29,7 @@ import {
   getTintRadialGradientTexture
 } from '../utils/gradientTextures';
 import { DarknessInvertFilter } from '../filters/DarknessInvertFilter';
+import { performanceMonitor } from '../../modules/performance/performanceMonitor';
 import type { MasterRoofViewMode } from '../../stores/useUIStore';
 
 export type { MasterRoofViewMode };
@@ -53,6 +54,27 @@ export interface RoofsFogSyncOptions {
   explored?: ExploredMultiPolygon;
   revealed?: ExploredMultiPolygon;
   rememberExplored?: boolean;
+  /** Modo global de tejados para jugadores ('auto' | 'hide_all' | 'show_all'). */
+  playerRoofsMode?: PlayerRoofsMode;
+}
+
+/**
+ * Resuelve el modo efectivo de un tejado combinando el ajuste individual (prevalece) y el global:
+ * - `'revealed'`: siempre oculto para jugadores (ven el interior).
+ * - `'always_covered'`: nunca se oculta aunque un PJ entre o mire dentro.
+ * - `'auto'`: se oculta automáticamente al entrar o ver el interior.
+ */
+export function resolveEffectiveRoofPlayerMode(
+  roof: MapRoof,
+  globalMode: PlayerRoofsMode = 'auto'
+): 'auto' | 'revealed' | 'always_covered' {
+  const indiv: RoofPlayerVisibilityMode | undefined = roof.playerVisibility;
+  if (indiv === 'revealed') return 'revealed';
+  if (indiv === 'always_covered') return 'always_covered';
+  if (!indiv && roof.manualHidden) return 'revealed';
+  if (globalMode === 'hide_all') return 'revealed';
+  if (globalMode === 'show_all') return 'always_covered';
+  return 'auto';
 }
 
 export interface RoofRenderState {
@@ -479,9 +501,12 @@ export function isRoofHiddenForEntities(
   roof: MapRoof,
   allEntities: readonly Entity[],
   visibilities?: readonly TokenVisibility[],
-  gridSize = 70
+  gridSize = 70,
+  playerRoofsMode: PlayerRoofsMode = 'auto'
 ): boolean {
-  if (roof.manualHidden) return true;
+  const effective = resolveEffectiveRoofPlayerMode(roof, playerRoofsMode);
+  if (effective === 'revealed') return true;
+  if (effective === 'always_covered') return false;
   if (hasPlayerTokenInsideRoof(mapEntity, roof, allEntities)) return true;
   return hasPlayerVisionInsideRoof(mapEntity, roof, allEntities, visibilities, gridSize);
 }
@@ -1529,10 +1554,12 @@ export class RoofsLayer extends Container {
     rememberExplored: boolean,
     explored: ExploredMultiPolygon,
     revealed: ExploredMultiPolygon,
-    applyPlayerFog: boolean
+    applyPlayerFog: boolean,
+    playerRoofsMode: PlayerRoofsMode
   ): string {
     const parts: string[] = [
       String(gridSize),
+      `prm:${playerRoofsMode}`,
       applyPlayerFog ? `fog:${fogEnabled ? 1 : 0}:${rememberExplored ? 1 : 0}` : 'fog:0'
     ];
     if (applyPlayerFog) {
@@ -1562,7 +1589,7 @@ export class RoofsLayer extends Container {
     }
     for (const m of mapsWithRoofs) {
       const roofSig = (m.mapData?.roofs || [])
-        .map((r) => `${r.id}:${r.manualHidden ? 1 : 0}`)
+        .map((r) => `${r.id}:${r.manualHidden ? 1 : 0}:${r.playerVisibility || 'global'}`)
         .join(',');
       const mw = m.mapData?.walls || [];
       let mwHash = mw.length;
@@ -1592,6 +1619,7 @@ export class RoofsLayer extends Container {
     const rememberExplored = Boolean(fogOptions?.rememberExplored);
     const explored = fogOptions?.explored ?? [];
     const revealed = fogOptions?.revealed ?? [];
+    const playerRoofsMode: PlayerRoofsMode = fogOptions?.playerRoofsMode ?? 'auto';
     this.lastFogEnabled = fogEnabled;
 
     if (masterRoofViewMode && this.isMaster) {
@@ -1627,7 +1655,8 @@ export class RoofsLayer extends Container {
       rememberExplored,
       explored,
       revealed,
-      applyPlayerFog
+      applyPlayerFog,
+      playerRoofsMode
     );
     const shouldRecomputeVisibility = visSignature !== this.lastVisibilitySignature;
     let resolvedVisibilities: readonly TokenVisibility[] | undefined = visibilities;
@@ -1739,7 +1768,8 @@ export class RoofsLayer extends Container {
             roof,
             entities,
             resolvedVisibilities,
-            gridSize
+            gridSize,
+            playerRoofsMode
           );
           this.cachedRoofHidden.set(key, hidden);
         }
@@ -1948,6 +1978,7 @@ export class RoofsLayer extends Container {
 
     if (rebuiltAnyMaskThisSync) {
       this.maskRebuildCount++;
+      performanceMonitor.noteFrameWork('Máscaras de tejados');
     }
 
     // Limpiar sprites de tejados eliminados

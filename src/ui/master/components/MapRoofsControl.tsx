@@ -1,12 +1,34 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Eye, EyeOff, Home, X } from 'lucide-react';
+import { Home, X } from 'lucide-react';
 import { useGameStore } from '../../../stores/useGameStore';
 import { useUIStore, type MasterRoofViewMode } from '../../../stores/useUIStore';
 import {
   hasPlayerTokenInsideRoof,
-  hasPlayerVisionInsideRoof
+  hasPlayerVisionInsideRoof,
+  resolveEffectiveRoofPlayerMode
 } from '../../../pixi/layers/RoofsLayer';
 import { visionManager } from '../../../modules/vision/visionManager';
+import type { PlayerRoofsMode } from '../../../types/game';
+import type { RoofPlayerVisibilityMode } from '../../../types/entity';
+
+const PLAYER_ROOFS_GLOBAL_OPTIONS: ReadonlyArray<{
+  value: PlayerRoofsMode;
+  label: string;
+  hint: string;
+}> = [
+  { value: 'auto', label: 'Automático', hint: 'Se ocultan al entrar o ver el interior' },
+  { value: 'hide_all', label: 'Ocultar todos', hint: 'Los jugadores ven el interior de todas las casas' },
+  { value: 'show_all', label: 'Mostrar siempre', hint: 'Nunca se quitan para los jugadores' }
+];
+
+const INDIVIDUAL_ROOF_OPTIONS: ReadonlyArray<{
+  value: RoofPlayerVisibilityMode;
+  label: string;
+}> = [
+  { value: 'global', label: 'Según el global' },
+  { value: 'revealed', label: 'Revelado' },
+  { value: 'always_covered', label: 'Siempre tapado' }
+];
 
 const MASTER_ROOF_MODE_OPTIONS: ReadonlyArray<{
   value: MasterRoofViewMode;
@@ -34,7 +56,9 @@ const MASTER_ROOF_MODE_TOAST_LABELS: Record<MasterRoofViewMode, string> = {
 export const MapRoofsControl: React.FC = () => {
   const entities = useGameStore((s) => s.game.entities);
   const gridSize = useGameStore((s) => s.game.grid.size);
-  const updateEntity = useGameStore((s) => s.updateEntity);
+  const playerRoofsMode = useGameStore((s) => s.game.playerRoofsMode ?? 'auto');
+  const setPlayerRoofsMode = useGameStore((s) => s.setPlayerRoofsMode);
+  const setRoofPlayerVisibility = useGameStore((s) => s.setRoofPlayerVisibility);
   const masterRoofViewMode = useUIStore((s) => s.masterRoofViewMode);
   const setMasterRoofViewMode = useUIStore((s) => s.setMasterRoofViewMode);
   const cycleMasterRoofViewMode = useUIStore((s) => s.cycleMasterRoofViewMode);
@@ -85,20 +109,6 @@ export const MapRoofsControl: React.FC = () => {
     (acc, m) => acc + (m.mapData?.roofs?.length || 0),
     0
   );
-
-  const toggleRoofManual = (mapId: string, roofId: string) => {
-    const mapEnt = mapsWithRoofs.find((m) => m.id === mapId);
-    if (!mapEnt?.mapData?.roofs) return;
-    const nextRoofs = mapEnt.mapData.roofs.map((r) =>
-      r.id === roofId ? { ...r, manualHidden: !r.manualHidden } : r
-    );
-    updateEntity(mapId, {
-      mapData: {
-        ...mapEnt.mapData,
-        roofs: nextRoofs
-      }
-    });
-  };
 
   return (
     <div className="absolute top-3 left-3 z-25 pointer-events-auto select-none">
@@ -182,57 +192,99 @@ export const MapRoofsControl: React.FC = () => {
             </p>
           </div>
 
-          <div className="space-y-1 max-h-60 overflow-y-auto pr-0.5">
+          {/* Control GLOBAL sincronizado: Tejados para jugadores */}
+          <div className="rounded-lg bg-slate-900/80 border border-slate-800 p-2 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-amber-200">
+                Tejados para jugadores
+              </span>
+              <span className="text-[9px] text-slate-400">TV y remotos</span>
+            </div>
+            <div
+              role="radiogroup"
+              aria-label="Tejados para jugadores"
+              className="grid grid-cols-3 gap-1"
+            >
+              {PLAYER_ROOFS_GLOBAL_OPTIONS.map((opt) => {
+                const active = playerRoofsMode === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    title={opt.hint}
+                    onClick={() => setPlayerRoofsMode(opt.value)}
+                    className={`px-1 py-1 rounded-md border text-[10px] font-semibold cursor-pointer transition-colors leading-tight ${
+                      active
+                        ? 'bg-amber-600/85 border-amber-400 text-white'
+                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-600'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="space-y-1.5 max-h-60 overflow-y-auto pr-0.5">
             {mapsWithRoofs.map((mapEnt) =>
               mapEnt.mapData!.roofs!.map((roof, idx) => {
-                const insideByPj = hasPlayerTokenInsideRoof(mapEnt, roof, entities);
+                const indivMode: RoofPlayerVisibilityMode =
+                  roof.playerVisibility ?? (roof.manualHidden ? 'revealed' : 'global');
+                const effectiveMode = resolveEffectiveRoofPlayerMode(roof, playerRoofsMode);
+                const insideByPj =
+                  effectiveMode === 'auto' && hasPlayerTokenInsideRoof(mapEnt, roof, entities);
                 const seenByPj =
+                  effectiveMode === 'auto' &&
                   !insideByPj &&
                   hasPlayerVisionInsideRoof(mapEnt, roof, entities, visibilities, gridSize);
-                const autoHiddenByPj = insideByPj || seenByPj;
-                const isHidden = Boolean(roof.manualHidden) || autoHiddenByPj;
+                const isHidden =
+                  effectiveMode === 'revealed' || (effectiveMode === 'auto' && (insideByPj || seenByPj));
                 return (
                   <div
                     key={`${mapEnt.id}:${roof.id}`}
-                    className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg border ${
+                    className={`space-y-1 px-2 py-1.5 rounded-lg border ${
                       isHidden
-                        ? 'bg-slate-900/50 border-slate-800/80 text-slate-400'
+                        ? 'bg-slate-900/50 border-slate-800/80 text-slate-300'
                         : 'bg-slate-900 border-slate-700 text-slate-100'
                     }`}
                   >
-                    <div className="min-w-0">
+                    <div className="flex items-center justify-between gap-2">
                       <div className="text-[11px] font-semibold truncate">
                         {roof.name || `Tejado ${idx + 1}`}
                       </div>
-                      {autoHiddenByPj && !roof.manualHidden && (
-                        <div className="text-[9px] text-emerald-400">
-                          {insideByPj
-                            ? 'Oculto automáticamente (PJ dentro)'
-                            : 'Oculto automáticamente (visto por PJ)'}
-                        </div>
-                      )}
+                      <span className="text-[9px] font-mono shrink-0 text-slate-400">
+                        {effectiveMode === 'revealed'
+                          ? 'Interior visible'
+                          : effectiveMode === 'always_covered'
+                            ? 'Tapado'
+                            : insideByPj
+                              ? 'PJ dentro'
+                              : seenByPj
+                                ? 'Visto por PJ'
+                                : 'Auto'}
+                      </span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => toggleRoofManual(mapEnt.id, roof.id)}
-                      aria-pressed={!roof.manualHidden}
-                      title={
-                        roof.manualHidden
-                          ? 'Mostrar tejado para todos (salvo si entra o mira un PJ)'
-                          : 'Ocultar tejado manualmente para todos'
+                    <select
+                      aria-label={`Visibilidad de ${roof.name || `Tejado ${idx + 1}`}`}
+                      value={indivMode}
+                      onChange={(e) =>
+                        setRoofPlayerVisibility(
+                          mapEnt.id,
+                          roof.id,
+                          e.target.value as RoofPlayerVisibilityMode
+                        )
                       }
-                      className={`p-1 rounded cursor-pointer shrink-0 transition-colors ${
-                        roof.manualHidden
-                          ? 'bg-slate-800 text-slate-500 hover:text-white'
-                          : 'bg-violet-600/35 text-violet-200 hover:bg-violet-600/55'
-                      }`}
+                      className="w-full bg-slate-950 border border-slate-700 rounded px-1.5 py-1 text-[10px] text-slate-200 focus:outline-none focus:border-violet-500 cursor-pointer"
                     >
-                      {roof.manualHidden ? (
-                        <EyeOff className="w-3.5 h-3.5" />
-                      ) : (
-                        <Eye className="w-3.5 h-3.5" />
-                      )}
-                    </button>
+                      {INDIVIDUAL_ROOF_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                 );
               })

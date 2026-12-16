@@ -42,9 +42,15 @@ export const PlayersApp: React.FC = () => {
 
   // Reportar FPS de la TV al máster cada 2 segundos por el canal de sync (nada por frame)
   useEffect(() => {
+    performanceMonitor.setLocalSource('tv');
     const timer = setInterval(() => {
       const snap = performanceMonitor.sampleLocalFps();
-      syncChannel.sendTvPerfReport(snap.currentFps, snap.avgFps);
+      syncChannel.sendTvPerfReport(
+        snap.currentFps,
+        snap.avgFps,
+        snap.throttled,
+        performanceMonitor.getLongFrames()
+      );
     }, PERF_REFRESH_INTERVAL_MS);
     return () => clearInterval(timer);
   }, []);
@@ -86,6 +92,7 @@ export const PlayersApp: React.FC = () => {
   useEffect(() => {
     // 1. Recibir estado completo ligero desde la ventana máster por BroadcastChannel
     const cleanupState = syncChannel.onState((state) => {
+      performanceMonitor.noteFrameWork('Sync BroadcastChannel');
       const localBuildTime = typeof __APP_BUILD_TIME__ !== 'undefined' ? Number(__APP_BUILD_TIME__) : 0;
       const localVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '';
       const masterBuildTime = typeof state.appBuildTime === 'number' ? state.appBuildTime : 0;

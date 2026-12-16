@@ -111,6 +111,7 @@ export class PixiRenderer {
   private lastFogEnabled = false;
   private lastIsPlayerPreview = false;
   private lastMasterRoofViewMode: MasterRoofViewMode = 'transparent';
+  private lastPlayerRoofsMode: 'auto' | 'hide_all' | 'show_all' = 'auto';
   private lastFogExplored: any[] = [];
   private lastFogRevealed: any[] = [];
   private lastRememberExplored = false;
@@ -707,6 +708,7 @@ export class PixiRenderer {
       statusAnimsEnabled === this.lastSyncStatusAnimsEnabled &&
       statusAnimsIntensity === this.lastSyncStatusAnimsIntensity &&
       attackAnimsEnabled === this.lastSyncAttackAnimsEnabled &&
+      (game.playerRoofsMode ?? 'auto') === this.lastPlayerRoofsMode &&
       game.deathAnimations === this.lastSyncDeathAnimationsRef &&
       isRoomOpen === this.lastSyncOnlineRoomOpen &&
       width === this.lastSyncScreenW &&
@@ -745,6 +747,7 @@ export class PixiRenderer {
     }
 
     // 1. Calcular o recuperar polígonos de visión de tokens de jugador
+    performanceMonitor.noteFrameWork('syncEntities completo');
     const gridSize = game.grid.size || 70;
     const visibilities = visionManager.getTokensVisibility(game.entities, gridSize);
 
@@ -770,6 +773,7 @@ export class PixiRenderer {
     this.lastFogRevealed = game.fog.revealed ?? [];
     this.lastRememberExplored = game.fog.rememberExplored ?? false;
     this.lastShowFarLightsInLoS = game.fog.showFarLightsInLoS ?? false;
+    this.lastPlayerRoofsMode = game.playerRoofsMode ?? 'auto';
     this.lastShowDebugOverlay = showDebugOverlay;
 
     // Sincronizar capas
@@ -784,7 +788,8 @@ export class PixiRenderer {
         fogEnabled: game.fog.enabled,
         explored: game.fog.explored ?? [],
         revealed: game.fog.revealed ?? [],
-        rememberExplored: game.fog.rememberExplored ?? false
+        rememberExplored: game.fog.rememberExplored ?? false,
+        playerRoofsMode: this.lastPlayerRoofsMode
       }
     );
     this.debugVttLayer.update(game.entities, showDebugOverlay && !isPlayerPreview);
@@ -946,7 +951,8 @@ export class PixiRenderer {
         fogEnabled: fogEn,
         explored: this.lastFogExplored ?? [],
         revealed: this.lastFogRevealed ?? [],
-        rememberExplored: this.lastRememberExplored ?? false
+        rememberExplored: this.lastRememberExplored ?? false,
+        playerRoofsMode: this.lastPlayerRoofsMode
       }
     );
 
