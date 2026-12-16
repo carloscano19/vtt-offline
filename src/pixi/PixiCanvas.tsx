@@ -18,6 +18,10 @@ import { visionManager } from '../modules/vision/visionManager';
 import { getMediaDimensions, persistAssetDimensions } from '../utils/mediaDimensions';
 import { cleanTokenName } from '../utils/tokenName';
 import { findBestiaryMatchForTokenName, loadBestiary } from '../modules/dtp/bestiaryService';
+import {
+  createTokenEntityFromPlayerTemplate,
+  type PlayerCharacterTemplate
+} from '../modules/party/playerCharactersService';
 import { FastActionBar } from '../ui/master/components/FastActionBar';
 import {
   selectEntitiesInMarquee,
@@ -1986,6 +1990,28 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
   const handleDrop = async (e: React.DragEvent) => {
     if (!isMaster) return;
     e.preventDefault();
+
+    // Comprobar si se soltó una plantilla de "Personajes del grupo"
+    const pjTemplateData = e.dataTransfer.getData('application/vtt-player-character');
+    if (pjTemplateData) {
+      try {
+        const tpl = JSON.parse(pjTemplateData) as PlayerCharacterTemplate;
+        const { width, height } = getCanvasDimensions();
+        const camera = getCamera();
+        const localMouse = getLocalPointer(e);
+        let worldPos = screenToWorld(localMouse, camera, width, height);
+        const currentGridSize = game.grid.size || 70;
+        if (game.grid.snapToGrid && currentGridSize > 0) {
+          worldPos = snapPointToGrid(worldPos, currentGridSize);
+        }
+        const newPj = createTokenEntityFromPlayerTemplate(tpl, worldPos);
+        addEntity(newPj);
+        selectEntity(newPj.id);
+        return;
+      } catch (err) {
+        console.error('Error al soltar plantilla de PJ en el tablero:', err);
+      }
+    }
 
     // Comprobar si se soltó un efecto animado
     const effectData = e.dataTransfer.getData('application/vtt-effect');

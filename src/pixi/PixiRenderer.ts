@@ -3,7 +3,11 @@ import { ShockwaveFilter } from 'pixi-filters';
 import { GameState, RulerState } from '../types/game';
 import { Point2D } from '../types/entity';
 import { MapsLayer } from './layers/MapsLayer';
-import { RoofsLayer, type MasterRoofViewMode } from './layers/RoofsLayer';
+import {
+  mergeRevealedWithAlwaysVisibleRoofs,
+  RoofsLayer,
+  type MasterRoofViewMode
+} from './layers/RoofsLayer';
 import { DebugVttLayer } from './layers/DebugVttLayer';
 import { GridLayer } from './layers/GridLayer';
 import { TokensLayer } from './layers/TokensLayer';
@@ -776,6 +780,12 @@ export class PixiRenderer {
     this.lastPlayerRoofsMode = game.playerRoofsMode ?? 'auto';
     this.lastShowDebugOverlay = showDebugOverlay;
 
+    const effectiveRevealed = mergeRevealedWithAlwaysVisibleRoofs(
+      game.fog.revealed ?? [],
+      game.entities,
+      this.lastPlayerRoofsMode
+    );
+
     // Sincronizar capas
     this.mapsLayer.syncEntities(game.entities);
     this.roofsLayer?.syncEntities(
@@ -787,7 +797,7 @@ export class PixiRenderer {
       {
         fogEnabled: game.fog.enabled,
         explored: game.fog.explored ?? [],
-        revealed: game.fog.revealed ?? [],
+        revealed: effectiveRevealed,
         rememberExplored: game.fog.rememberExplored ?? false,
         playerRoofsMode: this.lastPlayerRoofsMode
       }
@@ -807,7 +817,7 @@ export class PixiRenderer {
       game.fog.explored ?? [],
       fogBounds,
       gridSize,
-      game.fog.revealed ?? [],
+      effectiveRevealed,
       game.fog.rememberExplored ?? false,
       lights,
       game.fog.showFarLightsInLoS ?? false
@@ -925,6 +935,12 @@ export class PixiRenderer {
       this.lastWorldBounds ??
       (fogEn ? computeViewportWorldBounds(this.lastCamera, width, height) : null);
 
+    const effectiveRevealed = mergeRevealedWithAlwaysVisibleRoofs(
+      this.lastFogRevealed ?? [],
+      this.lastEntities,
+      this.lastPlayerRoofsMode
+    );
+
     if (this.fogLayer) {
       this.fogLayer.update(
         this.app.renderer as Renderer,
@@ -934,7 +950,7 @@ export class PixiRenderer {
         this.lastFogExplored ?? [],
         fogBounds,
         currentGrid,
-        this.lastFogRevealed ?? [],
+        effectiveRevealed,
         this.lastRememberExplored ?? false,
         lights,
         this.lastShowFarLightsInLoS ?? false
@@ -950,7 +966,7 @@ export class PixiRenderer {
       {
         fogEnabled: fogEn,
         explored: this.lastFogExplored ?? [],
-        revealed: this.lastFogRevealed ?? [],
+        revealed: effectiveRevealed,
         rememberExplored: this.lastRememberExplored ?? false,
         playerRoofsMode: this.lastPlayerRoofsMode
       }

@@ -516,6 +516,24 @@ export function normalizeGameState(game: GameState): GameState {
       }
     }
 
+    // Migrar `roof.playerVisibility === 'revealed'` (legado) a `'revealed_fog'`
+    if (nEnt.type === 'map' && Array.isArray(nEnt.mapData?.roofs) && nEnt.mapData.roofs.length > 0) {
+      const needsRoofMigration = nEnt.mapData.roofs.some((r) => r.playerVisibility === 'revealed');
+      if (needsRoofMigration) {
+        nEnt = {
+          ...nEnt,
+          mapData: {
+            ...nEnt.mapData,
+            roofs: nEnt.mapData.roofs.map((r) =>
+              r.playerVisibility === 'revealed'
+                ? { ...r, playerVisibility: 'revealed_fog' as const }
+                : r
+            )
+          }
+        };
+      }
+    }
+
     return nEnt;
   });
 

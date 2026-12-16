@@ -20,6 +20,11 @@ import {
 } from 'lucide-react';
 import { useGameStore } from '../../../../stores/useGameStore';
 import { useUIStore } from '../../../../stores/useUIStore';
+import {
+  buildPlayerCharacterTemplateFromEntity,
+  listPlayerCharacters,
+  savePlayerCharacterTemplate
+} from '../../../../modules/party/playerCharactersService';
 import { getAsset } from '../../../../db/dexie';
 import { ARMOR_NAMES, BESTIARY_LEVEL_PRESETS, INITIAL_BESTIARY } from '../../../../modules/dtp/dtpTables';
 import { BestiaryLoadResult, loadBestiary } from '../../../../modules/dtp/bestiaryService';
@@ -961,6 +966,31 @@ export const DtpCombatSidebar: React.FC = () => {
                               </div>
                             </div>
                           </div>
+
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const { templates } = await listPlayerCharacters();
+                              const normName = (pj.name || '').trim().toLowerCase();
+                              const existing =
+                                templates.find((t) => t.name.trim().toLowerCase() === normName) ||
+                                (pj.assetId
+                                  ? templates.find((t) => t.assetId === pj.assetId)
+                                  : undefined);
+                              const tpl = buildPlayerCharacterTemplateFromEntity(pj, existing);
+                              const res = await savePlayerCharacterTemplate(tpl);
+                              addToast(
+                                existing
+                                  ? `Plantilla "${tpl.name}" actualizada en Personajes del grupo${res.cloudTableMissing ? ' (local)' : ''}`
+                                  : `"${tpl.name}" guardado en Personajes del grupo${res.cloudTableMissing ? ' (local)' : ''}`,
+                                'success',
+                                2500
+                              );
+                            }}
+                            className="w-full py-1 px-2 rounded bg-emerald-900/70 hover:bg-emerald-800 border border-emerald-600/60 text-emerald-200 text-[11px] font-semibold transition-colors cursor-pointer"
+                          >
+                            Guardar en Personajes del grupo
+                          </button>
                         </div>
                       )}
 

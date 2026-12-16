@@ -127,8 +127,8 @@ describe('Rendimiento (fotogramas largos), control de tejados para jugadores y f
     expect(resolveEffectiveRoofPlayerMode(roofAlwaysCovered, 'hide_all')).toBe('always_covered');
     expect(isRoofHiddenForEntities(mapEnt, roofAlwaysCovered, entities, undefined, 100, 'hide_all')).toBe(false);
 
-    // Global 'show_all' + individual 'revealed' → oculto (interior visible)
-    expect(resolveEffectiveRoofPlayerMode(roofRevealed, 'show_all')).toBe('revealed');
+    // Global 'show_all' + individual 'revealed' (migrado a 'revealed_fog') → oculto (interior visible)
+    expect(resolveEffectiveRoofPlayerMode(roofRevealed, 'show_all')).toBe('revealed_fog');
     expect(isRoofHiddenForEntities(mapEnt, roofRevealed, entities, undefined, 100, 'show_all')).toBe(true);
 
     // Global 'show_all' + individual 'global' → nunca se quita aunque el PJ esté dentro

@@ -5,6 +5,7 @@ import { useUIStore, type MasterRoofViewMode } from '../../../stores/useUIStore'
 import {
   hasPlayerTokenInsideRoof,
   hasPlayerVisionInsideRoof,
+  normalizeRoofPlayerVisibility,
   resolveEffectiveRoofPlayerMode
 } from '../../../pixi/layers/RoofsLayer';
 import { visionManager } from '../../../modules/vision/visionManager';
@@ -22,13 +23,35 @@ const PLAYER_ROOFS_GLOBAL_OPTIONS: ReadonlyArray<{
 ];
 
 const INDIVIDUAL_ROOF_OPTIONS: ReadonlyArray<{
-  value: RoofPlayerVisibilityMode;
+  value: 'global' | 'revealed_always' | 'revealed_fog' | 'always_covered';
   label: string;
+  description: string;
 }> = [
-  { value: 'global', label: 'Según el global' },
-  { value: 'revealed', label: 'Revelado' },
-  { value: 'always_covered', label: 'Siempre tapado' }
+  {
+    value: 'global',
+    label: 'Según el global',
+    description: 'Sigue el ajuste global elegido arriba.'
+  },
+  {
+    value: 'revealed_always',
+    label: 'Quitado – interior siempre visible',
+    description: 'Sin tejado y sin niebla dentro: los jugadores ven siempre el interior con luz normal.'
+  },
+  {
+    value: 'revealed_fog',
+    label: 'Quitado – interior al entrar o mirar',
+    description: 'Sin tejado, pero el interior sigue la niebla normal hasta que un PJ entra o mira.'
+  },
+  {
+    value: 'always_covered',
+    label: 'Siempre tapado',
+    description: 'El tejado nunca se quita para los jugadores aunque entren o miren dentro.'
+  }
 ];
+
+const INDIVIDUAL_ROOF_DESC_MAP = new Map(
+  INDIVIDUAL_ROOF_OPTIONS.map((opt) => [opt.value, opt.description])
+);
 
 const MASTER_ROOF_MODE_OPTIONS: ReadonlyArray<{
   value: MasterRoofViewMode;
@@ -231,8 +254,7 @@ export const MapRoofsControl: React.FC = () => {
           <div className="space-y-1.5 max-h-60 overflow-y-auto pr-0.5">
             {mapsWithRoofs.map((mapEnt) =>
               mapEnt.mapData!.roofs!.map((roof, idx) => {
-                const indivMode: RoofPlayerVisibilityMode =
-                  roof.playerVisibility ?? (roof.manualHidden ? 'revealed' : 'global');
+                const indivMode = normalizeRoofPlayerVisibility(roof);
                 const effectiveMode = resolveEffectiveRoofPlayerMode(roof, playerRoofsMode);
                 const insideByPj =
                   effectiveMode === 'auto' && hasPlayerTokenInsideRoof(mapEnt, roof, entities);
@@ -241,7 +263,17 @@ export const MapRoofsControl: React.FC = () => {
                   !insideByPj &&
                   hasPlayerVisionInsideRoof(mapEnt, roof, entities, visibilities, gridSize);
                 const isHidden =
-                  effectiveMode === 'revealed' || (effectiveMode === 'auto' && (insideByPj || seenByPj));
+                  effectiveMode === 'revealed_always' ||
+                  effectiveMode === 'revealed_fog' ||
+                  (effectiveMode === 'auto' && (insideByPj || seenByPj));
+                const helperText =
+                  indivMode === 'global'
+                    ? playerRoofsMode === 'hide_all'
+                      ? 'Global: sin tejado; el interior sigue la niebla normal.'
+                      : playerRoofsMode === 'show_all'
+                        ? 'Global: el tejado permanece siempre tapado.'
+                        : 'Global: se quita automáticamente si un PJ entra o ve el interior.'
+                    : INDIVIDUAL_ROOF_DESC_MAP.get(indivMode) || '';
                 return (
                   <div
                     key={`${mapEnt.id}:${roof.id}`}
@@ -256,15 +288,17 @@ export const MapRoofsControl: React.FC = () => {
                         {roof.name || `Tejado ${idx + 1}`}
                       </div>
                       <span className="text-[9px] font-mono shrink-0 text-slate-400">
-                        {effectiveMode === 'revealed'
-                          ? 'Interior visible'
-                          : effectiveMode === 'always_covered'
-                            ? 'Tapado'
-                            : insideByPj
-                              ? 'PJ dentro'
-                              : seenByPj
-                                ? 'Visto por PJ'
-                                : 'Auto'}
+                        {effectiveMode === 'revealed_always'
+                          ? 'Sin tejado ni niebla'
+                          : effectiveMode === 'revealed_fog'
+                            ? 'Sin tejado (con niebla)'
+                            : effectiveMode === 'always_covered'
+                              ? 'Tapado'
+                              : insideByPj
+                                ? 'PJ dentro'
+                                : seenByPj
+                                  ? 'Visto por PJ'
+                                  : 'Auto'}
                       </span>
                     </div>
                     <select
@@ -285,6 +319,7 @@ export const MapRoofsControl: React.FC = () => {
                         </option>
                       ))}
                     </select>
+                    <p className="text-[9px] text-slate-400 leading-snug">{helperText}</p>
                   </div>
                 );
               })

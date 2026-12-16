@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, X } from 'lucide-react';
-import type { Entity } from '../../../../types/entity';
+import type { Entity, TokenSide } from '../../../../types/entity';
 import {
   ARMOR_NAMES,
   BESTIARY_LEVEL_PRESETS,
@@ -36,6 +36,7 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
   bestiaryMonsters
 }) => {
   const patchTokenDtp = useGameStore((s) => s.patchTokenDtp);
+  const updateEntity = useGameStore((s) => s.updateEntity);
   const setTokenBestiaryLevel = useGameStore((s) => s.setTokenBestiaryLevel);
   const addToast = useUIStore((s) => s.addToast);
   const existing = entity.dtp;
@@ -231,6 +232,44 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
         >
           <X className="w-3.5 h-3.5" />
         </button>
+      </div>
+
+      {/* Selector rápido de bando bien visible */}
+      <div className="space-y-1">
+        <span className="block text-[10px] text-slate-400 font-semibold uppercase tracking-wider">
+          Bando
+        </span>
+        <div className="grid grid-cols-3 gap-1">
+          {(
+            [
+              { value: 'jugador', label: 'Jugador', activeCls: 'bg-emerald-700/80 border-emerald-400 text-white' },
+              { value: 'enemigo', label: 'Enemigo', activeCls: 'bg-rose-700/80 border-rose-400 text-white' },
+              { value: 'neutral', label: 'Neutral', activeCls: 'bg-amber-700/80 border-amber-400 text-white' }
+            ] as const
+          ).map((opt) => {
+            const currentSide: TokenSide =
+              entity.side === 'jugador' || (entity.side as string) === 'pj'
+                ? 'jugador'
+                : entity.side === 'enemigo'
+                  ? 'enemigo'
+                  : 'neutral';
+            const active = currentSide === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                onClick={() => updateEntity(entity.id, { side: opt.value })}
+                className={`py-1 px-1.5 rounded border text-[10px] font-bold transition-colors cursor-pointer ${
+                  active
+                    ? opt.activeCls
+                    : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Cambio rápido de nivel del bestiario en pleno combate */}

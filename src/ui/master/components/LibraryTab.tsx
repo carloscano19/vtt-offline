@@ -34,6 +34,7 @@ import {
 import { authManager } from '../../../modules/auth/authManager';
 import { AuthModal } from './AuthModal';
 import { StorageIndicator } from './StorageIndicator';
+import { PlayerCharactersSection } from './PlayerCharactersSection';
 import { getMediaDimensions, persistAssetDimensions } from '../../../utils/mediaDimensions';
 import { cleanTokenName } from '../../../utils/tokenName';
 import { findBestiaryMatchForTokenName, loadBestiary } from '../../../modules/dtp/bestiaryService';
@@ -596,6 +597,9 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
 
       {/* Indicador de almacenamiento en la biblioteca */}
       <StorageIndicator />
+
+      {/* Plantillas compartidas de Personajes del grupo */}
+      <PlayerCharactersSection />
 
       {/* Buscador en tiempo real y botón de subir */}
       <div className="flex items-center gap-1.5">

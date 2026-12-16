@@ -173,7 +173,13 @@ export interface MapLight {
   rotation?: number;
 }
 
-export type RoofPlayerVisibilityMode = 'global' | 'revealed' | 'always_covered';
+export type RoofPlayerVisibilityMode =
+  | 'global'
+  | 'revealed_always'
+  | 'revealed_fog'
+  | 'always_covered'
+  /** @deprecated Migrado automáticamente a `'revealed_fog'`. */
+  | 'revealed';
 
 export interface MapRoof {
   id: string;

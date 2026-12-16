@@ -1349,10 +1349,12 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         if (ent.id !== mapId || ent.type !== 'map' || !ent.mapData?.roofs) return ent;
         const nextRoofs = ent.mapData.roofs.map((r) => {
           if (r.id !== roofId) return r;
+          const normalizedMode: RoofPlayerVisibilityMode =
+            mode === 'revealed' ? 'revealed_fog' : mode;
           return {
             ...r,
-            playerVisibility: mode,
-            manualHidden: mode === 'revealed'
+            playerVisibility: normalizedMode,
+            manualHidden: normalizedMode === 'revealed_always' || normalizedMode === 'revealed_fog'
           };
         });
         return {

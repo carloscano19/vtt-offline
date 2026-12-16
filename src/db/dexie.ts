@@ -7,8 +7,25 @@ import {
   extractContentHashFromTags
 } from '../modules/storage/assetContentHash';
 import type { EditorAssetToolType, EditorMapRecord } from '../types/mapEditor';
+import type { TokenDtpStats, TokenVision } from '../types/entity';
 
 export type { EditorAssetToolType, EditorMapRecord };
+
+export interface PlayerCharacterTemplateRecord {
+  id: string;
+  name: string;
+  assetId?: string;
+  pvCurrent: number;
+  pvMax: number;
+  ppCurrent: number;
+  ppMax: number;
+  arrows: number;
+  coins: number;
+  vision?: TokenVision;
+  dtpExtra?: Partial<TokenDtpStats>;
+  createdAt: number;
+  updatedAt: number;
+}
 
 export interface StoredGame {
   id: string;
@@ -93,6 +110,7 @@ export class VTTOfflineDatabase extends Dexie {
   editorAssets!: Table<EditorAssetRecord, string>;
   editorThumbnails!: Table<EditorThumbnailRecord, string>;
   editorMaps!: Table<EditorMapRecord, string>;
+  playerCharacters!: Table<PlayerCharacterTemplateRecord, string>;
 
   constructor() {
     super('VTTOfflineDB');
@@ -123,6 +141,19 @@ export class VTTOfflineDatabase extends Dexie {
         'id, folderId, relativePath, category, toolType, cleanName, isFavorite, lastUsedAt, [folderId+relativePath], *tags',
       editorThumbnails: 'assetId, updatedAt',
       editorMaps: 'id, name, updatedAt, createdAt'
+    });
+
+    // Versión 4: Plantillas locales/fallback de Personajes del grupo (playerCharacters)
+    this.version(4).stores({
+      assets: 'id, name, type, createdAt',
+      savedGames: 'id, name, updatedAt, createdAt',
+      autoSave: 'id, updatedAt',
+      editorFolders: 'id, name, addedAt',
+      editorAssets:
+        'id, folderId, relativePath, category, toolType, cleanName, isFavorite, lastUsedAt, [folderId+relativePath], *tags',
+      editorThumbnails: 'assetId, updatedAt',
+      editorMaps: 'id, name, updatedAt, createdAt',
+      playerCharacters: 'id, name, updatedAt'
     });
   }
 }

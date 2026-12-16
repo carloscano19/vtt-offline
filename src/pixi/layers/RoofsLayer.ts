@@ -59,22 +59,83 @@ export interface RoofsFogSyncOptions {
 }
 
 /**
+ * Normaliza el modo individual de un tejado (migrando `'revealed'` y `manualHidden` a `'revealed_fog'`).
+ */
+export function normalizeRoofPlayerVisibility(
+  roof: Pick<MapRoof, 'playerVisibility' | 'manualHidden'>
+): 'global' | 'revealed_always' | 'revealed_fog' | 'always_covered' {
+  const indiv: RoofPlayerVisibilityMode | undefined = roof.playerVisibility;
+  if (indiv === 'revealed_always') return 'revealed_always';
+  if (indiv === 'revealed_fog' || indiv === 'revealed') return 'revealed_fog';
+  if (indiv === 'always_covered') return 'always_covered';
+  if (indiv === 'global') return 'global';
+  return roof.manualHidden ? 'revealed_fog' : 'global';
+}
+
+/**
  * Resuelve el modo efectivo de un tejado combinando el ajuste individual (prevalece) y el global:
- * - `'revealed'`: siempre oculto para jugadores (ven el interior).
+ * - `'revealed_always'`: tejado quitado y además se despeja la niebla dentro de su contorno.
+ * - `'revealed_fog'`: tejado quitado definitivamente, el interior sigue la niebla normal.
  * - `'always_covered'`: nunca se oculta aunque un PJ entre o mire dentro.
  * - `'auto'`: se oculta automáticamente al entrar o ver el interior.
  */
 export function resolveEffectiveRoofPlayerMode(
   roof: MapRoof,
   globalMode: PlayerRoofsMode = 'auto'
-): 'auto' | 'revealed' | 'always_covered' {
-  const indiv: RoofPlayerVisibilityMode | undefined = roof.playerVisibility;
-  if (indiv === 'revealed') return 'revealed';
+): 'auto' | 'revealed_always' | 'revealed_fog' | 'always_covered' {
+  const indiv = normalizeRoofPlayerVisibility(roof);
+  if (indiv === 'revealed_always') return 'revealed_always';
+  if (indiv === 'revealed_fog') return 'revealed_fog';
   if (indiv === 'always_covered') return 'always_covered';
-  if (!indiv && roof.manualHidden) return 'revealed';
-  if (globalMode === 'hide_all') return 'revealed';
+  if (globalMode === 'hide_all') return 'revealed_fog';
   if (globalMode === 'show_all') return 'always_covered';
   return 'auto';
+}
+
+/**
+ * Recopila en coordenadas del mundo los contornos de todos los tejados con modo efectivo
+ * `'revealed_always'` ("Quitado – interior siempre visible") para despejar la niebla dentro de ellos.
+ */
+export function collectAlwaysVisibleRoofRevealedPolygons(
+  entities: readonly Entity[],
+  playerRoofsMode: PlayerRoofsMode = 'auto'
+): ExploredMultiPolygon {
+  const polys: ExploredMultiPolygon = [];
+  for (let i = 0; i < entities.length; i++) {
+    const ent = entities[i];
+    if (ent.type !== 'map' || ent.visibleToPlayers === false) continue;
+    const roofs = ent.mapData?.roofs;
+    if (!Array.isArray(roofs) || roofs.length === 0) continue;
+    for (let j = 0; j < roofs.length; j++) {
+      const roof = roofs[j];
+      if (!roof.contour || roof.contour.length < 3) continue;
+      if (resolveEffectiveRoofPlayerMode(roof, playerRoofsMode) !== 'revealed_always') continue;
+      const worldPts = roof.contour.map((pt) => mapLocalPointToWorld(ent, pt));
+      const ring: [number, number][] = worldPts.map((p) => [p.x, p.y]);
+      ring.push([worldPts[0].x, worldPts[0].y]);
+      polys.push([ring]);
+    }
+  }
+  return polys;
+}
+
+/**
+ * Combina `fog.revealed` con los contornos de tejados en modo `'revealed_always'`
+ * (sin mutar `game.fog.revealed` ni perder el estado previo para "Deshacer revelado").
+ */
+export function mergeRevealedWithAlwaysVisibleRoofs(
+  baseRevealed: ExploredMultiPolygon,
+  entities: readonly Entity[],
+  playerRoofsMode: PlayerRoofsMode = 'auto'
+): ExploredMultiPolygon {
+  const roofRevealed = collectAlwaysVisibleRoofRevealedPolygons(entities, playerRoofsMode);
+  if (roofRevealed.length === 0) return baseRevealed;
+  if (!baseRevealed || baseRevealed.length === 0) {
+    return roofRevealed.length === 1
+      ? roofRevealed
+      : simplifyMulti(safeClip.union(roofRevealed), REALTIME_MASK_SIMPLIFY_TOLERANCE);
+  }
+  return simplifyMulti(safeClip.union(baseRevealed, roofRevealed), REALTIME_MASK_SIMPLIFY_TOLERANCE);
 }
 
 export interface RoofRenderState {
@@ -505,7 +566,7 @@ export function isRoofHiddenForEntities(
   playerRoofsMode: PlayerRoofsMode = 'auto'
 ): boolean {
   const effective = resolveEffectiveRoofPlayerMode(roof, playerRoofsMode);
-  if (effective === 'revealed') return true;
+  if (effective === 'revealed_always' || effective === 'revealed_fog') return true;
   if (effective === 'always_covered') return false;
   if (hasPlayerTokenInsideRoof(mapEntity, roof, allEntities)) return true;
   return hasPlayerVisionInsideRoof(mapEntity, roof, allEntities, visibilities, gridSize);

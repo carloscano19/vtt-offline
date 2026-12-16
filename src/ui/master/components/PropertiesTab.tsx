@@ -1,5 +1,10 @@
 import React from 'react';
 import { useGameStore } from '../../../stores/useGameStore';
+import {
+  buildPlayerCharacterTemplateFromEntity,
+  listPlayerCharacters,
+  savePlayerCharacterTemplate
+} from '../../../modules/party/playerCharactersService';
 import { useUIStore } from '../../../stores/useUIStore';
 import {
   Lock,
@@ -547,6 +552,32 @@ export const PropertiesTab: React.FC = () => {
               );
             })}
           </div>
+          {selectedEntity.side === 'jugador' && (
+            <button
+              type="button"
+              onClick={async () => {
+                const { templates } = await listPlayerCharacters();
+                const normName = (selectedEntity.name || '').trim().toLowerCase();
+                const existing =
+                  templates.find((t) => t.name.trim().toLowerCase() === normName) ||
+                  (selectedEntity.assetId
+                    ? templates.find((t) => t.assetId === selectedEntity.assetId)
+                    : undefined);
+                const tpl = buildPlayerCharacterTemplateFromEntity(selectedEntity, existing);
+                const res = await savePlayerCharacterTemplate(tpl);
+                useUIStore.getState().addToast(
+                  existing
+                    ? `Plantilla "${tpl.name}" actualizada en Personajes del grupo${res.cloudTableMissing ? ' (local)' : ''}`
+                    : `"${tpl.name}" guardado en Personajes del grupo${res.cloudTableMissing ? ' (local)' : ''}`,
+                  'success',
+                  2600
+                );
+              }}
+              className="w-full mt-1.5 py-1.5 px-2.5 rounded bg-emerald-700/80 hover:bg-emerald-600 text-white text-xs font-semibold transition-colors cursor-pointer"
+            >
+              Guardar en Personajes del grupo
+            </button>
+          )}
         </div>
       )}
 
