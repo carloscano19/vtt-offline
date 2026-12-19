@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState, useRef } from 'react';
 import {
   getAllAssets,
-  searchAssets,
   updateAssetName,
   saveAsset,
   saveAssetWithDedupInfo
@@ -22,6 +21,7 @@ import { cloudSync, formatStorageBytes, SyncStatus } from '../../../modules/sync
 import {
   fetchOtherSavedGamesForLibrary,
   formatCloudAssetDate,
+  getAssetCleanupCategory,
   onCloudStorageChanged,
   toggleAssetKeepProtection
 } from '../../../modules/sync/cloudStorageCleanup';
@@ -29,6 +29,7 @@ import {
   buildLibraryAssetUsageIndex,
   countAssetsByNormalizedName,
   getEntityWorldCenter,
+  isInternalMetadataTag,
   resolveAssetProtection
 } from '../../../modules/sync/assetProtection';
 import { authManager } from '../../../modules/auth/authManager';
@@ -55,6 +56,59 @@ import {
   saveMasterSectionExpanded
 } from '../../../modules/settings/masterSpoilerGuard';
 
+export type LibraryTypeFilter = 'all' | 'map' | 'image' | 'video' | 'audio';
+
+export const LIBRARY_TYPE_FILTER_OPTIONS: ReadonlyArray<{
+  id: LibraryTypeFilter;
+  label: string;
+}> = [
+  { id: 'all', label: 'Todo' },
+  { id: 'map', label: 'Mapas' },
+  { id: 'image', label: 'Imágenes/tokens' },
+  { id: 'video', label: 'Vídeos' },
+  { id: 'audio', label: 'Audio' }
+];
+
+export function countLibraryAssetsByType(
+  assets: readonly AssetItem[]
+): Record<LibraryTypeFilter, number> {
+  const counts: Record<LibraryTypeFilter, number> = {
+    all: assets.length,
+    map: 0,
+    image: 0,
+    video: 0,
+    audio: 0
+  };
+  for (const asset of assets) {
+    const cat = getAssetCleanupCategory(asset.type, asset.mimeType);
+    counts[cat] += 1;
+  }
+  return counts;
+}
+
+export function filterLibraryAssets(
+  assets: readonly AssetItem[],
+  typeFilter: LibraryTypeFilter,
+  searchQuery: string
+): AssetItem[] {
+  const q = searchQuery.trim().toLowerCase();
+  return assets.filter((asset) => {
+    if (typeFilter !== 'all') {
+      const cat = getAssetCleanupCategory(asset.type, asset.mimeType);
+      if (cat !== typeFilter) return false;
+    }
+    if (!q) return true;
+    if ((asset.name || '').toLowerCase().includes(q)) return true;
+    if (
+      Array.isArray(asset.tags) &&
+      asset.tags.some((t) => !isInternalMetadataTag(t) && t.toLowerCase().includes(q))
+    ) {
+      return true;
+    }
+    return false;
+  });
+}
+
 export interface LibraryTabProps {
   /** Opcional (útil para tests SSR): lista inicial de assets sin esperar a IndexedDB. */
   initialAssets?: AssetItem[];
@@ -64,13 +118,16 @@ export interface LibraryTabProps {
   initialExpanded?: boolean;
   /** Opcional (útil para tests SSR): texto de búsqueda inicial. */
   initialSearchQuery?: string;
+  /** Opcional (útil para tests SSR): filtro por tipo inicial. */
+  initialTypeFilter?: LibraryTypeFilter;
 }
 
 export const LibraryTab: React.FC<LibraryTabProps> = ({
   initialAssets,
   initialOtherSavedGames,
   initialExpanded,
-  initialSearchQuery
+  initialSearchQuery,
+  initialTypeFilter
 }) => {
   const [assets, setAssets] = useState<AssetItem[]>(() => initialAssets ?? []);
   const [otherSavedGames, setOtherSavedGames] = useState<
@@ -79,6 +136,7 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
   const [togglingPinId, setTogglingPinId] = useState<string | null>(null);
   const focusCycleRef = useRef<Record<string, number>>({});
   const [searchQuery, setSearchQuery] = useState(() => initialSearchQuery ?? '');
+  const [typeFilter, setTypeFilter] = useState<LibraryTypeFilter>(() => initialTypeFilter ?? 'all');
   const [isLibraryExpanded, setIsLibraryExpanded] = useState<boolean>(() =>
     typeof initialExpanded === 'boolean' ? initialExpanded : loadMasterSectionExpanded('library')
   );
@@ -104,8 +162,8 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
   const setMasterCamera = useGameStore((s) => s.setMasterCamera);
   const selectEntity = useUIStore((s) => s.selectEntity);
 
-  const loadAssets = async (query = searchQuery) => {
-    const rawList = query.trim() ? await searchAssets(query) : await getAllAssets();
+  const loadAssets = async () => {
+    const rawList = await getAllAssets();
     // Excluir assets con la etiqueta effect, category:* o map-roof (sub-assets de tejados de mapas)
     const list = rawList.filter(
       (a) =>
@@ -127,8 +185,8 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
 
   useEffect(() => {
     if (initialAssets) return;
-    loadAssets(searchQuery);
-  }, [searchQuery]);
+    loadAssets();
+  }, []);
 
   useEffect(() => {
     if (initialOtherSavedGames) return;
@@ -164,6 +222,8 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
     () => countAssetsByNormalizedName(assets),
     [assets]
   );
+
+  const typeCounts = useMemo(() => countLibraryAssetsByType(assets), [assets]);
 
   const handleFocusOnBoard = (asset: AssetItem, boardEntityIds: string[]) => {
     if (boardEntityIds.length === 0) return;
@@ -679,22 +739,50 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
         )}
       </div>
 
+      {/* Filtro por tipo de asset */}
+      <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filtrar biblioteca por tipo">
+        {LIBRARY_TYPE_FILTER_OPTIONS.map((opt) => {
+          const isActive = typeFilter === opt.id;
+          const count = typeCounts[opt.id];
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              aria-pressed={isActive}
+              onClick={() => setTypeFilter(opt.id)}
+              className={`px-2 py-1 rounded text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer border ${
+                isActive
+                  ? 'bg-sky-600 text-white border-sky-400 shadow-sm'
+                  : 'bg-slate-800/80 hover:bg-slate-700 text-slate-300 border-slate-700/80'
+              }`}
+            >
+              <span>{opt.label}</span>
+              <span
+                className={`text-[10px] font-mono px-1 rounded ${
+                  isActive ? 'bg-sky-900/60 text-sky-100' : 'bg-slate-900/70 text-slate-400'
+                }`}
+              >
+                {count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
       {/* Cuadrícula de assets con miniaturas (plegada por defecto anti-spoiler) */}
       {(() => {
-        const { showItems, isSearchOnlyPreview } = resolveSpoilerListVisibility(
-          isLibraryExpanded,
-          searchQuery
-        );
+        const hasActiveTypeFilter = typeFilter !== 'all';
+        const baseVisibility = resolveSpoilerListVisibility(isLibraryExpanded, searchQuery);
+        const showItems = baseVisibility.showItems || hasActiveTypeFilter;
+        const isSearchOnlyPreview = baseVisibility.isSearchOnlyPreview && !hasActiveTypeFilter;
         const q = searchQuery.trim().toLowerCase();
-        const visibleAssets = q
-          ? assets.filter((a) => (a.name || '').toLowerCase().includes(q))
-          : assets;
+        const visibleAssets = filterLibraryAssets(assets, typeFilter, searchQuery);
 
         if (!showItems) {
           return (
             <div className="p-4 rounded-lg bg-slate-800/60 border border-slate-700/80 text-center space-y-2.5">
               <p className="text-[11px] text-slate-400">
-                Biblioteca oculta para evitar spoilers. Escribe en el buscador para ver coincidencias o despliega todo.
+                Biblioteca oculta para evitar spoilers. Escribe en el buscador, elige un tipo o despliega todo.
               </p>
               <button
                 type="button"
@@ -714,10 +802,20 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
         }
 
         if (visibleAssets.length === 0) {
+          const activeFilterLabel =
+            LIBRARY_TYPE_FILTER_OPTIONS.find((o) => o.id === typeFilter)?.label || '';
           return (
             <div className="p-6 text-center text-slate-500">
-              <p>{q ? `Sin coincidencias para «${searchQuery.trim()}».` : 'No hay elementos en la biblioteca.'}</p>
-              {!q && (
+              <p>
+                {q && hasActiveTypeFilter
+                  ? `Sin coincidencias en ${activeFilterLabel} para «${searchQuery.trim()}».`
+                  : q
+                    ? `Sin coincidencias para «${searchQuery.trim()}».`
+                    : hasActiveTypeFilter
+                      ? `No hay elementos de tipo ${activeFilterLabel} en la biblioteca.`
+                      : 'No hay elementos en la biblioteca.'}
+              </p>
+              {!q && !hasActiveTypeFilter && (
                 <p className="text-[11px] mt-1 text-slate-600">Sube imágenes, mapas o vídeos para empezar.</p>
               )}
             </div>

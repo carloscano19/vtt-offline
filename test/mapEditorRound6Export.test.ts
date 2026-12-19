@@ -305,11 +305,19 @@ describe('Editor de Mapas — Ronda 6 (Sala sobre imagen, Exportación .dd2vtt i
     }
     expect(await getAllAssets()).toHaveLength(1);
 
-    // Crear copia añade un 2.º asset con sufijo "(copia)"
+    // Crear copia tras editar el mapa (geometría distinta) añade un 2.º asset con sufijo "(copia)"
+    const editedDd2vtt = JSON.parse(dd2vttJson);
+    editedDd2vtt.line_of_sight = [
+      ...(editedDd2vtt.line_of_sight || []),
+      [
+        { x: 1, y: 1 },
+        { x: 4, y: 1 }
+      ]
+    ];
     const copied = await importEditorDd2vttToLibrary({
       editorMapId: doc.id,
       mapName: doc.name,
-      dd2vttJson,
+      dd2vttJson: JSON.stringify(editedDd2vtt),
       mode: 'copy'
     });
     expect(copied.status).toBe('ok');

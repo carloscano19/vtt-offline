@@ -2,9 +2,12 @@ import Dexie, { type Table } from 'dexie';
 import { AssetItem, GameState } from '../types/game';
 import { isInternalMetadataTag } from '../modules/sync/assetProtection';
 import {
-  areMapDataEquivalentForDedup,
+  areAssetDimensionsEquivalentForDedup,
+  areMapGeometriesEquivalentForDedup,
   computeBlobSha256,
-  extractContentHashFromTags
+  computeMapDataDedupHash,
+  extractContentHashFromTags,
+  withMapGeometryTag
 } from '../modules/storage/assetContentHash';
 import type { EditorAssetToolType, EditorMapRecord } from '../types/mapEditor';
 import type {
@@ -183,8 +186,76 @@ export interface SaveAssetResult {
 }
 
 /**
+ * Busca en Dexie un asset local equivalente al candidato (mismo `type`, mismo `contentHash`,
+ * mismas dimensiones si ambos las tienen, y misma geometría `mapData` / `__mapgeo:` en mapas).
+ */
+export async function findEquivalentLocalAsset(
+  candidateAsset: Pick<AssetItem, 'id' | 'type' | 'width' | 'height' | 'mapData' | 'tags'> & {
+    blob?: Blob;
+  },
+  contentHash: string
+): Promise<AssetItem | null> {
+  if (!contentHash) return null;
+  const sameTypeAssets = await db.assets.where('type').equals(candidateAsset.type).toArray();
+  for (const candidate of sameTypeAssets) {
+    if (candidate.id === candidateAsset.id) continue;
+    let candidateHash =
+      candidate.contentHash || extractContentHashFromTags(candidate.tags) || undefined;
+
+    // Backfill perezoso de hash para assets antiguos con mismo tamaño de blob
+    if (
+      !candidateHash &&
+      candidate.blob &&
+      candidateAsset.blob &&
+      candidate.blob.size === candidateAsset.blob.size
+    ) {
+      try {
+        candidateHash = await computeBlobSha256(candidate.blob);
+        await db.assets.update(candidate.id, {
+          contentHash: candidateHash
+        });
+      } catch {
+        candidateHash = undefined;
+      }
+    }
+
+    if (candidateHash !== contentHash) continue;
+
+    if (
+      !areAssetDimensionsEquivalentForDedup(
+        candidateAsset.width,
+        candidateAsset.height,
+        candidate.width,
+        candidate.height
+      )
+    ) {
+      continue;
+    }
+
+    if (
+      candidateAsset.type === 'map' &&
+      !areMapGeometriesEquivalentForDedup(
+        candidate.mapData,
+        candidate.tags,
+        candidateAsset.mapData,
+        candidateAsset.tags
+      )
+    ) {
+      continue;
+    }
+
+    return candidate;
+  }
+  return null;
+}
+
+/**
  * Guarda un asset calculando su SHA-256 y deduplicando automáticamente si ya existe
- * otro asset local idéntico (mismo `type` y mismo `contentHash`).
+ * otro asset local equivalente (mismo `type`, mismo `contentHash`, mismas dimensiones y,
+ * en mapas, misma geometría `mapData` / `__mapgeo:`).
+ *
+ * `skipDeduplication: true` solo guarda bajo `asset.id` cuando NO existe otro asset local
+ * equivalente (p. ej. al restaurar un ID concreto de la nube en un dispositivo limpio).
  */
 export async function saveAssetWithDedupInfo(
   asset: AssetItem,
@@ -199,63 +270,42 @@ export async function saveAssetWithDedupInfo(
     }
   }
 
+  const mapGeoHash =
+    asset.type === 'map' && asset.mapData ? computeMapDataDedupHash(asset.mapData) : null;
+  const normalizedTags = mapGeoHash ? withMapGeometryTag(asset.tags, mapGeoHash) : asset.tags;
+
   const normalizedAsset: AssetItem = {
     ...asset,
-    ...(contentHash ? { contentHash } : {})
+    ...(contentHash ? { contentHash } : {}),
+    ...(normalizedTags ? { tags: normalizedTags } : {})
   };
 
-  if (!options?.skipDeduplication && contentHash) {
+  if (contentHash) {
     const existingById = await db.assets.get(normalizedAsset.id);
     if (!existingById) {
-      const sameTypeAssets = await db.assets.where('type').equals(normalizedAsset.type).toArray();
-      for (const candidate of sameTypeAssets) {
-        if (candidate.id === normalizedAsset.id) continue;
-        let candidateHash =
-          candidate.contentHash || extractContentHashFromTags(candidate.tags) || undefined;
-
-        // Backfill perezoso de hash para assets antiguos con mismo tamaño de blob
-        if (
-          !candidateHash &&
-          candidate.blob &&
-          normalizedAsset.blob &&
-          candidate.blob.size === normalizedAsset.blob.size
-        ) {
-          try {
-            candidateHash = await computeBlobSha256(candidate.blob);
-            await db.assets.update(candidate.id, {
-              contentHash: candidateHash
-            });
-          } catch {
-            candidateHash = undefined;
-          }
-        }
-
-        if (candidateHash !== contentHash) continue;
-
-        // Si ambos tienen dimensiones explícitas distintas (p. ej. versión reducida 50 %), no son duplicados
-        if (
-          normalizedAsset.width &&
-          normalizedAsset.height &&
-          candidate.width &&
-          candidate.height &&
-          (normalizedAsset.width !== candidate.width || normalizedAsset.height !== candidate.height)
-        ) {
-          continue;
-        }
-
-        // Para mapas, comprobar también equivalencia de mapData para no mezclar mapas con distintas paredes/tejados
+      const equivalent = await findEquivalentLocalAsset(normalizedAsset, contentHash);
+      if (equivalent) {
+        // Si el asset existente venía de la nube sin mapData pero el nuevo sí trae mapData equivalente, enriquecerlo
         if (
           normalizedAsset.type === 'map' &&
-          !areMapDataEquivalentForDedup(candidate.mapData, normalizedAsset.mapData)
+          normalizedAsset.mapData &&
+          !equivalent.mapData
         ) {
-          continue;
+          try {
+            await db.assets.update(equivalent.id, {
+              mapData: normalizedAsset.mapData,
+              tags: withMapGeometryTag(equivalent.tags, mapGeoHash)
+            });
+          } catch {
+            // ignore
+          }
         }
-
-        // Reutilizar asset existente en vez de crear otro duplicado
-        asset.id = candidate.id;
+        // Reutilizar asset existente en vez de crear otro duplicado (incluso si se pidió skipDeduplication)
+        asset.id = equivalent.id;
         asset.contentHash = contentHash;
+        if (normalizedTags) asset.tags = normalizedTags;
         return {
-          id: candidate.id,
+          id: equivalent.id,
           deduplicated: true,
           contentHash
         };
@@ -263,9 +313,14 @@ export async function saveAssetWithDedupInfo(
     }
   }
 
+  // options?.skipDeduplication solo permite llegar aquí cuando no había otro asset local equivalente
+  void options;
   await db.assets.put(normalizedAsset);
   if (contentHash) {
     asset.contentHash = contentHash;
+  }
+  if (normalizedTags) {
+    asset.tags = normalizedTags;
   }
   return {
     id: normalizedAsset.id,

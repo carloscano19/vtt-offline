@@ -52,6 +52,7 @@ export function isInternalMetadataTag(tag: string): boolean {
     tag.startsWith('roof-of:') ||
     tag.startsWith('__editor_map_id:') ||
     tag.startsWith('__sha256:') ||
+    tag.startsWith('__mapgeo:') ||
     tag.startsWith('sfx-cat:')
   );
 }

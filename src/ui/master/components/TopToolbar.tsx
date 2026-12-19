@@ -56,7 +56,7 @@ import { useUIStore, ActiveTool } from '../../../stores/useUIStore';
 import { useGameStore } from '../../../stores/useGameStore';
 import { buildLightEntityFromMapLight, parseUVTT } from '../../../modules/import/uvttParser';
 import { persistParsedUvttRoofAssets } from '../../../modules/import/roofAssets';
-import { saveAsset } from '../../../db/dexie';
+import { saveAssetWithDedupInfo } from '../../../db/dexie';
 import { AssetItem, AmbientPreset } from '../../../types/game';
 import { Entity } from '../../../types/entity';
 import { videoManager } from '../../../modules/media/videoManager';
@@ -300,8 +300,10 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
             mapData: mapDataWithRoofAssets
           };
 
-          await saveAsset(asset);
-          cloudSync.enqueueUpload(asset.id);
+          const savedAsset = await saveAssetWithDedupInfo(asset);
+          if (!savedAsset.deduplicated) {
+            cloudSync.enqueueUpload(savedAsset.id);
+          }
 
           // Posicionamiento de mapa nuevo:
           // Colocar en el centro de la vista actual del máster
@@ -429,8 +431,10 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
             blob: file,
             createdAt: Date.now()
           };
-          await saveAsset(asset);
-          cloudSync.enqueueUpload(asset.id);
+          const savedAsset = await saveAssetWithDedupInfo(asset);
+          if (!savedAsset.deduplicated) {
+            cloudSync.enqueueUpload(savedAsset.id);
+          }
           useGameStore.getState().addMusicTrack({
             id: `track_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
             name: asset.name,
@@ -487,8 +491,10 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
             height: natH
           };
 
-          await saveAsset(asset);
-          cloudSync.enqueueUpload(asset.id);
+          const savedAsset = await saveAssetWithDedupInfo(asset);
+          if (!savedAsset.deduplicated) {
+            cloudSync.enqueueUpload(savedAsset.id);
+          }
 
           // Escalar automáticamente para que su lado mayor ocupe exactamente 1 casilla (grid.size)
           const currentGridSize = game.grid.size || 70;

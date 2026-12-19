@@ -9,6 +9,7 @@
 import type { MapData } from '../../types/entity';
 
 export const ASSET_CONTENT_HASH_TAG_PREFIX = '__sha256:';
+export const MAP_GEOMETRY_HASH_TAG_PREFIX = '__mapgeo:';
 
 export function makeContentHashTag(hash: string): string {
   return `${ASSET_CONTENT_HASH_TAG_PREFIX}${hash.toLowerCase()}`;
@@ -34,6 +35,32 @@ export function withContentHashTag(
     ? tags.filter((t) => !t.startsWith(ASSET_CONTENT_HASH_TAG_PREFIX))
     : [];
   return [...filtered, cleanTag];
+}
+
+export function makeMapGeometryTag(geoHash: string): string {
+  return `${MAP_GEOMETRY_HASH_TAG_PREFIX}${geoHash.toLowerCase()}`;
+}
+
+export function extractMapGeometryHashFromTags(tags?: readonly string[] | null): string | null {
+  if (!Array.isArray(tags)) return null;
+  for (const tag of tags) {
+    if (typeof tag === 'string' && tag.startsWith(MAP_GEOMETRY_HASH_TAG_PREFIX)) {
+      const hex = tag.slice(MAP_GEOMETRY_HASH_TAG_PREFIX.length).trim().toLowerCase();
+      if (hex.length >= 8) return hex;
+    }
+  }
+  return null;
+}
+
+export function withMapGeometryTag(
+  tags: readonly string[] | undefined | null,
+  geoHash: string | null | undefined
+): string[] {
+  const filtered = Array.isArray(tags)
+    ? tags.filter((t) => !t.startsWith(MAP_GEOMETRY_HASH_TAG_PREFIX))
+    : [];
+  if (!geoHash) return filtered;
+  return [...filtered, makeMapGeometryTag(geoHash)];
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -214,6 +241,18 @@ function buildMapDataDedupSignature(mapData?: MapData): string {
 }
 
 /**
+ * Calcula un hash determinista corto (16 hex) de la geometría de un `MapData`
+ * (paredes, portales, luces, tejados, rejilla) para persistirlo en `tags` como `__mapgeo:<hex>`
+ * y poder comparar mapas equivalentes en Supabase sin migración SQL.
+ */
+export function computeMapDataDedupHash(mapData?: MapData): string | null {
+  if (!mapData) return null;
+  const sig = buildMapDataDedupSignature(mapData);
+  const bytes = new TextEncoder().encode(sig);
+  return bytesToHex(sha256Fallback(bytes)).slice(0, 16);
+}
+
+/**
  * Comprueba si dos `MapData` son estructuralmente equivalentes para deduplicar mapas idénticos
  * sin colisionar mapas que comparten la misma imagen base pero tienen paredes/tejados distintos.
  */
@@ -221,4 +260,41 @@ export function areMapDataEquivalentForDedup(a?: MapData, b?: MapData): boolean 
   if (!a && !b) return true;
   if (!a || !b) return false;
   return buildMapDataDedupSignature(a) === buildMapDataDedupSignature(b);
+}
+
+/**
+ * Compara la equivalencia geométrica de dos mapas usando `mapData` si está presente y,
+ * en su ausencia (p. ej. registros de `vtt.library_assets` o assets restaurados de la nube),
+ * el tag interno `__mapgeo:<hex>`.
+ */
+export function areMapGeometriesEquivalentForDedup(
+  aMapData?: MapData,
+  aTags?: readonly string[] | null,
+  bMapData?: MapData,
+  bTags?: readonly string[] | null
+): boolean {
+  if (aMapData && bMapData) {
+    return areMapDataEquivalentForDedup(aMapData, bMapData);
+  }
+  const hashA = aMapData ? computeMapDataDedupHash(aMapData) : extractMapGeometryHashFromTags(aTags);
+  const hashB = bMapData ? computeMapDataDedupHash(bMapData) : extractMapGeometryHashFromTags(bTags);
+  if (!hashA && !hashB) return true;
+  if (!hashA || !hashB) return false;
+  return hashA === hashB;
+}
+
+/**
+ * Comprueba si las dimensiones de dos assets son compatibles para deduplicación
+ * (si ambos tienen width y height explícitos, deben coincidir tras redondear).
+ */
+export function areAssetDimensionsEquivalentForDedup(
+  widthA?: number | null,
+  heightA?: number | null,
+  widthB?: number | null,
+  heightB?: number | null
+): boolean {
+  const hasA = typeof widthA === 'number' && widthA > 0 && typeof heightA === 'number' && heightA > 0;
+  const hasB = typeof widthB === 'number' && widthB > 0 && typeof heightB === 'number' && heightB > 0;
+  if (!hasA || !hasB) return true;
+  return Math.round(widthA) === Math.round(widthB) && Math.round(heightA) === Math.round(heightB);
 }

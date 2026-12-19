@@ -1,13 +1,24 @@
 import { supabase } from '../supabase/supabaseClient';
 import { authManager } from '../auth/authManager';
-import { db, saveAsset, deleteAsset as deleteLocalAsset, getAllAssets, getAsset } from '../../db/dexie';
+import {
+  db,
+  saveAsset,
+  findEquivalentLocalAsset,
+  deleteAsset as deleteLocalAsset,
+  getAllAssets,
+  getAsset
+} from '../../db/dexie';
 import { AssetItem, AssetType, GameState } from '../../types/game';
 import { invalidateCachedTexture } from '../../pixi/utils/textureCache';
 import {
+  areAssetDimensionsEquivalentForDedup,
+  areMapGeometriesEquivalentForDedup,
   computeBlobSha256,
+  computeMapDataDedupHash,
   extractContentHashFromTags,
   makeContentHashTag,
-  withContentHashTag
+  withContentHashTag,
+  withMapGeometryTag
 } from '../storage/assetContentHash';
 import { syncChannel } from './syncChannel';
 import { useGameStore } from '../../stores/useGameStore';
@@ -222,27 +233,77 @@ class CloudSyncManager {
           }
         }
 
-        // Subir archivo al bucket vtt-assets bajo ruta compartida (reutilizando storage_path si ya existe en la nube con el mismo SHA-256)
+        const mapGeoHash =
+          asset.type === 'map' && asset.mapData ? computeMapDataDedupHash(asset.mapData) : null;
+
+        // Comprobar si ya existe en la nube una fila equivalente (mismo type, SHA-256, dimensiones y geometría de mapa)
         const fileExt = asset.mimeType?.split('/')[1] || 'bin';
         let storagePath = `shared/${asset.type}/${asset.id}.${fileExt}`;
         let reuseCloudBlob = false;
+        let matchedEquivalentCloudId: string | null = null;
 
         if (contentHash) {
           try {
             const hashTag = makeContentHashTag(contentHash);
             const { data: existingCloud } = await supabase
               .from('library_assets')
-              .select('id, storage_path')
+              .select('id, storage_path, width, height, tags')
               .eq('type', asset.type)
               .contains('tags', [hashTag])
-              .limit(1);
-            if (Array.isArray(existingCloud) && existingCloud.length > 0 && existingCloud[0]?.storage_path) {
-              storagePath = existingCloud[0].storage_path;
-              reuseCloudBlob = true;
+              .limit(20);
+
+            if (Array.isArray(existingCloud) && existingCloud.length > 0) {
+              for (const row of existingCloud as Array<Partial<CloudAssetRecord>>) {
+                if (!row?.id) continue;
+                if (row.id === asset.id) {
+                  if (row.storage_path) {
+                    storagePath = row.storage_path;
+                    reuseCloudBlob = true;
+                  }
+                  continue;
+                }
+                const dimsMatch = areAssetDimensionsEquivalentForDedup(
+                  asset.width,
+                  asset.height,
+                  row.width,
+                  row.height
+                );
+                const geoMatch =
+                  asset.type !== 'map' ||
+                  areMapGeometriesEquivalentForDedup(
+                    asset.mapData,
+                    asset.tags,
+                    undefined,
+                    row.tags
+                  );
+                if (dimsMatch && geoMatch) {
+                  matchedEquivalentCloudId = row.id;
+                  break;
+                }
+                if (!reuseCloudBlob && row.storage_path) {
+                  storagePath = row.storage_path;
+                  reuseCloudBlob = true;
+                }
+              }
             }
           } catch {
             // Si falla la consulta de deduplicación en la nube, subir con normalidad
           }
+        }
+
+        // Si ya existe una fila equivalente en la nube, NO crear fila nueva: reasignar el asset local a ese ID y sacarlo de la cola
+        if (matchedEquivalentCloudId) {
+          await this.repointLocalAssetToCloudId(asset, matchedEquivalentCloudId, contentHash, mapGeoHash);
+          this.uploadQueue.shift();
+          this.saveQueueToStorage();
+          this.updateStatus(
+            'syncing',
+            this.uploadQueue.length,
+            this.uploadQueue.length > 0
+              ? `Subiendo elementos (${this.uploadQueue.length} restantes)...`
+              : 'Biblioteca sincronizada'
+          );
+          continue;
         }
 
         const isExceedingSize = asset.blob && asset.blob.size > 50 * 1024 * 1024;
@@ -284,7 +345,10 @@ class CloudSyncManager {
         }
 
         // Registrar o actualizar metadatos en tabla vtt.library_assets
-        const cloudTags = contentHash ? withContentHashTag(asset.tags, contentHash) : (asset.tags || []);
+        let cloudTags = contentHash ? withContentHashTag(asset.tags, contentHash) : (asset.tags || []);
+        if (mapGeoHash) {
+          cloudTags = withMapGeometryTag(cloudTags, mapGeoHash);
+        }
         const payload: Partial<CloudAssetRecord> = {
           id: asset.id,
           user_id: user.id,
@@ -334,6 +398,89 @@ class CloudSyncManager {
   }
 
   /**
+   * Cuando la nube ya contiene una fila equivalente (`targetCloudId`), reasigna el asset local
+   * (y cualquier referencia en el tablero abierto, editorMaps o playerCharacters) al ID existente
+   * sin crear una fila nueva en `vtt.library_assets`.
+   */
+  private async repointLocalAssetToCloudId(
+    localAsset: AssetItem,
+    targetCloudId: string,
+    contentHash?: string,
+    mapGeoHash?: string | null
+  ): Promise<void> {
+    const oldId = localAsset.id;
+    if (!oldId || oldId === targetCloudId) return;
+
+    try {
+      const existingTarget = await db.assets.get(targetCloudId);
+      if (existingTarget) {
+        // Ya existe en local bajo targetCloudId: enriquecer mapData/tags si faltaban y borrar el duplicado oldId
+        const patch: Partial<AssetItem> = {};
+        if (contentHash && !existingTarget.contentHash) {
+          patch.contentHash = contentHash;
+        }
+        if (localAsset.type === 'map' && localAsset.mapData && !existingTarget.mapData) {
+          patch.mapData = localAsset.mapData;
+          if (mapGeoHash) {
+            patch.tags = withMapGeometryTag(existingTarget.tags, mapGeoHash);
+          }
+        }
+        if (Object.keys(patch).length > 0) {
+          await db.assets.update(targetCloudId, patch);
+        }
+        await db.assets.delete(oldId);
+      } else {
+        const nextTags = mapGeoHash ? withMapGeometryTag(localAsset.tags, mapGeoHash) : localAsset.tags;
+        await db.assets.put({
+          ...localAsset,
+          id: targetCloudId,
+          ...(contentHash ? { contentHash } : {}),
+          ...(nextTags ? { tags: nextTags } : {})
+        });
+        await db.assets.delete(oldId);
+      }
+
+      // Reapuntar referencias en la partida abierta
+      const gameStore = useGameStore.getState();
+      const entities = gameStore.game?.entities || [];
+      for (const ent of entities) {
+        if (ent.assetId === oldId) {
+          gameStore.updateEntity(ent.id, { assetId: targetCloudId }, false);
+        }
+      }
+
+      // Reapuntar exportedLibraryAssetId en editorMaps
+      try {
+        const editorMaps = await db.editorMaps.toArray();
+        for (const em of editorMaps) {
+          if (em.exportedLibraryAssetId === oldId) {
+            await db.editorMaps.update(em.id, { exportedLibraryAssetId: targetCloudId });
+          }
+        }
+      } catch {
+        // ignore
+      }
+
+      // Reapuntar plantillas de personajes del grupo
+      try {
+        const pcs = await db.playerCharacters.toArray();
+        for (const pc of pcs) {
+          if (pc.assetId === oldId) {
+            await db.playerCharacters.update(pc.id, { assetId: targetCloudId });
+          }
+        }
+      } catch {
+        // ignore
+      }
+
+      invalidateCachedTexture(oldId);
+      invalidateCachedTexture(targetCloudId);
+    } catch (err) {
+      console.warn(`[cloudSync] Error reasignando asset local ${oldId} -> ${targetCloudId}:`, err);
+    }
+  }
+
+  /**
    * Descarga un lote de assets de la nube con concurrencia limitada (por defecto 4).
    */
   public async downloadBatchWithConcurrency(
@@ -351,6 +498,24 @@ class CloudSyncManager {
         const cloudItem = items[idx];
 
         try {
+          const cloudHash = extractContentHashFromTags(cloudItem.tags) || undefined;
+          if (cloudHash) {
+            const equivalentLocal = await findEquivalentLocalAsset(
+              {
+                id: cloudItem.id,
+                type: cloudItem.type,
+                width: cloudItem.width || undefined,
+                height: cloudItem.height || undefined,
+                tags: cloudItem.tags || []
+              },
+              cloudHash
+            );
+            if (equivalentLocal) {
+              // Ya existe un asset local equivalente: no descargar ni crear duplicado local
+              continue;
+            }
+          }
+
           const { data: blobData, error: downloadError } = await supabase!.storage
             .from('vtt-assets')
             .download(cloudItem.storage_path);
@@ -358,7 +523,6 @@ class CloudSyncManager {
           if (downloadError || !blobData) {
             console.warn(`[cloudSync] No se pudo descargar archivo para ${cloudItem.id}:`, downloadError);
           } else {
-            const cloudHash = extractContentHashFromTags(cloudItem.tags) || undefined;
             const newLocalAsset: AssetItem = {
               id: cloudItem.id,
               name: cloudItem.name,
@@ -372,9 +536,9 @@ class CloudSyncManager {
               height: cloudItem.height || undefined
             };
 
-            await saveAsset(newLocalAsset, { skipDeduplication: true });
-            invalidateCachedTexture(newLocalAsset.id);
-            syncChannel.sendAssetDownloaded(newLocalAsset.id);
+            const savedId = await saveAsset(newLocalAsset, { skipDeduplication: true });
+            invalidateCachedTexture(savedId);
+            syncChannel.sendAssetDownloaded(savedId);
             successCount++;
           }
         } catch (dlErr) {

@@ -5,7 +5,7 @@
  * etiqueta `__editor_map_id:` o nombre) para ofrecer Reemplazar o Crear copia.
  */
 
-import { db, getAllAssets, saveAsset } from '../../db/dexie';
+import { db, getAllAssets, saveAssetWithDedupInfo } from '../../db/dexie';
 import type { Entity, MapData, MapRoof } from '../../types/entity';
 import type { AssetItem } from '../../types/game';
 import { parseUVTT } from './uvttParser';
@@ -256,8 +256,10 @@ export async function importEditorDd2vttToLibrary(params: {
     tags
   };
 
+  let wasDeduplicated = false;
   try {
-    await saveAsset(asset, { skipDeduplication: isReplace || mode === 'copy' });
+    const saved = await saveAssetWithDedupInfo(asset, { skipDeduplication: isReplace });
+    wasDeduplicated = saved.deduplicated;
     const persisted = await db.assets.get(asset.id);
     if (!persisted || !persisted.blob || persisted.blob.size <= 0) {
       throw new Error('El archivo de imagen del mapa no se guardó correctamente en local.');
@@ -270,7 +272,9 @@ export async function importEditorDd2vttToLibrary(params: {
     );
   }
   invalidateCachedTexture(asset.id);
-  cloudSync.enqueueUpload(asset.id);
+  if (isReplace || !wasDeduplicated) {
+    cloudSync.enqueueUpload(asset.id);
+  }
 
   // Guardar el ID de Biblioteca en el documento del editor (para reconocerlo siempre aunque se renombre)
   if (params.editorMapId) {
