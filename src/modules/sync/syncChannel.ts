@@ -1,6 +1,7 @@
 import { GameState, RulerState, CameraState } from '../../types/game';
 import { DiceRollResult } from '../../types/dice';
 import type { AttackAnimationEvent } from '../combat/attackAnimations';
+import type { SnowballEvent } from '../effects/snowballEffect';
 import { onlineRoomManager } from '../online/onlineRoomManager';
 import { buildPartyStatusSummary } from '../combat/partyStatus';
 
@@ -18,6 +19,7 @@ export type SyncMessage =
   | { type: 'APP_RELOAD_REQUEST'; version?: string }
   | { type: 'DICE_ROLL_SYNC'; roll: DiceRollResult }
   | { type: 'ATTACK_ANIMATION'; event: AttackAnimationEvent }
+  | { type: 'SNOWBALL_ROLL'; event: SnowballEvent }
   | { type: 'TURN_ENDED_NOTICE'; message: string }
   | {
       type: 'TV_PERF_REPORT';
@@ -75,6 +77,7 @@ class SyncManager {
   private playerVersionListeners: Set<(info: { appVersion: string; appBuildTime: number }) => void> = new Set();
   private diceRollListeners: Set<(roll: DiceRollResult) => void> = new Set();
   private attackAnimationListeners: Set<(event: AttackAnimationEvent) => void> = new Set();
+  private snowballListeners: Set<(event: SnowballEvent) => void> = new Set();
   private turnEndedNoticeListeners: Set<(message: string) => void> = new Set();
   private tvPerfListeners: Set<
     (report: {
@@ -181,6 +184,11 @@ class SyncManager {
           case 'ATTACK_ANIMATION':
             if (msg.event) {
               this.attackAnimationListeners.forEach((listener) => listener(msg.event));
+            }
+            break;
+          case 'SNOWBALL_ROLL':
+            if (msg.event) {
+              this.snowballListeners.forEach((listener) => listener(msg.event));
             }
             break;
           case 'TURN_ENDED_NOTICE':
@@ -523,6 +531,23 @@ class SyncManager {
   public onAttackAnimation(callback: (event: AttackAnimationEvent) => void): () => void {
     this.attackAnimationListeners.add(callback);
     return () => this.attackAnimationListeners.delete(callback);
+  }
+
+  /**
+   * Envía un evento efímero `SNOWBALL_ROLL` a la TV y a los jugadores remotos.
+   * Nunca se guarda en GameState ni en la partida.
+   */
+  public sendSnowballEvent(event: SnowballEvent) {
+    if (!this.canEmit) return;
+    this.post({ type: 'SNOWBALL_ROLL', event });
+    if (onlineRoomManager.isRoomActive()) {
+      onlineRoomManager.broadcastSnowballEvent(event).catch(() => {});
+    }
+  }
+
+  public onSnowballEvent(callback: (event: SnowballEvent) => void): () => void {
+    this.snowballListeners.add(callback);
+    return () => this.snowballListeners.delete(callback);
   }
 
   public sendTurnEndedNotice(message: string) {

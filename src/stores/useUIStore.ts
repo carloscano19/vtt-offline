@@ -8,7 +8,12 @@ import type {
 import { DiagonalRule, RulerMode, RulerState } from '../types/game';
 import type { DtpMonster } from '../modules/dtp/dtpTables';
 
-export type ActiveTool = 'select' | 'pan' | 'ruler' | 'wall' | 'door' | 'fogReveal' | 'fogHide' | 'light';
+import {
+  clampSnowballSpeed,
+  SNOWBALL_DEFAULT_SPEED
+} from '../modules/effects/snowballEffect';
+
+export type ActiveTool = 'select' | 'pan' | 'ruler' | 'wall' | 'door' | 'fogReveal' | 'fogHide' | 'light' | 'snowballPath';
 export type WallDrawMode = 'line' | 'rectangle';
 export type SidebarTab = 'properties' | 'layers' | 'library' | 'effects' | 'music';
 export type DtpToolTab = 'attack' | 'bestiary' | 'crits' | 'maneuvers' | 'fumbles';
@@ -137,6 +142,11 @@ interface UIStoreState {
   // Editor de mapas local (solo máster)
   mapEditorOpen: boolean;
 
+  // Efecto efímero «Bola de nieve rodando» (solo memoria local, nunca persistido en partida)
+  lastSnowballPath: Point2D[] | null;
+  snowballSpeedCellsPerSec: number;
+  snowballNoAcceleration: boolean;
+
   // Acciones
   setActiveTool: (tool: ActiveTool) => void;
   setSelectedEntityIds: (ids: string[]) => void;
@@ -211,6 +221,9 @@ interface UIStoreState {
   setShowPerformancePanel: (show: boolean) => void;
   togglePerformancePanel: () => void;
   setMapEditorOpen: (open: boolean) => void;
+  setLastSnowballPath: (path: Point2D[] | null) => void;
+  setSnowballSpeedCellsPerSec: (speed: number) => void;
+  setSnowballNoAcceleration: (noAccel: boolean) => void;
 }
 
 let dtpModalTempHideTimer: ReturnType<typeof setTimeout> | null = null;
@@ -249,6 +262,10 @@ export const useUIStore = create<UIStoreState>((set) => ({
   playerLinkModalTarget: null,
   showPerformancePanel: false,
   mapEditorOpen: false,
+
+  lastSnowballPath: null,
+  snowballSpeedCellsPerSec: SNOWBALL_DEFAULT_SPEED,
+  snowballNoAcceleration: false,
 
   ruler: {
     active: false,
@@ -513,6 +530,10 @@ export const useUIStore = create<UIStoreState>((set) => ({
     }
     set({ masterRoofViewMode: mode });
   },
+  setLastSnowballPath: (path) =>
+    set({ lastSnowballPath: path && path.length >= 2 ? path.map((p) => ({ x: p.x, y: p.y })) : null }),
+  setSnowballSpeedCellsPerSec: (speed) => set({ snowballSpeedCellsPerSec: clampSnowballSpeed(speed) }),
+  setSnowballNoAcceleration: (noAccel) => set({ snowballNoAcceleration: Boolean(noAccel) }),
   cycleMasterRoofViewMode: () => {
     let next: MasterRoofViewMode = 'transparent';
     set((state) => {

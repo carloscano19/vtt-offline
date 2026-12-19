@@ -29,6 +29,11 @@ import {
   Disc,
   AlertTriangle
 } from 'lucide-react';
+import {
+  SNOWBALL_MAX_SPEED,
+  SNOWBALL_MIN_SPEED
+} from '../../../modules/effects/snowballEffect';
+import { launchSnowball } from '../../../modules/effects/snowballDispatcher';
 import { ZipPackModal } from './ZipPackModal';
 
 interface EffectCatalogItem {
@@ -304,6 +309,13 @@ export const EffectsTab: React.FC = () => {
   const addEntity = useGameStore((s) => s.addEntity);
   const selectEntity = useUIStore((s) => s.selectEntity);
   const setActiveSidebarTab = useUIStore((s) => s.setActiveSidebarTab);
+  const activeTool = useUIStore((s) => s.activeTool);
+  const setActiveTool = useUIStore((s) => s.setActiveTool);
+  const lastSnowballPath = useUIStore((s) => s.lastSnowballPath);
+  const snowballSpeedCellsPerSec = useUIStore((s) => s.snowballSpeedCellsPerSec);
+  const setSnowballSpeedCellsPerSec = useUIStore((s) => s.setSnowballSpeedCellsPerSec);
+  const snowballNoAcceleration = useUIStore((s) => s.snowballNoAcceleration);
+  const setSnowballNoAcceleration = useUIStore((s) => s.setSnowballNoAcceleration);
   const setShowCreditsModal = useUIStore((s) => s.setShowCreditsModal);
 
   const [search, setSearch] = useState('');
@@ -700,6 +712,72 @@ export const EffectsTab: React.FC = () => {
           className="hidden"
           onChange={handleZipSelect}
         />
+
+        {/* Efecto efímero: Bola de nieve rodando */}
+        <div className="rounded-lg border border-sky-500/30 bg-sky-950/30 p-2 space-y-2">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setActiveTool(activeTool === 'snowballPath' ? 'select' : 'snowballPath')}
+              className={`flex-1 py-1.5 px-2 rounded-md font-medium text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer border ${
+                activeTool === 'snowballPath'
+                  ? 'bg-sky-500 text-slate-950 border-sky-300 shadow-md shadow-sky-500/30'
+                  : 'bg-sky-900/60 hover:bg-sky-800/70 text-sky-100 border-sky-500/40'
+              }`}
+              title="Dibuja un camino en el tablero (clic punto a punto, doble clic o Enter para lanzar)"
+            >
+              <Snowflake className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">
+                {activeTool === 'snowballPath' ? 'Dibujando camino…' : 'Bola de nieve'}
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={!lastSnowballPath || lastSnowballPath.length < 2}
+              onClick={() => {
+                if (!lastSnowballPath || lastSnowballPath.length < 2) return;
+                const gridSize = game.grid.size > 0 ? game.grid.size : 70;
+                launchSnowball(
+                  lastSnowballPath,
+                  snowballSpeedCellsPerSec,
+                  snowballNoAcceleration,
+                  gridSize
+                );
+              }}
+              className="py-1.5 px-2 rounded-md font-medium text-[11px] bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-sky-200 border border-slate-700 transition-colors shrink-0 cursor-pointer"
+              title="Relanzar la bola por el último camino dibujado"
+            >
+              Repetir última bola
+            </button>
+          </div>
+          <div className="flex items-center gap-2 text-[11px] text-slate-300">
+            <label htmlFor="snowball-speed-slider" className="shrink-0 text-slate-400">
+              Velocidad
+            </label>
+            <input
+              id="snowball-speed-slider"
+              type="range"
+              min={SNOWBALL_MIN_SPEED}
+              max={SNOWBALL_MAX_SPEED}
+              step={0.5}
+              value={snowballSpeedCellsPerSec}
+              onChange={(e) => setSnowballSpeedCellsPerSec(Number(e.target.value))}
+              className="flex-1 accent-sky-400 h-1.5"
+            />
+            <span className="w-12 text-right font-mono text-sky-300">
+              {snowballSpeedCellsPerSec} cas/s
+            </span>
+          </div>
+          <label className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={snowballNoAcceleration}
+              onChange={(e) => setSnowballNoAcceleration(e.target.checked)}
+              className="rounded border-slate-600 bg-slate-800 text-sky-500 focus:ring-sky-500"
+            />
+            <span>Sin aceleración</span>
+          </label>
+        </div>
 
         {/* Buscador */}
         <div className="relative">

@@ -39,6 +39,7 @@ import {
   inferAttackAnimationFromTable
 } from '../modules/combat/attackAnimations';
 import { triggerAttackAnimation } from '../modules/combat/attackAnimationDispatcher';
+import { launchSnowball } from '../modules/effects/snowballDispatcher';
 
 const ROTATE_CURSOR = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8' fill='none' stroke='%23000' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpolyline points='21 3 21 8 16 8' fill='none' stroke='%23000' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpath d='M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Cpolyline points='21 3 21 8 16 8' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") 12 12, crosshair`;
 
@@ -115,6 +116,9 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
     screenY: number;
   } | null>(null);
   const [draftWallPoints, setDraftWallPoints] = useState<Point2D[]>([]);
+  const [draftSnowballCount, setDraftSnowballCount] = useState(0);
+  const draftSnowballPointsRef = useRef<Point2D[]>([]);
+  const draftSnowballCursorRef = useRef<Point2D | null>(null);
   const [fogDragRect, setFogDragRect] = useState<{ start: Point2D; current: Point2D } | null>(null);
   const [marqueeRect, setMarqueeRect] = useState<{ start: Point2D; current: Point2D } | null>(null);
   const [hoverCursor, setHoverCursor] = useState<string>('default');
@@ -353,6 +357,42 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
   const revealFogRect = useGameStore((s) => s.revealFogRect);
   const hideFogRect = useGameStore((s) => s.hideFogRect);
 
+  const cancelDraftSnowball = useCallback(() => {
+    draftSnowballPointsRef.current = [];
+    draftSnowballCursorRef.current = null;
+    setDraftSnowballCount(0);
+    rendererRef.current?.updateSnowballDraftPath([], null);
+    if (useUIStore.getState().activeTool === 'snowballPath') {
+      setActiveTool('select');
+    }
+  }, [setActiveTool]);
+
+  const finishDraftSnowball = useCallback(() => {
+    const pts = draftSnowballPointsRef.current;
+    if (pts.length < 2) {
+      useUIStore.getState().addToast('Añade al menos 2 puntos para lanzar la bola de nieve.', 'info', 2500);
+      return;
+    }
+    const ui = useUIStore.getState();
+    const gridSize = game.grid.size > 0 ? game.grid.size : 70;
+    ui.setLastSnowballPath(pts);
+    launchSnowball(pts, ui.snowballSpeedCellsPerSec, ui.snowballNoAcceleration, gridSize);
+    draftSnowballPointsRef.current = [];
+    draftSnowballCursorRef.current = null;
+    setDraftSnowballCount(0);
+    rendererRef.current?.updateSnowballDraftPath([], null);
+    setActiveTool('select');
+  }, [game.grid.size, setActiveTool]);
+
+  useEffect(() => {
+    if (activeTool !== 'snowballPath' && draftSnowballPointsRef.current.length > 0) {
+      draftSnowballPointsRef.current = [];
+      draftSnowballCursorRef.current = null;
+      setDraftSnowballCount(0);
+      rendererRef.current?.updateSnowballDraftPath([], null);
+    }
+  }, [activeTool]);
+
   // Finalizar o cancelar pared con teclado
   const finishDraftWall = useCallback(() => {
     if (draftWallPoints.length < 2) {
@@ -583,9 +623,15 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
         if (activeTool === 'wall') {
           e.preventDefault();
           finishDraftWall();
+        } else if (activeTool === 'snowballPath') {
+          e.preventDefault();
+          finishDraftSnowball();
         }
       } else if (e.code === 'Escape') {
-        if (interactionState.current.isMarqueeSelecting) {
+        if (activeTool === 'snowballPath') {
+          e.preventDefault();
+          cancelDraftSnowball();
+        } else if (interactionState.current.isMarqueeSelecting) {
           e.preventDefault();
           interactionState.current.isMarqueeSelecting = false;
           interactionState.current.marqueeStart = null;
@@ -615,7 +661,7 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [isMaster, activeTool, finishDraftWall, selectedEntityIds, game.entities, game.grid, updateEntity, updateEntitiesBatch]);
+  }, [isMaster, activeTool, finishDraftWall, finishDraftSnowball, cancelDraftSnowball, selectedEntityIds, game.entities, game.grid, updateEntity, updateEntitiesBatch]);
 
   // Funciones auxiliares de cámara y coordenadas
   const getCamera = useCallback(() => {
@@ -751,6 +797,20 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
     }
 
     if (e.button !== 0) return; // Solo clic izquierdo para el resto de acciones
+
+    // Herramienta Bola de nieve rodando: clic punto a punto para trazar la polilínea
+    if (activeTool === 'snowballPath') {
+      const pts = draftSnowballPointsRef.current;
+      const last = pts[pts.length - 1];
+      const minDist = Math.max(3 / Math.max(0.1, camera.zoom), 2);
+      if (!last || Math.hypot(worldPos.x - last.x, worldPos.y - last.y) >= minDist) {
+        pts.push({ x: worldPos.x, y: worldPos.y });
+        setDraftSnowballCount(pts.length);
+      }
+      draftSnowballCursorRef.current = worldPos;
+      rendererRef.current?.updateSnowballDraftPath(pts, worldPos, game.grid.size || 70);
+      return;
+    }
 
     // Herramienta Puerta: un solo clic coloca una puerta de 1 casilla de largo, horizontal, centrada en la línea de cuadrícula más cercana
     if (activeTool === 'door') {
@@ -1212,6 +1272,17 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
     // 4. Medición de regla
     if (activeTool === 'ruler' && ruler.measuring) {
       updateRulerMeasure(worldPos);
+      return;
+    }
+
+    // 4b. Previsualización de trayectoria de bola de nieve
+    if (activeTool === 'snowballPath' && draftSnowballPointsRef.current.length > 0) {
+      draftSnowballCursorRef.current = worldPos;
+      rendererRef.current?.updateSnowballDraftPath(
+        draftSnowballPointsRef.current,
+        worldPos,
+        game.grid.size || 70
+      );
       return;
     }
 
@@ -2191,9 +2262,14 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
     }
   };
 
-  // Doble clic: abre o cierra puertas (o alterna candado si se presiona Alt)
+  // Doble clic: finaliza bola de nieve o abre/cierra puertas (o alterna candado si se presiona Alt)
   const handleDoubleClick = (e: React.MouseEvent) => {
     if (!isMaster) return;
+    if (activeTool === 'snowballPath') {
+      e.preventDefault();
+      finishDraftSnowball();
+      return;
+    }
     const { width, height } = getCanvasDimensions();
     const camera = getCamera();
     const localMouse = getLocalPointer(e);
@@ -2288,7 +2364,8 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
     activeTool === 'light' ||
     activeTool === 'ruler' ||
     activeTool === 'fogReveal' ||
-    activeTool === 'fogHide'
+    activeTool === 'fogHide' ||
+    activeTool === 'snowballPath'
   ) {
     activeCursor = 'cursor-crosshair';
   } else if (hoverCursor !== 'default') {
@@ -2623,6 +2700,36 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
           </div>
         );
       })()}
+      {isMaster && !isPlayerPreviewMode && activeTool === 'snowballPath' && (
+        <div
+          className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 bg-sky-950/95 border border-sky-400/60 text-sky-100 text-xs px-3.5 py-1.5 rounded-full shadow-lg backdrop-blur-xs flex items-center gap-2.5 select-none animate-in fade-in duration-150"
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <span className="w-2 h-2 rounded-full bg-sky-400 animate-pulse" />
+          <span>
+            Bola de nieve ({draftSnowballCount} {draftSnowballCount === 1 ? 'punto' : 'puntos'}) ·{' '}
+            <strong className="text-white font-semibold">Clic</strong>: añadir ·{' '}
+            <strong className="text-white font-semibold">Doble clic / Enter</strong>: lanzar ·{' '}
+            <strong className="text-white font-semibold">Esc</strong>: cancelar
+          </span>
+          {draftSnowballCount >= 2 && (
+            <button
+              type="button"
+              onClick={finishDraftSnowball}
+              className="px-2 py-0.5 rounded-full bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-[11px] cursor-pointer"
+            >
+              Lanzar
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={cancelDraftSnowball}
+            className="px-2 py-0.5 rounded-full bg-slate-900/80 hover:bg-slate-800 text-slate-300 hover:text-white text-[11px] font-semibold cursor-pointer"
+          >
+            Cancelar
+          </button>
+        </div>
+      )}
       {isMaster && !isPlayerPreviewMode && activeTool === 'wall' && (
         <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 z-30 bg-slate-900/90 border border-slate-700/80 text-slate-300 text-xs px-3.5 py-1.5 rounded-full shadow-lg backdrop-blur-xs flex items-center gap-2 select-none animate-in fade-in duration-150">
           <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />

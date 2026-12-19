@@ -6,6 +6,7 @@ import { onlineRoomManager } from '../../modules/online/onlineRoomManager';
 import { audioManager } from '../../modules/audio/audioManager';
 import { sfxManager } from '../../modules/audio/sfxManager';
 import { attackAnimationBus } from '../../modules/combat/attackAnimations';
+import { snowballBus } from '../../modules/effects/snowballEffect';
 import { movementManager } from '../../modules/movement/movementManager';
 import { movementSound } from '../../modules/movement/movementSound';
 import { DicePanel } from '../dice/DicePanel';
@@ -226,6 +227,10 @@ export const RemotePlayerApp: React.FC<RemotePlayerAppProps> = ({ roomCode, init
       attackAnimationBus.emit(event);
     });
 
+    const cleanupSnowball = onlineRoomManager.onSnowballEvent((event) => {
+      snowballBus.emit(event);
+    });
+
     return () => {
       cleanupStatus();
       cleanupWarning();
@@ -233,6 +238,7 @@ export const RemotePlayerApp: React.FC<RemotePlayerAppProps> = ({ roomCode, init
       cleanupPos();
       cleanupSfx();
       cleanupAttackAnim();
+      cleanupSnowball();
       onlineRoomManager.closeRoom();
     };
   }, [isJoined, savedName, pmSnapshot.playerName, roomCode, messagesOnly, personalSecret, setGame, setPlayerCamera]);

@@ -5,6 +5,7 @@ import { PixiCanvas } from '../../pixi/PixiCanvas';
 import { CanvasErrorBoundary } from '../common/CanvasErrorBoundary';
 import { syncChannel } from '../../modules/sync/syncChannel';
 import { attackAnimationBus } from '../../modules/combat/attackAnimations';
+import { snowballBus } from '../../modules/effects/snowballEffect';
 import { invalidateCachedTexture } from '../../pixi/utils/textureCache';
 import {
   PERF_REFRESH_INTERVAL_MS,
@@ -198,6 +199,11 @@ export const PlayersApp: React.FC = () => {
       attackAnimationBus.emit(event);
     });
 
+    // 9. Recibir eventos efímeros de «Bola de nieve rodando» desde el máster
+    const cleanupSnowball = syncChannel.onSnowballEvent((event) => {
+      snowballBus.emit(event);
+    });
+
     return () => {
       cleanupState();
       cleanupEntityPos();
@@ -208,6 +214,7 @@ export const PlayersApp: React.FC = () => {
       cleanupReload();
       cleanupTurnNotice();
       cleanupAttackAnim();
+      cleanupSnowball();
     };
   }, [setGame, setPlayerCamera, setRulerMode, setRulerDiagonalRule, setRulerVisibleToPlayers, startRulerMeasure, updateRulerMeasure, clearRuler]);
 
