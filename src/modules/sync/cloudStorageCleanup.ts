@@ -18,7 +18,7 @@ import { supabase } from '../supabase/supabaseClient';
 import { authManager } from '../auth/authManager';
 import { db } from '../../db/dexie';
 import { useGameStore } from '../../stores/useGameStore';
-import { cloudSync } from './cloudSync';
+import { cloudSync, type FailedUploadRecord } from './cloudSync';
 import {
   AssetProtectionMode,
   collectAutoProtectedAssets,
@@ -26,14 +26,37 @@ import {
   isInternalMetadataTag,
   resolveAssetProtection
 } from './assetProtection';
-import { getRoofParentMapAssetId } from '../import/roofAssets';
-import type { GameState } from '../../types/game';
+import { getRoofParentMapAssetId, isRoofAssetTags } from '../import/roofAssets';
+import {
+  areAssetDimensionsEquivalentForDedup,
+  areMapGeometriesEquivalentForDedup,
+  computeBlobSha256,
+  extractContentHashFromTags
+} from '../storage/assetContentHash';
+import type { AssetItem, GameState } from '../../types/game';
 
 export const LARGE_ASSET_THRESHOLD_BYTES = 5 * 1024 * 1024; // 5 MB
 
-export type CloudCleanupFilter = 'all' | 'unused' | 'over_5mb';
+export type CloudCleanupFilter = 'all' | 'unused' | 'over_5mb' | 'local_only';
 export type CloudCleanupAssetCategory = 'map' | 'image' | 'video' | 'audio';
 export type CloudCleanupTypeFilter = 'all' | CloudCleanupAssetCategory;
+
+export type LocalOnlyAssetStatus = 'pending' | 'failed' | 'equivalent';
+
+export interface LocalOnlyAssetEntry {
+  id: string;
+  name: string;
+  type: string;
+  mimeType: string;
+  cleanupCategory: CloudCleanupAssetCategory;
+  sizeBytes: number;
+  tags: string[];
+  status: LocalOnlyAssetStatus;
+  errorMessage?: string;
+  failedAt?: number;
+  equivalentCloudId?: string;
+  equivalentCloudName?: string;
+}
 
 export interface CloudLibraryAssetRow {
   id: string;
@@ -41,6 +64,8 @@ export interface CloudLibraryAssetRow {
   type?: string | null;
   mime_type?: string | null;
   size?: number | null;
+  width?: number | null;
+  height?: number | null;
   tags?: string[] | null;
   protected?: boolean | null;
   created_at?: string | null;
@@ -85,6 +110,7 @@ export interface CloudAssetUsageEntry {
 
 export interface CloudAssetUsageReport {
   items: CloudAssetUsageEntry[];
+  localOnlyItems: LocalOnlyAssetEntry[];
   gameSources: CloudCleanupGameSourceSummary[];
   totalBytes: number;
   warnings: string[];
@@ -587,10 +613,184 @@ export async function fetchOtherSavedGamesForLibrary(
  * Consulta `vtt.library_assets` y todas las partidas/listas de música para saber qué ocupa espacio,
  * qué está en uso y qué está protegido.
  */
+/**
+ * Construye la lista «Solo en local»: assets de la Biblioteca local que no tienen fila
+ * en la nube con su mismo `id`, clasificados como:
+ * - 'equivalent': ya existe una fila equivalente en la nube con otro `id` (mismo type, SHA-256, dimensiones y geometría)
+ * - 'failed': falló su última subida (con el mensaje guardado)
+ * - 'pending': pendiente de subir
+ */
+export async function buildLocalOnlyAssetList(
+  localAssets: readonly AssetItem[],
+  cloudRows: readonly CloudLibraryAssetRow[],
+  failedUploads: Record<string, FailedUploadRecord> = {}
+): Promise<LocalOnlyAssetEntry[]> {
+  const cloudIds = new Set(cloudRows.map((r) => r.id));
+
+  // Pre-indexar filas de la nube por (type + sha256) para búsqueda O(1)
+  const cloudByTypeAndHash = new Map<string, CloudLibraryAssetRow[]>();
+  for (const row of cloudRows) {
+    const hash = extractContentHashFromTags(row.tags);
+    if (!hash) continue;
+    const key = `${(row.type || 'image').toLowerCase()}::${hash}`;
+    const list = cloudByTypeAndHash.get(key) || [];
+    list.push(row);
+    cloudByTypeAndHash.set(key, list);
+  }
+
+  const out: LocalOnlyAssetEntry[] = [];
+
+  for (const local of localAssets) {
+    if (!local || !local.id) continue;
+    if (cloudIds.has(local.id)) continue;
+    if (isRoofAssetTags(local.tags)) continue;
+
+    let contentHash = local.contentHash || extractContentHashFromTags(local.tags) || undefined;
+    if (!contentHash && local.blob) {
+      try {
+        contentHash = await computeBlobSha256(local.blob);
+      } catch {
+        contentHash = undefined;
+      }
+    }
+
+    let equivalentRow: CloudLibraryAssetRow | null = null;
+    if (contentHash) {
+      const key = `${(local.type || 'image').toLowerCase()}::${contentHash}`;
+      const candidates = cloudByTypeAndHash.get(key) || [];
+      for (const row of candidates) {
+        if (row.id === local.id) continue;
+        const dimsMatch = areAssetDimensionsEquivalentForDedup(
+          local.width,
+          local.height,
+          row.width,
+          row.height
+        );
+        const geoMatch =
+          local.type !== 'map' ||
+          areMapGeometriesEquivalentForDedup(local.mapData, local.tags, undefined, row.tags);
+        if (dimsMatch && geoMatch) {
+          equivalentRow = row;
+          break;
+        }
+      }
+    }
+
+    const failed = failedUploads[local.id];
+    const sizeBytes = Math.max(0, local.blob?.size || 0);
+    const cleanupCategory = getAssetCleanupCategory(local.type, local.mimeType);
+    const tags = Array.isArray(local.tags) ? local.tags : [];
+
+    if (equivalentRow) {
+      out.push({
+        id: local.id,
+        name: (local.name || '').trim() || `Asset ${local.id}`,
+        type: local.type,
+        mimeType: local.mimeType || '',
+        cleanupCategory,
+        sizeBytes,
+        tags,
+        status: 'equivalent',
+        equivalentCloudId: equivalentRow.id,
+        equivalentCloudName: (equivalentRow.name || '').trim() || equivalentRow.id
+      });
+    } else if (failed) {
+      out.push({
+        id: local.id,
+        name: (local.name || '').trim() || `Asset ${local.id}`,
+        type: local.type,
+        mimeType: local.mimeType || '',
+        cleanupCategory,
+        sizeBytes,
+        tags,
+        status: 'failed',
+        errorMessage: failed.message,
+        failedAt: failed.failedAt
+      });
+    } else {
+      out.push({
+        id: local.id,
+        name: (local.name || '').trim() || `Asset ${local.id}`,
+        type: local.type,
+        mimeType: local.mimeType || '',
+        cleanupCategory,
+        sizeBytes,
+        tags,
+        status: 'pending'
+      });
+    }
+  }
+
+  const order: Record<LocalOnlyAssetStatus, number> = {
+    failed: 0,
+    pending: 1,
+    equivalent: 2
+  };
+  out.sort(
+    (a, b) =>
+      order[a.status] - order[b.status] ||
+      b.sizeBytes - a.sizeBytes ||
+      a.name.localeCompare(b.name, 'es', { sensitivity: 'base' })
+  );
+
+  return out;
+}
+
+export function filterLocalOnlyAssets(
+  items: readonly LocalOnlyAssetEntry[],
+  typeFilter: CloudCleanupTypeFilter = 'all',
+  searchQuery = ''
+): LocalOnlyAssetEntry[] {
+  const q = normalizeCloudSearchText(searchQuery);
+  return items.filter((item) => {
+    if (typeFilter !== 'all' && item.cleanupCategory !== typeFilter) return false;
+    if (!q) return true;
+    if (normalizeCloudSearchText(item.name).includes(q)) return true;
+    if (
+      item.tags.some(
+        (t) => !isInternalMetadataTag(t) && normalizeCloudSearchText(t).includes(q)
+      )
+    ) {
+      return true;
+    }
+    if (
+      item.equivalentCloudName &&
+      normalizeCloudSearchText(item.equivalentCloudName).includes(q)
+    ) {
+      return true;
+    }
+    if (item.errorMessage && normalizeCloudSearchText(item.errorMessage).includes(q)) {
+      return true;
+    }
+    const statusText =
+      item.status === 'failed'
+        ? 'fallo'
+        : item.status === 'equivalent'
+          ? 'ya esta en la nube'
+          : 'pendiente de subir';
+    return statusText.includes(q);
+  });
+}
+
+/**
+ * Devuelve los IDs de la lista «Solo en local» que deben subirse con «Subir todos los pendientes»:
+ * SOLO los pendientes y los fallidos (NUNCA los equivalentes que ya están en la nube).
+ */
+export function getUploadableLocalOnlyIds(
+  items: readonly LocalOnlyAssetEntry[],
+  typeFilter: CloudCleanupTypeFilter = 'all',
+  searchQuery = ''
+): string[] {
+  return filterLocalOnlyAssets(items, typeFilter, searchQuery)
+    .filter((item) => item.status === 'pending' || item.status === 'failed')
+    .map((item) => item.id);
+}
+
 export async function fetchCloudAssetUsageReport(): Promise<CloudAssetUsageReport> {
   if (!supabase || !authManager.isAuthenticated()) {
     return {
       items: [],
+      localOnlyItems: [],
       gameSources: [],
       totalBytes: 0,
       warnings: ['No hay sesión activa en la nube.'],
@@ -603,7 +803,7 @@ export async function fetchCloudAssetUsageReport(): Promise<CloudAssetUsageRepor
 
   const { data: assetsData, error: assetsErr } = await supabase
     .from('library_assets')
-    .select('id, name, type, mime_type, size, tags, created_at, updated_at, storage_path');
+    .select('id, name, type, mime_type, size, width, height, tags, created_at, updated_at, storage_path');
 
   if (assetsErr) {
     throw new Error(assetsErr.message || 'No se pudo leer vtt.library_assets');
@@ -743,8 +943,21 @@ export async function fetchCloudAssetUsageReport(): Promise<CloudAssetUsageRepor
   const items = buildCloudAssetUsageList(cloudAssets, usageSources);
   const totalBytes = items.reduce((sum, item) => sum + item.sizeBytes, 0);
 
+  let localOnlyItems: LocalOnlyAssetEntry[] = [];
+  try {
+    const localAssets = await db.assets.toArray();
+    localOnlyItems = await buildLocalOnlyAssetList(
+      localAssets,
+      cloudAssets,
+      cloudSync.getFailedUploads()
+    );
+  } catch {
+    localOnlyItems = [];
+  }
+
   return {
     items,
+    localOnlyItems,
     gameSources,
     totalBytes,
     warnings,

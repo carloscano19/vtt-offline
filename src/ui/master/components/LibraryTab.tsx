@@ -616,7 +616,7 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
               <CloudOff className="w-3.5 h-3.5 text-slate-500" />
               <span>Biblioteca local</span>
             </span>
-          ) : syncStatus.state === 'synced' ? (
+          ) : syncStatus.state === 'synced' && syncStatus.failedCount === 0 ? (
             <span className="flex items-center gap-1 text-emerald-400 font-medium text-[11px]">
               <Cloud className="w-3.5 h-3.5 text-emerald-400" />
               <span>Sincronizada</span>
@@ -630,6 +630,14 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
             <span className="flex items-center gap-1 text-slate-400 font-medium text-[11px]">
               <CloudOff className="w-3.5 h-3.5" />
               <span>Sin conexión</span>
+            </span>
+          ) : syncStatus.failedCount > 0 ? (
+            <span
+              className="flex items-center gap-1 text-amber-300 font-semibold text-[11px] truncate max-w-[170px]"
+              title={syncStatus.message}
+            >
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+              <span className="truncate">{syncStatus.failedCount} sin subir</span>
             </span>
           ) : (
             <span className="flex items-center gap-1 text-rose-400 font-medium text-[11px] truncate max-w-[170px]" title={syncStatus.message}>

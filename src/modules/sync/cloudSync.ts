@@ -27,9 +27,16 @@ import { cloudGameSync } from '../persistence/cloudGameSync';
 
 export type SyncState = 'synced' | 'syncing' | 'offline' | 'unauthenticated' | 'error';
 
+export interface FailedUploadRecord {
+  id: string;
+  message: string;
+  failedAt: number;
+}
+
 export interface SyncStatus {
   state: SyncState;
   pendingCount: number;
+  failedCount: number;
   message?: string;
 }
 
@@ -52,18 +59,21 @@ interface CloudAssetRecord {
 }
 
 const QUEUE_STORAGE_KEY = 'vtt_cloud_upload_queue_v1';
+const FAILED_UPLOADS_STORAGE_KEY = 'vtt_cloud_failed_uploads_v1';
 
 class CloudSyncManager {
   private listeners: Set<SyncListener> = new Set();
   private isSyncing = false;
   private currentProcessPromise: Promise<void> | null = null;
   private uploadQueue: string[] = []; // IDs de assets pendientes de subir
+  private failedUploads: Record<string, FailedUploadRecord> = {}; // Último fallo por assetId
   private currentState: SyncState = 'unauthenticated';
   private currentMessage = '';
   private missingNotices: string[] = [];
 
   constructor() {
     this.loadQueueFromStorage();
+    this.loadFailedUploadsFromStorage();
 
     // Escuchar eventos de red del navegador
     if (typeof window !== 'undefined') {
@@ -99,8 +109,95 @@ class CloudSyncManager {
     return {
       state: this.currentState,
       pendingCount: this.uploadQueue.length,
+      failedCount: this.getFailedCount(),
       message: this.currentMessage
     };
+  }
+
+  public getFailedUploads(): Record<string, FailedUploadRecord> {
+    return { ...this.failedUploads };
+  }
+
+  public getFailedUpload(assetId: string): FailedUploadRecord | null {
+    return this.failedUploads[assetId] ?? null;
+  }
+
+  public getFailedCount(): number {
+    return Object.keys(this.failedUploads).length;
+  }
+
+  public getUploadQueueIds(): string[] {
+    return [...this.uploadQueue];
+  }
+
+  public clearFailedUpload(assetId: string): void {
+    if (!this.failedUploads[assetId]) return;
+    delete this.failedUploads[assetId];
+    this.saveFailedUploadsToStorage();
+    if (!this.isSyncing && this.uploadQueue.length === 0 && authManager.isAuthenticated()) {
+      this.resolveIdleStatus();
+    } else {
+      this.updateStatus(this.currentState, this.uploadQueue.length, this.currentMessage);
+    }
+  }
+
+  public clearAllFailedUploads(): void {
+    this.failedUploads = {};
+    this.saveFailedUploadsToStorage();
+    if (!this.isSyncing && this.uploadQueue.length === 0 && authManager.isAuthenticated()) {
+      this.resolveIdleStatus();
+    }
+  }
+
+  public async retryUpload(assetId: string): Promise<void> {
+    if (!assetId) return;
+    if (this.failedUploads[assetId]) {
+      delete this.failedUploads[assetId];
+      this.saveFailedUploadsToStorage();
+    }
+    if (!this.uploadQueue.includes(assetId)) {
+      this.uploadQueue.push(assetId);
+      this.saveQueueToStorage();
+    }
+    await this.processQueue();
+  }
+
+  public async retryUploads(assetIds: readonly string[]): Promise<void> {
+    let changed = false;
+    for (const id of assetIds) {
+      if (!id) continue;
+      if (this.failedUploads[id]) {
+        delete this.failedUploads[id];
+        changed = true;
+      }
+      if (!this.uploadQueue.includes(id)) {
+        this.uploadQueue.push(id);
+      }
+    }
+    if (changed) this.saveFailedUploadsToStorage();
+    this.saveQueueToStorage();
+    await this.processQueue();
+  }
+
+  private recordFailedUpload(assetId: string, message: string): void {
+    this.failedUploads[assetId] = {
+      id: assetId,
+      message,
+      failedAt: Date.now()
+    };
+    this.saveFailedUploadsToStorage();
+  }
+
+  private resolveIdleStatus(): void {
+    const failedList = Object.values(this.failedUploads);
+    if (failedList.length > 0) {
+      failedList.sort((a, b) => b.failedAt - a.failedAt);
+      const latest = failedList[0];
+      const msg = `${failedList.length} sin subir · ${latest.message}`;
+      this.updateStatus('error', this.uploadQueue.length, msg);
+    } else {
+      this.updateStatus('synced', 0, 'Biblioteca sincronizada');
+    }
   }
 
   public onStatusChange(listener: SyncListener): () => void {
@@ -114,13 +211,49 @@ class CloudSyncManager {
   private updateStatus(state: SyncState, pendingCount: number, message?: string) {
     this.currentState = state;
     this.currentMessage = message || '';
-    const status: SyncStatus = { state, pendingCount, message: this.currentMessage };
+    const status: SyncStatus = {
+      state,
+      pendingCount,
+      failedCount: this.getFailedCount(),
+      message: this.currentMessage
+    };
     for (const listener of this.listeners) {
       try {
         listener(status);
       } catch (err) {
         console.error('[cloudSync] Error en listener de sync:', err);
       }
+    }
+  }
+
+  private loadFailedUploadsFromStorage() {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem(FAILED_UPLOADS_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            this.failedUploads = parsed;
+          }
+        }
+      }
+    } catch {
+      this.failedUploads = {};
+    }
+  }
+
+  private saveFailedUploadsToStorage() {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const keys = Object.keys(this.failedUploads);
+        if (keys.length === 0) {
+          localStorage.removeItem(FAILED_UPLOADS_STORAGE_KEY);
+        } else {
+          localStorage.setItem(FAILED_UPLOADS_STORAGE_KEY, JSON.stringify(this.failedUploads));
+        }
+      }
+    } catch (err) {
+      console.warn('[cloudSync] Error guardando fallos en localStorage:', err);
     }
   }
 
@@ -183,7 +316,7 @@ class CloudSyncManager {
     }
 
     if (this.uploadQueue.length === 0) {
-      this.updateStatus('synced', 0, 'Biblioteca sincronizada');
+      this.resolveIdleStatus();
       return;
     }
 
@@ -215,178 +348,227 @@ class CloudSyncManager {
         const asset = await db.assets.get(assetId);
 
         if (!asset) {
-          // El asset ya no existe localmente, quitarlo de la cola
+          // El asset ya no existe localmente, quitarlo de la cola y de fallos
           this.uploadQueue.shift();
           this.saveQueueToStorage();
+          if (this.failedUploads[assetId]) {
+            delete this.failedUploads[assetId];
+            this.saveFailedUploadsToStorage();
+          }
           continue;
         }
 
-        // Calcular SHA-256 si aún no está en el asset local (se guarda en contentHash local y como __sha256: en tags de la nube)
-        let contentHash = asset.contentHash || extractContentHashFromTags(asset.tags) || undefined;
-        if (!contentHash && asset.blob) {
-          try {
-            contentHash = await computeBlobSha256(asset.blob);
-            asset.contentHash = contentHash;
-            await db.assets.update(asset.id, { contentHash });
-          } catch {
-            contentHash = undefined;
+        try {
+          // Calcular SHA-256 si aún no está en el asset local (se guarda en contentHash local y como __sha256: en tags de la nube)
+          let contentHash = asset.contentHash || extractContentHashFromTags(asset.tags) || undefined;
+          if (!contentHash && asset.blob) {
+            try {
+              contentHash = await computeBlobSha256(asset.blob);
+              asset.contentHash = contentHash;
+              await db.assets.update(asset.id, { contentHash });
+            } catch {
+              contentHash = undefined;
+            }
           }
-        }
 
-        const mapGeoHash =
-          asset.type === 'map' && asset.mapData ? computeMapDataDedupHash(asset.mapData) : null;
+          const mapGeoHash =
+            asset.type === 'map' && asset.mapData ? computeMapDataDedupHash(asset.mapData) : null;
 
-        // Comprobar si ya existe en la nube una fila equivalente (mismo type, SHA-256, dimensiones y geometría de mapa)
-        const fileExt = asset.mimeType?.split('/')[1] || 'bin';
-        let storagePath = `shared/${asset.type}/${asset.id}.${fileExt}`;
-        let reuseCloudBlob = false;
-        let matchedEquivalentCloudId: string | null = null;
+          // Comprobar si ya existe en la nube una fila equivalente (mismo type, SHA-256, dimensiones y geometría de mapa)
+          const fileExt = asset.mimeType?.split('/')[1] || 'bin';
+          let storagePath = `shared/${asset.type}/${asset.id}.${fileExt}`;
+          let reuseCloudBlob = false;
+          let matchedEquivalentCloudId: string | null = null;
+          let matchedEquivalentCloudName: string | null = null;
 
-        if (contentHash) {
-          try {
-            const hashTag = makeContentHashTag(contentHash);
-            const { data: existingCloud } = await supabase
-              .from('library_assets')
-              .select('id, storage_path, width, height, tags')
-              .eq('type', asset.type)
-              .contains('tags', [hashTag])
-              .limit(20);
+          if (contentHash) {
+            try {
+              const hashTag = makeContentHashTag(contentHash);
+              const { data: existingCloud } = await supabase
+                .from('library_assets')
+                .select('id, name, storage_path, width, height, tags')
+                .eq('type', asset.type)
+                .contains('tags', [hashTag])
+                .limit(20);
 
-            if (Array.isArray(existingCloud) && existingCloud.length > 0) {
-              for (const row of existingCloud as Array<Partial<CloudAssetRecord>>) {
-                if (!row?.id) continue;
-                if (row.id === asset.id) {
-                  if (row.storage_path) {
+              if (Array.isArray(existingCloud) && existingCloud.length > 0) {
+                for (const row of existingCloud as Array<Partial<CloudAssetRecord>>) {
+                  if (!row?.id) continue;
+                  if (row.id === asset.id) {
+                    if (row.storage_path) {
+                      storagePath = row.storage_path;
+                      reuseCloudBlob = true;
+                    }
+                    continue;
+                  }
+                  const dimsMatch = areAssetDimensionsEquivalentForDedup(
+                    asset.width,
+                    asset.height,
+                    row.width,
+                    row.height
+                  );
+                  const geoMatch =
+                    asset.type !== 'map' ||
+                    areMapGeometriesEquivalentForDedup(
+                      asset.mapData,
+                      asset.tags,
+                      undefined,
+                      row.tags
+                    );
+                  if (dimsMatch && geoMatch) {
+                    matchedEquivalentCloudId = row.id;
+                    matchedEquivalentCloudName = row.name ?? null;
+                    break;
+                  }
+                  if (!reuseCloudBlob && row.storage_path) {
                     storagePath = row.storage_path;
                     reuseCloudBlob = true;
                   }
-                  continue;
-                }
-                const dimsMatch = areAssetDimensionsEquivalentForDedup(
-                  asset.width,
-                  asset.height,
-                  row.width,
-                  row.height
-                );
-                const geoMatch =
-                  asset.type !== 'map' ||
-                  areMapGeometriesEquivalentForDedup(
-                    asset.mapData,
-                    asset.tags,
-                    undefined,
-                    row.tags
-                  );
-                if (dimsMatch && geoMatch) {
-                  matchedEquivalentCloudId = row.id;
-                  break;
-                }
-                if (!reuseCloudBlob && row.storage_path) {
-                  storagePath = row.storage_path;
-                  reuseCloudBlob = true;
                 }
               }
+            } catch {
+              // Si falla la consulta de deduplicación en la nube, subir con normalidad
             }
-          } catch {
-            // Si falla la consulta de deduplicación en la nube, subir con normalidad
           }
-        }
 
-        // Si ya existe una fila equivalente en la nube, NO crear fila nueva: reasignar el asset local a ese ID y sacarlo de la cola
-        if (matchedEquivalentCloudId) {
-          await this.repointLocalAssetToCloudId(asset, matchedEquivalentCloudId, contentHash, mapGeoHash);
+          // Si ya existe una fila equivalente en la nube, NO crear fila nueva: reasignar el asset local a ese ID y sacarlo de la cola
+          if (matchedEquivalentCloudId) {
+            await this.repointLocalAssetToCloudId(
+              asset,
+              matchedEquivalentCloudId,
+              contentHash,
+              mapGeoHash,
+              matchedEquivalentCloudName
+            );
+            if (this.failedUploads[assetId]) {
+              delete this.failedUploads[assetId];
+              this.saveFailedUploadsToStorage();
+            }
+            this.uploadQueue.shift();
+            this.saveQueueToStorage();
+            this.updateStatus(
+              'syncing',
+              this.uploadQueue.length,
+              this.uploadQueue.length > 0
+                ? `Subiendo elementos (${this.uploadQueue.length} restantes)...`
+                : 'Biblioteca sincronizada'
+            );
+            continue;
+          }
+
+          const isExceedingSize = asset.blob && asset.blob.size > 50 * 1024 * 1024;
+          if (isExceedingSize) {
+            const sizeMb = ((asset.blob?.size || 0) / (1024 * 1024)).toFixed(1);
+            const errorMsg = `«${asset.name}» supera el límite de 50 MB de Supabase (${sizeMb} MB)`;
+            this.recordFailedUpload(assetId, errorMsg);
+            this.uploadQueue.shift();
+            this.saveQueueToStorage();
+            try {
+              useUIStore.getState().addToast(errorMsg, 'warning', 6000);
+            } catch {}
+            continue;
+          }
+
+          // Subir blob a Storage solo si no existe ya un blob idéntico en la nube
+          if (!reuseCloudBlob) {
+            const { error: storageError } = await supabase.storage
+              .from('vtt-assets')
+              .upload(storagePath, asset.blob, {
+                contentType: asset.mimeType || 'application/octet-stream',
+                upsert: true
+              });
+
+            if (storageError) {
+              console.error(`[cloudSync] Error al subir asset ${asset.id} a Storage:`, storageError);
+              const isSizeError =
+                (asset.blob && asset.blob.size > 50 * 1024 * 1024) ||
+                storageError.message?.toLowerCase().includes('payload too large') ||
+                storageError.message?.toLowerCase().includes('exceeded') ||
+                storageError.message?.toLowerCase().includes('entity too large') ||
+                (storageError as any).statusCode === '413' ||
+                (storageError as any).status === 413;
+
+              const errorMsg = isSizeError
+                ? `«${asset.name}» supera el límite de 50 MB de Supabase`
+                : `Error al subir «${asset.name}»: ${storageError.message || 'Error de almacenamiento'}`;
+
+              this.recordFailedUpload(assetId, errorMsg);
+              this.uploadQueue.shift();
+              this.saveQueueToStorage();
+              try {
+                useUIStore.getState().addToast(errorMsg, 'warning', 6000);
+              } catch {}
+              continue;
+            }
+          }
+
+          // Registrar o actualizar metadatos en tabla vtt.library_assets
+          let cloudTags = contentHash ? withContentHashTag(asset.tags, contentHash) : (asset.tags || []);
+          if (mapGeoHash) {
+            cloudTags = withMapGeometryTag(cloudTags, mapGeoHash);
+          }
+          const payload: Partial<CloudAssetRecord> = {
+            id: asset.id,
+            user_id: user.id,
+            name: asset.name,
+            type: asset.type,
+            mime_type: asset.mimeType,
+            size: Math.max(0, Math.round(asset.blob.size || 0)),
+            tags: cloudTags,
+            storage_path: storagePath,
+            width:
+              typeof asset.width === 'number' && Number.isFinite(asset.width)
+                ? Math.round(asset.width)
+                : null,
+            height:
+              typeof asset.height === 'number' && Number.isFinite(asset.height)
+                ? Math.round(asset.height)
+                : null,
+            updated_at: new Date().toISOString()
+          };
+
+          const { error: dbError } = await supabase
+            .from('library_assets')
+            .upsert(payload, { onConflict: 'id' });
+
+          if (dbError) {
+            console.error(`[cloudSync] Error al guardar metadatos de ${asset.id}:`, dbError);
+            const errorMsg = `Error al sincronizar «${asset.name}»: ${dbError.message || 'Error en metadatos'}`;
+            this.recordFailedUpload(assetId, errorMsg);
+            this.uploadQueue.shift();
+            this.saveQueueToStorage();
+            try {
+              useUIStore.getState().addToast(errorMsg, 'warning', 6000);
+            } catch {}
+            continue;
+          }
+
+          // Subida exitosa: limpiar fallo previo si existía y sacar de la cola
+          if (this.failedUploads[assetId]) {
+            delete this.failedUploads[assetId];
+            this.saveFailedUploadsToStorage();
+          }
           this.uploadQueue.shift();
           this.saveQueueToStorage();
           this.updateStatus(
             'syncing',
             this.uploadQueue.length,
-            this.uploadQueue.length > 0
-              ? `Subiendo elementos (${this.uploadQueue.length} restantes)...`
-              : 'Biblioteca sincronizada'
+            `Subiendo elementos (${this.uploadQueue.length} restantes)...`
           );
+        } catch (itemErr: any) {
+          console.error(`[cloudSync] Error inesperado subiendo ${assetId}:`, itemErr);
+          const errorMsg = `Error al subir «${asset.name}»: ${itemErr?.message || String(itemErr)}`;
+          this.recordFailedUpload(assetId, errorMsg);
+          this.uploadQueue.shift();
+          this.saveQueueToStorage();
+          try {
+            useUIStore.getState().addToast(errorMsg, 'warning', 6000);
+          } catch {}
           continue;
         }
-
-        const isExceedingSize = asset.blob && asset.blob.size > 50 * 1024 * 1024;
-        if (isExceedingSize) {
-          const sizeMb = ((asset.blob?.size || 0) / (1024 * 1024)).toFixed(1);
-          const errorMsg = `«${asset.name}» supera el límite de 50 MB de Supabase (${sizeMb} MB)`;
-          this.uploadQueue.shift();
-          this.saveQueueToStorage();
-          throw new Error(errorMsg);
-        }
-
-        // Subir blob a Storage solo si no existe ya un blob idéntico en la nube
-        if (!reuseCloudBlob) {
-          const { error: storageError } = await supabase.storage
-            .from('vtt-assets')
-            .upload(storagePath, asset.blob, {
-              contentType: asset.mimeType || 'application/octet-stream',
-              upsert: true
-            });
-
-          if (storageError) {
-            console.error(`[cloudSync] Error al subir asset ${asset.id} a Storage:`, storageError);
-            const isSizeError =
-              (asset.blob && asset.blob.size > 50 * 1024 * 1024) ||
-              storageError.message?.toLowerCase().includes('payload too large') ||
-              storageError.message?.toLowerCase().includes('exceeded') ||
-              storageError.message?.toLowerCase().includes('entity too large') ||
-              (storageError as any).statusCode === '413' ||
-              (storageError as any).status === 413;
-
-            const errorMsg = isSizeError
-              ? `«${asset.name}» supera el límite de 50 MB de Supabase`
-              : `Error al subir «${asset.name}»: ${storageError.message || 'Error de almacenamiento'}`;
-
-            this.uploadQueue.shift();
-            this.saveQueueToStorage();
-            throw new Error(errorMsg);
-          }
-        }
-
-        // Registrar o actualizar metadatos en tabla vtt.library_assets
-        let cloudTags = contentHash ? withContentHashTag(asset.tags, contentHash) : (asset.tags || []);
-        if (mapGeoHash) {
-          cloudTags = withMapGeometryTag(cloudTags, mapGeoHash);
-        }
-        const payload: Partial<CloudAssetRecord> = {
-          id: asset.id,
-          user_id: user.id,
-          name: asset.name,
-          type: asset.type,
-          mime_type: asset.mimeType,
-          size: Math.max(0, Math.round(asset.blob.size || 0)),
-          tags: cloudTags,
-          storage_path: storagePath,
-          width:
-            typeof asset.width === 'number' && Number.isFinite(asset.width)
-              ? Math.round(asset.width)
-              : null,
-          height:
-            typeof asset.height === 'number' && Number.isFinite(asset.height)
-              ? Math.round(asset.height)
-              : null,
-          updated_at: new Date().toISOString()
-        };
-
-        const { error: dbError } = await supabase
-          .from('library_assets')
-          .upsert(payload, { onConflict: 'id' });
-
-        if (dbError) {
-          console.error(`[cloudSync] Error al guardar metadatos de ${asset.id}:`, dbError);
-          this.uploadQueue.shift();
-          this.saveQueueToStorage();
-          throw new Error(`Error al sincronizar «${asset.name}»: ${dbError.message || 'Error en metadatos'}`);
-        }
-
-        // Eliminado con éxito de la cola
-        this.uploadQueue.shift();
-        this.saveQueueToStorage();
-        this.updateStatus('syncing', this.uploadQueue.length, `Subiendo elementos (${this.uploadQueue.length} restantes)...`);
       }
 
-      this.updateStatus('synced', 0, 'Biblioteca sincronizada');
+      this.resolveIdleStatus();
     } catch (err: any) {
       console.error('[cloudSync] Error procesando cola de subida:', err);
       const errMsg = err?.message || String(err);
@@ -406,7 +588,8 @@ class CloudSyncManager {
     localAsset: AssetItem,
     targetCloudId: string,
     contentHash?: string,
-    mapGeoHash?: string | null
+    mapGeoHash?: string | null,
+    targetCloudName?: string | null
   ): Promise<void> {
     const oldId = localAsset.id;
     if (!oldId || oldId === targetCloudId) return;
@@ -475,6 +658,21 @@ class CloudSyncManager {
 
       invalidateCachedTexture(oldId);
       invalidateCachedTexture(targetCloudId);
+
+      // Avisar al usuario únicamente si el nombre en la nube difiere del nombre local
+      const localName = (localAsset.name || '').trim();
+      const cloudName = (targetCloudName || '').trim();
+      if (localName && cloudName && localName !== cloudName) {
+        try {
+          useUIStore
+            .getState()
+            .addToast(
+              `"${localName}" ya existía en la nube como "${cloudName}"; se ha enlazado sin duplicar`,
+              'info',
+              4500
+            );
+        } catch {}
+      }
     } catch (err) {
       console.warn(`[cloudSync] Error reasignando asset local ${oldId} -> ${targetCloudId}:`, err);
     }
@@ -779,11 +977,22 @@ class CloudSyncManager {
       }
       this.saveQueueToStorage();
 
+      // Limpiar fallos de assets que ya existen en la nube o ya no están en local
+      const localIds = new Set(localAssets.map((a) => a.id));
+      let failedChanged = false;
+      for (const failedId of Object.keys(this.failedUploads)) {
+        if (cloudIds.has(failedId) || !localIds.has(failedId)) {
+          delete this.failedUploads[failedId];
+          failedChanged = true;
+        }
+      }
+      if (failedChanged) this.saveFailedUploadsToStorage();
+
       // Procesar la cola si hay elementos locales por subir
       if (this.uploadQueue.length > 0) {
         await this.processQueue();
       } else {
-        this.updateStatus('synced', 0, 'Biblioteca sincronizada');
+        this.resolveIdleStatus();
       }
     } catch (err: any) {
       console.error('[cloudSync] Error durante syncOnLogin:', err);
@@ -853,9 +1062,10 @@ class CloudSyncManager {
       // ignore lookup error
     }
 
-    // 1. Quitar de la cola de subida si estaba pendiente
+    // 1. Quitar de la cola de subida si estaba pendiente y limpiar fallo registrado
     this.uploadQueue = this.uploadQueue.filter((id) => id !== assetId);
     this.saveQueueToStorage();
+    this.clearFailedUpload(assetId);
 
     // 2. Borrar de IndexedDB local
     await deleteLocalAsset(assetId);

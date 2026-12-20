@@ -10,6 +10,7 @@ import {
   Search,
   ShieldCheck,
   Trash2,
+  Upload,
   X
 } from 'lucide-react';
 import {
@@ -18,6 +19,7 @@ import {
   CloudCleanupGameSourceSummary,
   CloudCleanupTypeFilter,
   LARGE_ASSET_THRESHOLD_BYTES,
+  LocalOnlyAssetEntry,
   computeEndAdventureCandidates,
   computeFreedBytesForIds,
   computeSelectedFreedBytes,
@@ -25,12 +27,15 @@ import {
   deleteUnusedCloudAssets,
   fetchCloudAssetUsageReport,
   filterCloudAssetUsage,
+  filterLocalOnlyAssets,
   formatAssetMb,
   formatCloudAssetDate,
   getAssetTypeLabel,
   getSelectableUnusedIds,
+  getUploadableLocalOnlyIds,
   toggleAssetKeepProtection
 } from '../../../modules/sync/cloudStorageCleanup';
+import { cloudSync } from '../../../modules/sync/cloudSync';
 import { resolveAssetProtection } from '../../../modules/sync/assetProtection';
 import { useUIStore } from '../../../stores/useUIStore';
 
@@ -40,6 +45,10 @@ interface CloudStorageCleanupModalProps {
   onDeleted?: () => void;
   /** Opcional (útil para tests SSR): lista inicial precargada. */
   initialItems?: CloudAssetUsageEntry[];
+  /** Opcional (útil para tests SSR): lista inicial de assets «Solo en local». */
+  initialLocalOnlyItems?: LocalOnlyAssetEntry[];
+  /** Opcional (útil para tests SSR): filtro inicial. */
+  initialFilter?: CloudCleanupFilter;
   /** Opcional (útil para tests SSR): texto de búsqueda inicial. */
   initialSearchQuery?: string;
   /** Opcional (útil para tests SSR): selección inicial. */
@@ -53,6 +62,8 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
   onClose,
   onDeleted,
   initialItems,
+  initialLocalOnlyItems,
+  initialFilter,
   initialSearchQuery,
   initialSelectedIds,
   disablePortal
@@ -60,6 +71,10 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
   const addToast = useUIStore((s) => s.addToast);
 
   const [items, setItems] = useState<CloudAssetUsageEntry[]>(() => initialItems ?? []);
+  const [localOnlyItems, setLocalOnlyItems] = useState<LocalOnlyAssetEntry[]>(
+    () => initialLocalOnlyItems ?? []
+  );
+  const [uploadingIds, setUploadingIds] = useState<Set<string>>(() => new Set());
   const [gameSources, setGameSources] = useState<CloudCleanupGameSourceSummary[]>([]);
   const [totalBytes, setTotalBytes] = useState(() =>
     initialItems ? initialItems.reduce((acc, i) => acc + i.sizeBytes, 0) : 0
@@ -68,7 +83,7 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
   const [incompleteUsageScan, setIncompleteUsageScan] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [filter, setFilter] = useState<CloudCleanupFilter>('all');
+  const [filter, setFilter] = useState<CloudCleanupFilter>(() => initialFilter ?? 'all');
   const [typeFilter, setTypeFilter] = useState<CloudCleanupTypeFilter>('all');
   const [searchQuery, setSearchQuery] = useState(() => initialSearchQuery ?? '');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(
@@ -92,6 +107,7 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
     try {
       const report = await fetchCloudAssetUsageReport();
       setItems(report.items);
+      setLocalOnlyItems(report.localOnlyItems);
       setGameSources(report.gameSources);
       setTotalBytes(report.totalBytes);
       setWarnings(report.warnings);
@@ -155,10 +171,51 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, isDeleting, onClose]);
 
+  const isLocalOnlyView = filter === 'local_only';
+
   const filteredItems = useMemo(
-    () => filterCloudAssetUsage(items, filter, typeFilter, searchQuery),
-    [items, filter, typeFilter, searchQuery]
+    () => (isLocalOnlyView ? [] : filterCloudAssetUsage(items, filter, typeFilter, searchQuery)),
+    [items, filter, typeFilter, searchQuery, isLocalOnlyView]
   );
+
+  const filteredLocalOnlyItems = useMemo(
+    () => filterLocalOnlyAssets(localOnlyItems, typeFilter, searchQuery),
+    [localOnlyItems, typeFilter, searchQuery]
+  );
+
+  const uploadableLocalOnlyIds = useMemo(
+    () => getUploadableLocalOnlyIds(localOnlyItems, typeFilter, searchQuery),
+    [localOnlyItems, typeFilter, searchQuery]
+  );
+
+  const handleUploadLocalAsset = async (assetId: string) => {
+    if (uploadingIds.has(assetId)) return;
+    setUploadingIds((prev) => new Set(prev).add(assetId));
+    try {
+      await cloudSync.retryUpload(assetId);
+      await loadReport();
+      onDeleted?.();
+    } finally {
+      setUploadingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(assetId);
+        return next;
+      });
+    }
+  };
+
+  const handleUploadAllPendingLocal = async () => {
+    if (uploadableLocalOnlyIds.length === 0 || uploadingIds.size > 0) return;
+    const ids = [...uploadableLocalOnlyIds];
+    setUploadingIds(new Set(ids));
+    try {
+      await cloudSync.retryUploads(ids);
+      await loadReport();
+      onDeleted?.();
+    } finally {
+      setUploadingIds(new Set());
+    }
+  };
 
   const unusedCount = useMemo(() => items.filter((i) => !i.inUse).length, [items]);
   const over5MbCount = useMemo(
@@ -663,7 +720,12 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
             </div>
             {searchQuery.trim().length > 0 && (
               <span className="text-[11px] font-medium text-sky-300 whitespace-nowrap shrink-0">
-                {filteredItems.length} {filteredItems.length === 1 ? 'resultado' : 'resultados'}
+                {(() => {
+                  const count = isLocalOnlyView
+                    ? filteredLocalOnlyItems.length
+                    : filteredItems.length;
+                  return `${count} ${count === 1 ? 'resultado' : 'resultados'}`;
+                })()}
               </span>
             )}
           </div>
@@ -674,7 +736,8 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
               [
                 { id: 'all', label: `Todo (${items.length})` },
                 { id: 'unused', label: `Sin usar (${unusedCount})` },
-                { id: 'over_5mb', label: `Más de 5 MB (${over5MbCount})` }
+                { id: 'over_5mb', label: `Más de 5 MB (${over5MbCount})` },
+                { id: 'local_only', label: `Solo en local (${localOnlyItems.length})` }
               ] as const
             ).map((f) => (
               <button
@@ -683,8 +746,12 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
                 onClick={() => setFilter(f.id)}
                 className={`px-3 py-1 rounded-full font-semibold transition-colors cursor-pointer ${
                   filter === f.id
-                    ? 'bg-sky-600 text-white'
-                    : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+                    ? f.id === 'local_only'
+                      ? 'bg-amber-600 text-white'
+                      : 'bg-sky-600 text-white'
+                    : f.id === 'local_only' && localOnlyItems.length > 0
+                      ? 'bg-amber-950/70 hover:bg-amber-900/70 text-amber-200 border border-amber-600/50'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
                 }`}
               >
                 {f.label}
@@ -774,6 +841,106 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
             <div className="py-10 text-center space-y-2 text-rose-300 text-xs">
               <AlertTriangle className="w-6 h-6 mx-auto text-rose-400" />
               <p>{loadError}</p>
+            </div>
+          ) : isLocalOnlyView ? (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                <span className="text-[11px] text-slate-400">
+                  Assets en este navegador sin fila propia en la nube ({filteredLocalOnlyItems.length}).
+                </span>
+                <button
+                  type="button"
+                  disabled={uploadableLocalOnlyIds.length === 0 || uploadingIds.size > 0}
+                  onClick={handleUploadAllPendingLocal}
+                  className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:bg-slate-800 disabled:text-slate-500 disabled:cursor-not-allowed text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  {uploadingIds.size > 0 ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    Subir todos los pendientes ({uploadableLocalOnlyIds.length})
+                  </span>
+                </button>
+              </div>
+
+              {filteredLocalOnlyItems.length === 0 ? (
+                <div className="py-10 text-center text-slate-400 text-xs space-y-1">
+                  {searchQuery.trim().length > 0 ? (
+                    <p className="text-slate-200 font-medium">
+                      Nada coincide con &quot;{searchQuery.trim()}&quot; en local
+                    </p>
+                  ) : (
+                    <p>Todos los assets locales están sincronizados con la nube.</p>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {filteredLocalOnlyItems.map((loc) => {
+                    const isUploading = uploadingIds.has(loc.id);
+                    const canUpload = loc.status === 'pending' || loc.status === 'failed';
+                    return (
+                      <div
+                        key={loc.id}
+                        className={`flex items-start justify-between gap-3 p-2.5 rounded-lg border ${
+                          loc.status === 'failed'
+                            ? 'bg-rose-950/30 border-rose-700/60'
+                            : loc.status === 'equivalent'
+                              ? 'bg-slate-950/60 border-slate-700/70'
+                              : 'bg-slate-950/80 border-slate-800'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className="text-xs font-bold text-white truncate max-w-[300px]"
+                              title={loc.name}
+                            >
+                              {loc.name}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] text-slate-300 shrink-0">
+                              {getAssetTypeLabel(loc.type, loc.mimeType)}
+                            </span>
+                            <span className="font-mono text-[11px] text-amber-300 shrink-0">
+                              {formatAssetMb(loc.sizeBytes)}
+                            </span>
+                          </div>
+                          <div className="text-[11px]">
+                            {loc.status === 'failed' ? (
+                              <span className="text-rose-300">
+                                Falló: {loc.errorMessage || 'Error de subida'}
+                              </span>
+                            ) : loc.status === 'equivalent' ? (
+                              <span className="text-sky-300">
+                                Ya está en la nube como &quot;{loc.equivalentCloudName}&quot;
+                              </span>
+                            ) : (
+                              <span className="text-amber-300">Pendiente de subir</span>
+                            )}
+                          </div>
+                        </div>
+
+                        {canUpload && (
+                          <button
+                            type="button"
+                            disabled={isUploading}
+                            onClick={() => handleUploadLocalAsset(loc.id)}
+                            className="px-2.5 py-1 rounded-lg bg-sky-700 hover:bg-sky-600 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer"
+                          >
+                            {isUploading ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Upload className="w-3.5 h-3.5" />
+                            )}
+                            <span>Subir</span>
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           ) : filteredItems.length === 0 ? (
             <div className="py-12 text-center text-slate-400 text-xs space-y-1">

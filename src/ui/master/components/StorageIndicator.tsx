@@ -46,14 +46,18 @@ export const StorageIndicator: React.FC<StorageIndicatorProps> = ({ compact = fa
   if (!currentUser) return null;
 
   if (compact) {
-    if (syncStatus.state === 'error') {
+    if (syncStatus.state === 'error' || syncStatus.failedCount > 0) {
+      const label =
+        syncStatus.failedCount > 0
+          ? `${syncStatus.failedCount} sin subir`
+          : syncStatus.message || 'Error sync';
       return (
         <div
-          className="flex items-center gap-1.5 text-[10px] text-rose-300 select-none py-1 px-2 bg-rose-950/60 rounded border border-rose-800/80 truncate cursor-help"
-          title={`Error de sincronización en la nube: ${syncStatus.message}`}
+          className="flex items-center gap-1.5 text-[10px] text-amber-200 select-none py-1 px-2 bg-amber-950/70 rounded border border-amber-600/70 truncate cursor-help"
+          title={`Sincronización en la nube: ${syncStatus.message || label}`}
         >
-          <AlertCircle className="w-3 h-3 text-rose-400 shrink-0" />
-          <span className="truncate">{syncStatus.message}</span>
+          <AlertCircle className="w-3 h-3 text-amber-400 shrink-0" />
+          <span className="truncate font-semibold">{label}</span>
         </div>
       );
     }
@@ -107,14 +111,20 @@ export const StorageIndicator: React.FC<StorageIndicatorProps> = ({ compact = fa
           style={{ width: `${Math.max(3, Math.min(100, usage.percentage))}%` }}
         />
       </div>
-      {syncStatus.state === 'error' && (
-        <div
-          className="flex items-center gap-1.5 text-[10px] text-rose-300 py-1 px-2 bg-rose-950/60 rounded border border-rose-800/80 truncate mt-1.5"
+      {(syncStatus.state === 'error' || syncStatus.failedCount > 0) && (
+        <button
+          type="button"
+          onClick={() => setCleanupOpen(true)}
+          className="w-full flex items-center gap-1.5 text-[10px] text-amber-200 py-1 px-2 bg-amber-950/70 hover:bg-amber-900/70 rounded border border-amber-600/70 truncate mt-1.5 cursor-pointer text-left"
           title={syncStatus.message}
         >
-          <AlertCircle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-          <span className="truncate">{syncStatus.message}</span>
-        </div>
+          <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          <span className="truncate font-semibold">
+            {syncStatus.failedCount > 0
+              ? `${syncStatus.failedCount} sin subir · Ver`
+              : syncStatus.message}
+          </span>
+        </button>
       )}
       <CloudStorageCleanupModal
         isOpen={cleanupOpen}
