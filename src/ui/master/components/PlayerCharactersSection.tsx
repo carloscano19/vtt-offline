@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, Plus, RefreshCw, Trash2, Users } from 'lucide-react';
+import { AlertTriangle, Edit2, Plus, RefreshCw, Trash2, Users } from 'lucide-react';
 import { getAsset } from '../../../db/dexie';
 import { useGameStore } from '../../../stores/useGameStore';
 import { useUIStore } from '../../../stores/useUIStore';
@@ -13,6 +13,7 @@ import {
   savePlayerCharacterTemplate,
   type PlayerCharacterTemplate
 } from '../../../modules/party/playerCharactersService';
+import { PlayerCharacterTemplateEditorModal } from './PlayerCharacterTemplateEditorModal';
 
 const TemplateAvatar: React.FC<{ assetId?: string; name: string }> = ({ assetId, name }) => {
   const [url, setUrl] = useState<string | null>(null);
@@ -67,6 +68,7 @@ export const PlayerCharactersSection: React.FC = () => {
   const [templates, setTemplates] = useState<PlayerCharacterTemplate[]>([]);
   const [cloudTableMissing, setCloudTableMissing] = useState(false);
   const [isOpen, setIsOpen] = useState(true);
+  const [editingTemplate, setEditingTemplate] = useState<PlayerCharacterTemplate | null>(null);
 
   const entities = useGameStore((s) => s.game.entities);
   const masterCamera = useGameStore((s) => s.game.masterCamera);
@@ -186,6 +188,15 @@ export const PlayerCharactersSection: React.FC = () => {
                       </button>
                       <button
                         type="button"
+                        onClick={() => setEditingTemplate(tpl)}
+                        title={`Editar ficha completa del personaje base ${tpl.name}`}
+                        className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-emerald-200 text-[10px] font-medium flex items-center gap-1 cursor-pointer"
+                      >
+                        <Edit2 className="w-3 h-3" />
+                        <span>Editar</span>
+                      </button>
+                      <button
+                        type="button"
                         disabled={!boardMatch}
                         onClick={() => void handleUpdateFromBoard(tpl)}
                         title={
@@ -214,6 +225,12 @@ export const PlayerCharactersSection: React.FC = () => {
           )}
         </div>
       )}
+
+      <PlayerCharacterTemplateEditorModal
+        template={editingTemplate}
+        onClose={() => setEditingTemplate(null)}
+        onSaved={(_saved, missing) => setCloudTableMissing(missing)}
+      />
     </div>
   );
 };

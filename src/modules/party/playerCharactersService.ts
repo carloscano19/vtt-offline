@@ -74,6 +74,56 @@ function toOptionalSizeInCells(val: unknown): number | undefined {
   return Math.max(0.25, Math.min(10, Math.round(n * 100) / 100));
 }
 
+/**
+ * Extrae y clona en profundidad todos los campos de la ficha DTP (`TokenDtpStats`) que viven
+ * dentro de `dtpExtra` (y en `vtt.player_characters.dtp_extra` en Supabase), excluyendo los
+ * contadores base (PV, PP, flechas, monedas) que ya tienen columnas propias.
+ */
+export function extractFullDtpExtra(
+  raw?: Partial<TokenDtpStats> | null
+): Partial<TokenDtpStats> | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const out: Partial<TokenDtpStats> = {};
+
+  if (typeof raw.BO === 'number' && Number.isFinite(raw.BO)) out.BO = Math.round(raw.BO);
+  if (typeof raw.BD === 'number' && Number.isFinite(raw.BD)) out.BD = Math.round(raw.BD);
+  if (typeof raw.BL === 'number' && Number.isFinite(raw.BL)) out.BL = Math.round(raw.BL);
+  if (typeof raw.BM === 'number' && Number.isFinite(raw.BM)) out.BM = Math.round(raw.BM);
+  if (typeof raw.BDM === 'number' && Number.isFinite(raw.BDM)) out.BDM = Math.round(raw.BDM);
+  if (typeof raw.MM === 'number' && Number.isFinite(raw.MM)) out.MM = Math.round(raw.MM);
+  if (typeof raw.INI === 'number' && Number.isFinite(raw.INI)) out.INI = Math.round(raw.INI);
+  if (raw.armor) out.armor = raw.armor;
+  if (raw.defaultAttackType) out.defaultAttackType = raw.defaultAttackType;
+  if (typeof raw.monsterId === 'string' && raw.monsterId.trim().length > 0) {
+    out.monsterId = raw.monsterId.trim();
+  }
+  if (typeof raw.levelRatio === 'number' && Number.isFinite(raw.levelRatio)) {
+    out.levelRatio = Math.max(0, Math.min(1, raw.levelRatio));
+  }
+  if (Array.isArray(raw.actions)) {
+    const cleaned = raw.actions.map((s) => (typeof s === 'string' ? s.trim() : '')).filter(Boolean);
+    if (cleaned.length > 0) out.actions = cleaned;
+  }
+  if (Array.isArray(raw.specials)) {
+    const cleaned = raw.specials.map((s) => (typeof s === 'string' ? s.trim() : '')).filter(Boolean);
+    if (cleaned.length > 0) out.specials = cleaned;
+  }
+  if (typeof raw.resistanceLabel === 'string' && raw.resistanceLabel.trim().length > 0) {
+    out.resistanceLabel = raw.resistanceLabel.trim();
+  }
+  if (typeof raw.isIndestructible === 'boolean') {
+    out.isIndestructible = raw.isIndestructible;
+  }
+  if (typeof raw.manualStatsEdited === 'boolean') {
+    out.manualStatsEdited = raw.manualStatsEdited;
+  }
+  if (typeof raw.notes === 'string' && raw.notes.trim().length > 0) {
+    out.notes = raw.notes;
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function normalizeTemplate(raw: Partial<PlayerCharacterTemplate>): PlayerCharacterTemplate {
   const now = Date.now();
   const pvMax = Math.max(1, toNonNegInt(raw.pvMax, 30));
@@ -81,6 +131,7 @@ function normalizeTemplate(raw: Partial<PlayerCharacterTemplate>): PlayerCharact
   const ppMax = toNonNegInt(raw.ppMax, 0);
   const ppCurrent = ppMax > 0 ? Math.min(ppMax, toNonNegInt(raw.ppCurrent, ppMax)) : 0;
   const sizeInCells = toOptionalSizeInCells(raw.sizeInCells);
+  const cleanDtpExtra = extractFullDtpExtra(raw.dtpExtra);
   return {
     id:
       typeof raw.id === 'string' && raw.id.trim().length > 0
@@ -100,7 +151,7 @@ function normalizeTemplate(raw: Partial<PlayerCharacterTemplate>): PlayerCharact
     ...(typeof raw.showRingCustom === 'boolean' ? { showRingCustom: raw.showRingCustom } : {}),
     ...(raw.filters ? { filters: { ...raw.filters } } : {}),
     vision: raw.vision ? { ...raw.vision } : undefined,
-    dtpExtra: raw.dtpExtra ? { ...raw.dtpExtra } : undefined,
+    dtpExtra: cleanDtpExtra,
     createdAt: typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt) ? raw.createdAt : now,
     updatedAt: typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : now
   };
@@ -359,18 +410,8 @@ export function buildPlayerCharacterTemplateFromEntity(
   const ppCurrent = ppMax > 0 ? Math.max(0, Math.min(ppMax, dtp?.ppCurrent ?? ppMax)) : 0;
 
   const dtpExtra: Partial<TokenDtpStats> | undefined = dtp
-    ? {
-        BO: dtp.BO,
-        BD: dtp.BD,
-        BL: dtp.BL,
-        BM: dtp.BM,
-        BDM: dtp.BDM,
-        MM: dtp.MM,
-        INI: dtp.INI,
-        armor: dtp.armor,
-        defaultAttackType: dtp.defaultAttackType
-      }
-    : existingTemplate?.dtpExtra;
+    ? extractFullDtpExtra(dtp)
+    : extractFullDtpExtra(existingTemplate?.dtpExtra);
 
   const computedSizeInCells =
     options?.assetDimensions && options.gridSize
@@ -446,9 +487,10 @@ export function createTokenEntityFromPlayerTemplate(
   }
 
   const baseDtp = createDefaultTokenDtp('jugador');
+  const fullExtra = extractFullDtpExtra(tpl.dtpExtra);
   const mergedDtp: TokenDtpStats = {
     ...baseDtp,
-    ...(tpl.dtpExtra || {}),
+    ...(fullExtra || {}),
     pvCurrent: tpl.pvCurrent,
     pvMax: tpl.pvMax,
     ppCurrent: tpl.ppCurrent,
@@ -523,4 +565,75 @@ export function findMatchingBoardPjForTemplate(
     return pjs.find((e) => e.assetId === tpl.assetId);
   }
   return undefined;
+}
+
+export interface PlayerCharacterTemplateEditDraft {
+  name?: string;
+  sizeInCells?: number;
+  showRing?: boolean;
+  showRingCustom?: boolean;
+  chromaKey?: EntityChromaKey;
+  filters?: EntityFilters;
+  vision?: TokenVision;
+  dtpPatch?: Partial<TokenDtpStats>;
+}
+
+/**
+ * Aplica los cambios del editor de plantilla sobre un `PlayerCharacterTemplate` existente
+ * sin modificar ninguna entidad del tablero.
+ */
+export function applyPlayerCharacterTemplateEdits(
+  existing: PlayerCharacterTemplate,
+  draft: PlayerCharacterTemplateEditDraft
+): PlayerCharacterTemplate {
+  const patch = draft.dtpPatch || {};
+  const nextPvMax =
+    patch.pvMax !== undefined ? Math.max(1, toNonNegInt(patch.pvMax, existing.pvMax)) : existing.pvMax;
+  const nextPvCurrent =
+    patch.pvCurrent !== undefined
+      ? Math.min(nextPvMax, toNonNegInt(patch.pvCurrent, nextPvMax))
+      : Math.min(nextPvMax, existing.pvCurrent);
+  const nextPpMax =
+    patch.ppMax !== undefined ? toNonNegInt(patch.ppMax, existing.ppMax) : existing.ppMax;
+  const nextPpCurrent =
+    patch.ppCurrent !== undefined
+      ? nextPpMax > 0
+        ? Math.min(nextPpMax, toNonNegInt(patch.ppCurrent, nextPpMax))
+        : 0
+      : nextPpMax > 0
+        ? Math.min(nextPpMax, existing.ppCurrent)
+        : 0;
+  const nextArrows =
+    'arrows' in patch
+      ? toNonNegInt(patch.arrows ?? 0, 0)
+      : existing.arrows;
+  const nextCoins =
+    'coins' in patch
+      ? toNonNegInt(patch.coins ?? 0, 0)
+      : existing.coins;
+
+  const mergedExtra = extractFullDtpExtra({
+    ...(existing.dtpExtra || {}),
+    ...patch
+  });
+
+  return normalizeTemplate({
+    ...existing,
+    name: draft.name !== undefined ? draft.name : existing.name,
+    sizeInCells: draft.sizeInCells !== undefined ? draft.sizeInCells : existing.sizeInCells,
+    showRing: draft.showRing !== undefined ? draft.showRing : existing.showRing,
+    showRingCustom:
+      draft.showRingCustom !== undefined ? draft.showRingCustom : existing.showRingCustom,
+    chromaKey: draft.chromaKey !== undefined ? draft.chromaKey : existing.chromaKey,
+    filters: draft.filters !== undefined ? draft.filters : existing.filters,
+    vision: draft.vision !== undefined ? draft.vision : existing.vision,
+    pvCurrent: nextPvCurrent,
+    pvMax: nextPvMax,
+    ppCurrent: nextPpCurrent,
+    ppMax: nextPpMax,
+    arrows: nextArrows,
+    coins: nextCoins,
+    dtpExtra: mergedExtra,
+    updatedAt: Date.now()
+  });
 }

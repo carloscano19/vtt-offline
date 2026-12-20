@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, X } from 'lucide-react';
-import type { Entity, TokenSide } from '../../../../types/entity';
+import type { Entity, TokenDtpStats, TokenSide } from '../../../../types/entity';
 import {
   ARMOR_NAMES,
   BESTIARY_LEVEL_PRESETS,
@@ -25,6 +25,16 @@ interface DtpTokenSheetEditorProps {
   entity: Entity;
   onClose: () => void;
   bestiaryMonsters?: readonly DtpMonster[];
+  /** Opcional: callback personalizado al guardar (p. ej. para editar una plantilla sin tocar el tablero). */
+  onSaveDtp?: (patch: Partial<TokenDtpStats>) => void;
+  /** Opcional: ocultar el selector de bando (en plantillas de PJ siempre es 'jugador'). */
+  hideSideSelector?: boolean;
+  /** Opcional: ocultar la cabecera interna del formulario cuando vive dentro de un modal. */
+  hideHeader?: boolean;
+  /** Opcional: ocultar los botones Cancelar/Guardar internos cuando el modal padre controla el envío. */
+  hideFooterButtons?: boolean;
+  /** Opcional: id HTML del <form> para enlazar un botón submit externo. */
+  formId?: string;
 }
 
 const ARMOR_KEYS: DtpArmorKey[] = ['sa', 'cuero', 'cueroEnd', 'cmalla', 'coraza', 'pdur'];
@@ -33,7 +43,12 @@ const ATTACK_KEYS: DtpAttackTableKey[] = ['wat1', 'wat2', 'wat3', 'wat4', 'wat5'
 export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
   entity,
   onClose,
-  bestiaryMonsters
+  bestiaryMonsters,
+  onSaveDtp,
+  hideSideSelector = false,
+  hideHeader = false,
+  hideFooterButtons = false,
+  formId
 }) => {
   const patchTokenDtp = useGameStore((s) => s.patchTokenDtp);
   const updateEntity = useGameStore((s) => s.updateEntity);
@@ -108,6 +123,7 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
   const [defaultAttackType, setDefaultAttackType] = useState<DtpAttackTableKey>(
     existing?.defaultAttackType || 'wat1'
   );
+  const [notes, setNotes] = useState(existing?.notes || '');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const levelPreview = useMemo(() => {
@@ -191,7 +207,8 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
     const parsedCoins = parseOptInt(coins);
 
     setErrorMsg(null);
-    patchTokenDtp(entity.id, {
+    const trimmedNotes = notes.trim();
+    const dtpPatch: Partial<TokenDtpStats> = {
       pvCurrent: nextPvCur,
       pvMax: nextPvMax,
       ...(hasPp || (isPj && existing?.ppMax !== undefined)
@@ -211,30 +228,45 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
       MM: parseOptInt(MM) ?? 0,
       INI: parseOptInt(INI) ?? 0,
       armor,
-      defaultAttackType
-    });
-    onClose();
+      defaultAttackType,
+      notes: trimmedNotes.length > 0 ? trimmedNotes : undefined
+    };
+
+    if (onSaveDtp) {
+      onSaveDtp(dtpPatch);
+    } else {
+      patchTokenDtp(entity.id, dtpPatch);
+      onClose();
+    }
   };
 
   return (
     <form
+      id={formId}
       onSubmit={handleSave}
-      className="mt-2 p-2.5 rounded-lg bg-slate-950/90 border border-sky-500/40 space-y-2 text-[11px]"
+      className={
+        hideHeader
+          ? 'space-y-2 text-[11px]'
+          : 'mt-2 p-2.5 rounded-lg bg-slate-950/90 border border-sky-500/40 space-y-2 text-[11px]'
+      }
       onClick={(e) => e.stopPropagation()}
     >
-      <div className="flex items-center justify-between text-sky-300 font-semibold pb-1 border-b border-slate-800">
-        <span>{existing ? 'Editar ficha' : 'Rellenar ficha'} · {entity.name}</span>
-        <button
-          type="button"
-          onClick={onClose}
-          className="text-slate-400 hover:text-white p-0.5 rounded cursor-pointer"
-          title="Cancelar"
-        >
-          <X className="w-3.5 h-3.5" />
-        </button>
-      </div>
+      {!hideHeader && (
+        <div className="flex items-center justify-between text-sky-300 font-semibold pb-1 border-b border-slate-800">
+          <span>{existing ? 'Editar ficha' : 'Rellenar ficha'} · {entity.name}</span>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-slate-400 hover:text-white p-0.5 rounded cursor-pointer"
+            title="Cancelar"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Selector rápido de bando bien visible */}
+      {!hideSideSelector && (
       <div className="space-y-1">
         <span className="block text-[10px] text-slate-400 font-semibold uppercase tracking-wider">
           Bando
@@ -271,6 +303,7 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
           })}
         </div>
       </div>
+      )}
 
       {/* Cambio rápido de nivel del bestiario en pleno combate */}
       {linkedMonster && levelPreview && (
@@ -547,28 +580,42 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
         </div>
       </div>
 
+      {/* Notas de ficha (opcional) */}
+      <div>
+        <label className="block text-[10px] text-slate-400 mb-0.5">Notas (opcional)</label>
+        <textarea
+          rows={2}
+          value={notes}
+          onChange={(e) => setNotes(e.target.value)}
+          placeholder="Habilidades, equipo o apuntes rápidos..."
+          className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-white text-[11px] focus:outline-none focus:border-sky-500 placeholder:text-slate-600 resize-y"
+        />
+      </div>
+
       {errorMsg && (
         <div className="text-[10px] text-amber-300 bg-amber-950/50 border border-amber-600/40 rounded px-2 py-1">
           {errorMsg}
         </div>
       )}
 
-      <div className="flex justify-end gap-1.5 pt-1">
-        <button
-          type="button"
-          onClick={onClose}
-          className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] cursor-pointer"
-        >
-          Cancelar
-        </button>
-        <button
-          type="submit"
-          className="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white font-semibold text-[11px] flex items-center gap-1 cursor-pointer"
-        >
-          <Check className="w-3 h-3" />
-          <span>Guardar</span>
-        </button>
-      </div>
+      {!hideFooterButtons && (
+        <div className="flex justify-end gap-1.5 pt-1">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] cursor-pointer"
+          >
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            className="px-2.5 py-1 rounded bg-sky-600 hover:bg-sky-500 text-white font-semibold text-[11px] flex items-center gap-1 cursor-pointer"
+          >
+            <Check className="w-3 h-3" />
+            <span>Guardar</span>
+          </button>
+        </div>
+      )}
     </form>
   );
 };
