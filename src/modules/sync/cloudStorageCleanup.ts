@@ -23,6 +23,7 @@ import {
   AssetProtectionMode,
   collectAutoProtectedAssets,
   computeToggledProtectionTags,
+  isInternalMetadataTag,
   resolveAssetProtection
 } from './assetProtection';
 import { getRoofParentMapAssetId } from '../import/roofAssets';
@@ -247,10 +248,68 @@ export function buildCloudAssetUsageList(
   return entries;
 }
 
+/**
+ * Normaliza un texto para búsqueda insensible a mayúsculas y tildes/diacríticos.
+ */
+export function normalizeCloudSearchText(text: string): string {
+  return (text || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+/**
+ * Comprueba si un elemento de almacenamiento en la nube coincide con la búsqueda:
+ * - Nombre del archivo (sin distinguir mayúsculas ni tildes)
+ * - Etiquetas visibles (tags no internos y etiquetas de protección como "Token de jugador")
+ * - Texto de "En uso en" (nombres de las partidas donde se usa)
+ */
+export function matchesCloudAssetSearch(
+  item: CloudAssetUsageEntry,
+  rawQuery: string
+): boolean {
+  const q = normalizeCloudSearchText(rawQuery);
+  if (!q) return true;
+
+  if (normalizeCloudSearchText(item.name).includes(q)) return true;
+
+  if (Array.isArray(item.tags)) {
+    for (const tag of item.tags) {
+      if (!isInternalMetadataTag(tag) && normalizeCloudSearchText(tag).includes(q)) {
+        return true;
+      }
+    }
+  }
+
+  if (item.protectionReason && normalizeCloudSearchText(item.protectionReason).includes(q)) {
+    return true;
+  }
+
+  if (Array.isArray(item.autoProtectionReasons)) {
+    for (const reason of item.autoProtectionReasons) {
+      if (normalizeCloudSearchText(reason).includes(q)) {
+        return true;
+      }
+    }
+  }
+
+  if (Array.isArray(item.usedIn)) {
+    for (const usageLabel of item.usedIn) {
+      if (normalizeCloudSearchText(usageLabel).includes(q)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 export function filterCloudAssetUsage(
   items: readonly CloudAssetUsageEntry[],
   filter: CloudCleanupFilter,
-  typeFilter: CloudCleanupTypeFilter = 'all'
+  typeFilter: CloudCleanupTypeFilter = 'all',
+  searchQuery = ''
 ): CloudAssetUsageEntry[] {
   let result: CloudAssetUsageEntry[];
   if (filter === 'unused') {
@@ -265,19 +324,24 @@ export function filterCloudAssetUsage(
     result = result.filter((item) => item.cleanupCategory === typeFilter);
   }
 
+  if (searchQuery && searchQuery.trim().length > 0) {
+    result = result.filter((item) => matchesCloudAssetSearch(item, searchQuery));
+  }
+
   return result;
 }
 
 /**
  * Devuelve los IDs que seleccionará el botón "Seleccionar sin usar":
- * SOLO lo visible con los filtros actuales y NUNCA elementos en uso ni protegidos (📌).
+ * SOLO lo visible con los filtros y la búsqueda actuales, y NUNCA elementos en uso ni protegidos (📌).
  */
 export function getSelectableUnusedIds(
   items: readonly CloudAssetUsageEntry[],
   filter: CloudCleanupFilter,
-  typeFilter: CloudCleanupTypeFilter = 'all'
+  typeFilter: CloudCleanupTypeFilter = 'all',
+  searchQuery = ''
 ): string[] {
-  return filterCloudAssetUsage(items, filter, typeFilter)
+  return filterCloudAssetUsage(items, filter, typeFilter, searchQuery)
     .filter((item) => !item.inUse && !item.isProtected)
     .map((item) => item.id);
 }

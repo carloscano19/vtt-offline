@@ -7,6 +7,7 @@ import {
   HardDrive,
   Loader2,
   RefreshCw,
+  Search,
   ShieldCheck,
   Trash2,
   X
@@ -37,25 +38,42 @@ interface CloudStorageCleanupModalProps {
   isOpen: boolean;
   onClose: () => void;
   onDeleted?: () => void;
+  /** Opcional (útil para tests SSR): lista inicial precargada. */
+  initialItems?: CloudAssetUsageEntry[];
+  /** Opcional (útil para tests SSR): texto de búsqueda inicial. */
+  initialSearchQuery?: string;
+  /** Opcional (útil para tests SSR): selección inicial. */
+  initialSelectedIds?: string[];
+  /** Opcional (útil para tests SSR): renderizar inline sin portal. */
+  disablePortal?: boolean;
 }
 
 export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> = ({
   isOpen,
   onClose,
-  onDeleted
+  onDeleted,
+  initialItems,
+  initialSearchQuery,
+  initialSelectedIds,
+  disablePortal
 }) => {
   const addToast = useUIStore((s) => s.addToast);
 
-  const [items, setItems] = useState<CloudAssetUsageEntry[]>([]);
+  const [items, setItems] = useState<CloudAssetUsageEntry[]>(() => initialItems ?? []);
   const [gameSources, setGameSources] = useState<CloudCleanupGameSourceSummary[]>([]);
-  const [totalBytes, setTotalBytes] = useState(0);
+  const [totalBytes, setTotalBytes] = useState(() =>
+    initialItems ? initialItems.reduce((acc, i) => acc + i.sizeBytes, 0) : 0
+  );
   const [warnings, setWarnings] = useState<string[]>([]);
   const [incompleteUsageScan, setIncompleteUsageScan] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [filter, setFilter] = useState<CloudCleanupFilter>('all');
   const [typeFilter, setTypeFilter] = useState<CloudCleanupTypeFilter>('all');
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [searchQuery, setSearchQuery] = useState(() => initialSearchQuery ?? '');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(
+    () => new Set(initialSelectedIds ?? [])
+  );
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [togglingPinId, setTogglingPinId] = useState<string | null>(null);
@@ -112,17 +130,18 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
   }, []);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || initialItems) return;
     setSelectedIds(new Set());
     setFilter('all');
     setTypeFilter('all');
+    setSearchQuery('');
     setConfirmingDelete(false);
     setEndAdventureOpen(false);
     setIncludeUnusedMedia(false);
     setConfirmingEndAdventure(false);
     setKeepGameSourceIds(new Set(['current']));
     loadReport();
-  }, [isOpen, loadReport]);
+  }, [isOpen, initialItems, loadReport]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -137,8 +156,8 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
   }, [isOpen, isDeleting, onClose]);
 
   const filteredItems = useMemo(
-    () => filterCloudAssetUsage(items, filter, typeFilter),
-    [items, filter, typeFilter]
+    () => filterCloudAssetUsage(items, filter, typeFilter, searchQuery),
+    [items, filter, typeFilter, searchQuery]
   );
 
   const unusedCount = useMemo(() => items.filter((i) => !i.inUse).length, [items]);
@@ -160,8 +179,8 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
   );
 
   const visibleSelectableUnusedIds = useMemo(
-    () => getSelectableUnusedIds(items, filter, typeFilter),
-    [items, filter, typeFilter]
+    () => getSelectableUnusedIds(items, filter, typeFilter, searchQuery),
+    [items, filter, typeFilter, searchQuery]
   );
 
   const endAdventureCandidates = useMemo(
@@ -612,6 +631,43 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
             </div>
           </div>
 
+          {/* Buscador por nombre, etiqueta o partida en uso */}
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setConfirmingDelete(false);
+                }}
+                placeholder="Buscar por nombre…"
+                aria-label="Buscar por nombre en la nube"
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg pl-8 pr-8 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-sky-500"
+              />
+              {searchQuery.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setConfirmingDelete(false);
+                  }}
+                  aria-label="Limpiar búsqueda"
+                  title="Limpiar búsqueda"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 rounded text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            {searchQuery.trim().length > 0 && (
+              <span className="text-[11px] font-medium text-sky-300 whitespace-nowrap shrink-0">
+                {filteredItems.length} {filteredItems.length === 1 ? 'resultado' : 'resultados'}
+              </span>
+            )}
+          </div>
+
           {/* Filtros de estado/tamaño */}
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
             {(
@@ -720,8 +776,19 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
               <p>{loadError}</p>
             </div>
           ) : filteredItems.length === 0 ? (
-            <div className="py-12 text-center text-slate-400 text-xs">
-              No hay archivos que coincidan con este filtro.
+            <div className="py-12 text-center text-slate-400 text-xs space-y-1">
+              {searchQuery.trim().length > 0 ? (
+                <>
+                  <p className="text-slate-200 font-medium">
+                    Nada coincide con &quot;{searchQuery.trim()}&quot; en la nube
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Puede que ese elemento solo esté en local o quede fuera de los filtros activos.
+                  </p>
+                </>
+              ) : (
+                <p>No hay archivos que coincidan con este filtro.</p>
+              )}
             </div>
           ) : (
             <div className="space-y-1.5">
@@ -874,7 +941,7 @@ export const CloudStorageCleanupModal: React.FC<CloudStorageCleanupModalProps> =
     </div>
   );
 
-  if (typeof document !== 'undefined' && document.body) {
+  if (!disablePortal && typeof document !== 'undefined' && document.body) {
     return createPortal(modalContent, document.body);
   }
   return modalContent;
