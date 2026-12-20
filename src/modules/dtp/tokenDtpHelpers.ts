@@ -5,6 +5,8 @@
 import type { TokenDtpStats, TokenSide } from '../../types/entity';
 import {
   BESTIARY_LEVEL_PRESETS,
+  DTP_BE_OPTIONS,
+  DTP_BI_OPTIONS,
   type DtpArmorKey,
   type DtpAttackTableKey,
   type DtpMonster
@@ -31,6 +33,31 @@ const VALID_ATTACK_KEYS = new Set<DtpAttackTableKey>([
   'wat8',
   'wsd'
 ]);
+
+const VALID_BE_OPTIONS = new Set<string>(DTP_BE_OPTIONS);
+const VALID_BI_OPTIONS = new Set<string>(DTP_BI_OPTIONS);
+
+/**
+ * Normaliza un valor de BE (Elocuente): devuelve el valor exacto si pertenece a `DTP_BE_OPTIONS`
+ * y es distinto de «-»; en caso contrario devuelve `undefined`.
+ */
+export function normalizeDtpBeOption(val: unknown): string | undefined {
+  if (typeof val !== 'string') return undefined;
+  const trimmed = val.trim();
+  if (!trimmed || trimmed === '-') return undefined;
+  return VALID_BE_OPTIONS.has(trimmed) ? trimmed : undefined;
+}
+
+/**
+ * Normaliza un valor de BI (Intimidante): devuelve el valor exacto si pertenece a `DTP_BI_OPTIONS`
+ * y es distinto de «-»; en caso contrario devuelve `undefined`.
+ */
+export function normalizeDtpBiOption(val: unknown): string | undefined {
+  if (typeof val !== 'string') return undefined;
+  const trimmed = val.trim();
+  if (!trimmed || trimmed === '-') return undefined;
+  return VALID_BI_OPTIONS.has(trimmed) ? trimmed : undefined;
+}
 
 function toFiniteInt(val: unknown, fallback = 0): number {
   const n = typeof val === 'number' ? val : Number(val);
@@ -120,6 +147,20 @@ export function normalizeTokenDtp(raw: unknown): TokenDtpStats | undefined {
   const coins = toOptionalNonNegInt(r.coins);
   if (coins !== undefined) {
     result.coins = coins;
+  }
+  if (r.BA !== undefined && r.BA !== null && r.BA !== '') {
+    const baNum = typeof r.BA === 'number' ? r.BA : Number(r.BA);
+    if (Number.isFinite(baNum)) {
+      result.BA = Math.round(baNum);
+    }
+  }
+  const normalizedBe = normalizeDtpBeOption(r.BE);
+  if (normalizedBe) {
+    result.BE = normalizedBe;
+  }
+  const normalizedBi = normalizeDtpBiOption(r.BI);
+  if (normalizedBi) {
+    result.BI = normalizedBi;
   }
   if (defaultAttackType) {
     result.defaultAttackType = defaultAttackType;

@@ -4,6 +4,8 @@ import type { Entity, TokenDtpStats, TokenSide } from '../../../../types/entity'
 import {
   ARMOR_NAMES,
   BESTIARY_LEVEL_PRESETS,
+  DTP_BE_OPTIONS,
+  DTP_BI_OPTIONS,
   DtpArmorKey,
   DtpAttackTableKey,
   DtpMonster,
@@ -16,6 +18,8 @@ import {
   formatMonsterPvOriginHint,
   getBestiaryLevelLabel,
   getManualStatOverridesForMonster,
+  normalizeDtpBeOption,
+  normalizeDtpBiOption,
   recalculateTokenDtpForMonsterLevel
 } from '../../../../modules/dtp/tokenDtpHelpers';
 import { useGameStore } from '../../../../stores/useGameStore';
@@ -119,6 +123,11 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
   const [BDM, setBDM] = useState(existing ? String(existing.BDM) : '');
   const [MM, setMM] = useState(existing ? String(existing.MM) : '');
   const [INI, setINI] = useState(existing ? String(existing.INI) : '');
+  const [BA, setBA] = useState(
+    existing && existing.BA !== undefined ? String(existing.BA) : ''
+  );
+  const [BE, setBE] = useState<string>(() => normalizeDtpBeOption(existing?.BE) || '-');
+  const [BI, setBI] = useState<string>(() => normalizeDtpBiOption(existing?.BI) || '-');
   const [armor, setArmor] = useState<DtpArmorKey>(existing?.armor || 'cuero');
   const [defaultAttackType, setDefaultAttackType] = useState<DtpAttackTableKey>(
     existing?.defaultAttackType || 'wat1'
@@ -227,6 +236,9 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
       BDM: parseOptInt(BDM) ?? 0,
       MM: parseOptInt(MM) ?? 0,
       INI: parseOptInt(INI) ?? 0,
+      BA: parseOptInt(BA) ?? undefined,
+      BE: normalizeDtpBeOption(BE),
+      BI: normalizeDtpBiOption(BI),
       armor,
       defaultAttackType,
       notes: trimmedNotes.length > 0 ? trimmedNotes : undefined
@@ -532,20 +544,61 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
           { label: 'BL', val: BL, set: setBL, color: 'text-emerald-300' },
           { label: 'BM', val: BM, set: setBM, color: 'text-purple-300' },
           { label: 'BDM', val: BDM, set: setBDM, color: 'text-rose-300' },
-          { label: 'MM', val: MM, set: setMM, color: 'text-amber-300' },
-          { label: 'INI', val: INI, set: setINI, color: 'text-sky-300' }
+          { label: 'MM', val: MM, set: setMM, color: 'text-amber-300', placeholder: '0' },
+          { label: 'INI', val: INI, set: setINI, color: 'text-sky-300', placeholder: '0' },
+          { label: 'BA (Astuta)', val: BA, set: setBA, color: 'text-teal-300', placeholder: '—' }
         ].map((f) => (
           <div key={f.label}>
-            <label className={`block text-[10px] font-semibold mb-0.5 ${f.color}`}>{f.label}</label>
+            <label className={`block text-[10px] font-semibold mb-0.5 truncate ${f.color}`} title={f.label}>
+              {f.label}
+            </label>
             <input
               type="number"
-              placeholder="0"
+              placeholder={'placeholder' in f ? f.placeholder : '0'}
               value={f.val}
               onChange={(e) => f.set(e.target.value)}
               className="w-full bg-slate-900 border border-slate-700 rounded px-1 py-1 text-white font-mono text-center focus:outline-none focus:border-sky-500 placeholder:text-slate-600"
             />
           </div>
         ))}
+      </div>
+
+      {/* Bonificaciones sociales: BE (Elocuente) y BI (Intimidante) */}
+      <div className="grid grid-cols-2 gap-1.5">
+        <div>
+          <label className="block text-[10px] text-cyan-300 font-semibold mb-0.5">
+            BE (Elocuente)
+          </label>
+          <select
+            aria-label="BE (Elocuente)"
+            value={BE}
+            onChange={(e) => setBE(e.target.value)}
+            className="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-white text-[11px] focus:outline-none focus:border-cyan-500"
+          >
+            {DTP_BE_OPTIONS.map((opt) => (
+              <option key={opt} value={opt}>
+                {opt}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className="block text-[10px] text-orange-300 font-semibold mb-0.5">
+            BI (Intimidante)
+          </label>
+          <select
+            aria-label="BI (Intimidante)"
+            value={BI}
+            onChange={(e) => setBI(e.target.value)}
+            className="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-white text-[11px] focus:outline-none focus:border-orange-500"
+          >
+            {DTP_BI_OPTIONS.map((opt) => (
+              <option key={opt} value={opt}>
+                {opt}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {/* Armadura y Ataque habitual */}

@@ -12,7 +12,12 @@ import { db, getAsset, type PlayerCharacterTemplateRecord } from '../../db/dexie
 import type { Entity, EntityChromaKey, EntityFilters, TokenDtpStats, TokenVision } from '../../types/entity';
 import { supabase as defaultSupabaseClient } from '../supabase/supabaseClient';
 import { authManager } from '../auth/authManager';
-import { createDefaultTokenDtp, normalizeTokenDtp } from '../dtp/tokenDtpHelpers';
+import {
+  createDefaultTokenDtp,
+  normalizeDtpBeOption,
+  normalizeDtpBiOption,
+  normalizeTokenDtp
+} from '../dtp/tokenDtpHelpers';
 import { getMediaDimensions, persistAssetDimensions } from '../../utils/mediaDimensions';
 
 export type PlayerCharacterTemplate = PlayerCharacterTemplateRecord;
@@ -92,6 +97,11 @@ export function extractFullDtpExtra(
   if (typeof raw.BDM === 'number' && Number.isFinite(raw.BDM)) out.BDM = Math.round(raw.BDM);
   if (typeof raw.MM === 'number' && Number.isFinite(raw.MM)) out.MM = Math.round(raw.MM);
   if (typeof raw.INI === 'number' && Number.isFinite(raw.INI)) out.INI = Math.round(raw.INI);
+  if (typeof raw.BA === 'number' && Number.isFinite(raw.BA)) out.BA = Math.round(raw.BA);
+  const validBe = normalizeDtpBeOption(raw.BE);
+  if (validBe) out.BE = validBe;
+  const validBi = normalizeDtpBiOption(raw.BI);
+  if (validBi) out.BI = validBi;
   if (raw.armor) out.armor = raw.armor;
   if (raw.defaultAttackType) out.defaultAttackType = raw.defaultAttackType;
   if (typeof raw.monsterId === 'string' && raw.monsterId.trim().length > 0) {

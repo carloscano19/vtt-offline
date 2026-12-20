@@ -633,9 +633,24 @@ export const DtpCombatSidebar: React.FC = () => {
                       {/* Segunda línea: Resumen stats + botones de acción */}
                       <div className="flex items-center justify-between gap-2 mb-2.5">
                         {dtp ? (
-                          <div className="text-xs text-slate-300 font-mono truncate">
-                            BD {dtp.BD} · {ARMOR_NAMES[dtp.armor || 'cuero']}
-                            {dtp.BO !== 0 ? ` · BO ${dtp.BO}` : ''}
+                          <div className="min-w-0">
+                            <div className="text-xs text-slate-300 font-mono truncate">
+                              BD {dtp.BD} · {ARMOR_NAMES[dtp.armor || 'cuero']}
+                              {dtp.BO !== 0 ? ` · BO ${dtp.BO}` : ''}
+                            </div>
+                            {(dtp.BA !== undefined ||
+                              (dtp.BE && dtp.BE !== '-') ||
+                              (dtp.BI && dtp.BI !== '-')) && (
+                              <div className="text-[11px] text-slate-400 font-mono truncate mt-0.5">
+                                {[
+                                  dtp.BA !== undefined ? `BA ${dtp.BA}` : null,
+                                  dtp.BE && dtp.BE !== '-' ? `BE ${dtp.BE}` : null,
+                                  dtp.BI && dtp.BI !== '-' ? `BI ${dtp.BI}` : null
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </div>
+                            )}
                           </div>
                         ) : (
                           <div className="text-xs text-amber-400 font-medium">
@@ -1104,8 +1119,23 @@ export const DtpCombatSidebar: React.FC = () => {
                       {/* Segunda línea: Resumen stats + iconos de acción */}
                       <div className="flex items-center justify-between gap-2 mb-2">
                         {dtp ? (
-                          <div className="text-xs text-slate-300 font-mono truncate min-w-0">
-                            BO {dtp.BO} · BD {dtp.BD} · {ARMOR_NAMES[dtp.armor || 'cuero']}
+                          <div className="min-w-0">
+                            <div className="text-xs text-slate-300 font-mono truncate min-w-0">
+                              BO {dtp.BO} · BD {dtp.BD} · {ARMOR_NAMES[dtp.armor || 'cuero']}
+                            </div>
+                            {(dtp.BA !== undefined ||
+                              (dtp.BE && dtp.BE !== '-') ||
+                              (dtp.BI && dtp.BI !== '-')) && (
+                              <div className="text-[11px] text-slate-400 font-mono truncate mt-0.5">
+                                {[
+                                  dtp.BA !== undefined ? `BA ${dtp.BA}` : null,
+                                  dtp.BE && dtp.BE !== '-' ? `BE ${dtp.BE}` : null,
+                                  dtp.BI && dtp.BI !== '-' ? `BI ${dtp.BI}` : null
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </div>
+                            )}
                           </div>
                         ) : (
                           <div className="text-xs text-amber-400 font-medium">

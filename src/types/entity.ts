@@ -360,6 +360,12 @@ export interface TokenDtpStats {
   BDM: number;
   MM: number;
   INI: number;
+  /** Bonificación astuta (informativa, opcional). */
+  BA?: number;
+  /** Bonificación elocuente (lista DTP_BE_OPTIONS, informativa, opcional). */
+  BE?: string;
+  /** Bonificación intimidante (lista DTP_BI_OPTIONS, informativa, opcional). */
+  BI?: string;
   armor: DtpArmorKey;
   defaultAttackType?: DtpAttackTableKey;
   actions?: string[];

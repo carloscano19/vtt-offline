@@ -42,6 +42,35 @@ export type DtpPifiaTableKey = 'empunada' | 'proyectil' | 'hechizo' | 'maniobra'
 
 export type DtpSocialFailTableKey = 'elocuencia' | 'intimidacion';
 
+export const DTP_BE_OPTIONS = [
+  '-',
+  'Menso',
+  'Inútil',
+  'Tonto',
+  'Normal',
+  'Listo',
+  'Muy listo',
+  'Brillante',
+  'Excelso',
+  'Cumlaude'
+] as const;
+
+export const DTP_BI_OPTIONS = [
+  '-',
+  'Lucerito',
+  'Gallina',
+  'Asustadizo',
+  'Normal',
+  'Intimidante',
+  'Muy intimidante',
+  'Terrible',
+  'Terrorífico',
+  'Demoníaco'
+] as const;
+
+export type DtpBeOption = (typeof DTP_BE_OPTIONS)[number];
+export type DtpBiOption = (typeof DTP_BI_OPTIONS)[number];
+
 export type DtpManeuverDifficultyId =
   | 'rutina'
   | 'muy_facil'
