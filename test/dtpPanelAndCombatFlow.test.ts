@@ -414,8 +414,8 @@ describe('Bloque 8.3 — Panel lateral DTP, flujo de ataque y aislamiento Máste
       'utf8'
     );
 
-    // No inventa valores por defecto para tokens sin ficha
-    expect(sidebarSrc).not.toContain('createDefaultTokenDtp');
+    // No inventa valores por defecto para tokens sin ficha al renderizar ni en el editor
+    // (createDefaultTokenDtp solo se usa explícitamente al pulsar «Hacer PNJ» o «Crear ficha básica»)
     expect(editorSrc).not.toContain('createDefaultTokenDtp');
     expect(sidebarSrc).toContain('Sin ficha');
     expect(sidebarSrc).toContain('Rellenar ficha');
@@ -433,10 +433,12 @@ describe('Bloque 8.3 — Panel lateral DTP, flujo de ataque y aislamiento Máste
     expect(sidebarSrc).toContain('title="Ver acciones"');
     expect(sidebarSrc).toContain('title="Matar"');
 
-    // Sección Otros (sin bando) con botones de cambio rápido
-    expect(sidebarSrc).toContain('Otros (sin bando)');
+    // Sección Otros (sin clasificar) con botones de cambio rápido
+    expect(sidebarSrc).toContain('Otros (sin clasificar)');
     expect(sidebarSrc).toContain('Hacer enemigo');
     expect(sidebarSrc).toContain('Hacer PJ');
+    expect(sidebarSrc).toContain('Hacer PNJ');
+    expect(sidebarSrc).toContain('Es un objeto');
 
     // Guía de 3 pasos en la calculadora de ataque
     expect(calcSrc).toContain('1. Elige quién ataca');

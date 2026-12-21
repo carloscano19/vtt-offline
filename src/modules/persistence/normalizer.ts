@@ -198,6 +198,16 @@ export function normalizeEntity(entity: Entity): Entity {
       }
     }
 
+    // Normalizar dtpRole (solo aplica a tokens con side === 'neutral')
+    if (entity.dtpRole !== undefined) {
+      if (entity.side === 'neutral' && (entity.dtpRole === 'pnj' || entity.dtpRole === 'objeto')) {
+        // válido: conservar tal cual
+      } else {
+        const { dtpRole: _removedRole, ...withoutRole } = entity;
+        entity = withoutRole;
+      }
+    }
+
     if (!entity.light) {
       entity = {
         ...entity,

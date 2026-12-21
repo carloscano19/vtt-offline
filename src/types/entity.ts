@@ -3,6 +3,7 @@ import type { DtpArmorKey, DtpAttackTableKey } from '../modules/dtp/dtpTables';
 export type EntityType = 'map' | 'token' | 'object' | 'door' | 'light' | 'wall' | 'effect';
 
 export type TokenSide = 'jugador' | 'enemigo' | 'neutral';
+export type TokenDtpRole = 'pnj' | 'objeto';
 
 export const DEFAULT_STATUS_TYPES = [
   'Acelerado',
@@ -488,6 +489,8 @@ export interface Entity {
 
   // Fase 4: Tokens y combate
   side?: TokenSide;
+  /** Clasificación opcional de tokens neutros en la columna DTP del máster ('pnj' | 'objeto'). */
+  dtpRole?: TokenDtpRole;
   showRing?: boolean; // Control opcional del anillo de bando
   showRingCustom?: boolean; // Si el usuario ha ajustado manualmente el anillo
   highlightInDarkness?: boolean; // Si la entidad se dibuja por encima de la oscuridad ambiental
