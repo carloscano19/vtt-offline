@@ -15,7 +15,7 @@ import {
   simplifyMulti,
   visionToMulti
 } from '../../modules/vision/fogMemory';
-import { safeClip } from '../../modules/vision/safeClip';
+import { ringArea, safeClip } from '../../modules/vision/safeClip';
 import { getAllWallSegments, type WallSegment } from '../../modules/walls/wallManager';
 import { doorAnimationManager } from '../../modules/doors/doorAnimationManager';
 import {
@@ -39,6 +39,13 @@ export const MASTER_ROOF_TRANSPARENT_ALPHA = 0.35;
 
 /** Margen hacia fuera (en casillas) con el que se amplía el contorno de un tejado al comprobar si un PJ lo ve con niebla. */
 export const ROOF_FOG_EXPAND_SQUARES = 0.5;
+
+/**
+ * Área mínima del interior de un tejado (en casillas cuadradas) que debe caer dentro
+ * del polígono de visibilidad de un PJ para considerar que «ve el interior» y ocultar el tejado.
+ * Evita que una rendija fina o un rayo oblicuo por una puerta abierta oculte todo el edificio.
+ */
+export const ROOF_INTERIOR_MIN_VISIBLE_SQUARES = 1.5;
 
 /**
  * Tinte aplicado a un tejado ya visto cuando "Recordar zonas exploradas" está activo
@@ -391,120 +398,99 @@ function segmentIntersectionParam(
   return null;
 }
 
+function pointsToClosedRing(pts: readonly Point2D[]): [number, number][] {
+  const ring: [number, number][] = pts.map((p) => [p.x, p.y]);
+  if (ring.length > 0) {
+    ring.push([pts[0].x, pts[0].y]);
+  }
+  return ring;
+}
+
+function multiPolygonAreaPx2(multi: ExploredMultiPolygon): number {
+  let total = 0;
+  for (let i = 0; i < multi.length; i++) {
+    const poly = multi[i];
+    if (!poly || !poly[0] || poly[0].length < 4) continue;
+    let polyArea = ringArea(poly[0]);
+    for (let h = 1; h < poly.length; h++) {
+      if (poly[h] && poly[h].length >= 4) {
+        polyArea -= ringArea(poly[h]);
+      }
+    }
+    if (polyArea > 0) total += polyArea;
+  }
+  return total;
+}
+
 /**
- * Comprueba si un polígono de visibilidad en coordenadas del mundo se solapa con el
- * interior estricto del contorno de un tejado (en espacio local del mapa).
+ * Calcula el área (en px² del mundo) del interior del contorno de un tejado que cae
+ * dentro del polígono de visibilidad de un PJ.
+ */
+export function computeRoofInteriorVisibleArea(
+  mapEntity: Entity,
+  roof: MapRoof,
+  visibility: Pick<TokenVisibility, 'center' | 'totalPolygon' | 'polygon'>
+): number {
+  const contour = roof.contour;
+  if (!contour || contour.length < 3) return 0;
+  const worldPoly = visibility.totalPolygon || visibility.polygon;
+  if (!worldPoly || worldPoly.length < 3) return 0;
+
+  const worldContour = contour.map((pt) => mapLocalPointToWorld(mapEntity, pt));
+  const cBounds = getContourBounds(worldContour);
+  const vBounds = getContourBounds(worldPoly);
+  if (
+    vBounds.minX + vBounds.width <= cBounds.minX ||
+    vBounds.minX >= cBounds.minX + cBounds.width ||
+    vBounds.minY + vBounds.height <= cBounds.minY ||
+    vBounds.minY >= cBounds.minY + cBounds.height
+  ) {
+    return 0;
+  }
+
+  const roofRing = pointsToClosedRing(worldContour);
+  const visRing = pointsToClosedRing(worldPoly);
+  const intersection = safeClip.intersection([[roofRing]], [[visRing]]);
+  if (intersection.length === 0) return 0;
+  return multiPolygonAreaPx2(intersection);
+}
+
+/**
+ * Comprueba si un polígono de visibilidad en coordenadas del mundo cubre una porción
+ * significativa del interior de un tejado (al menos `ROOF_INTERIOR_MIN_VISIBLE_SQUARES`
+ * casillas cuadradas, o la mitad del tejado en edificaciones muy pequeñas), o si el centro
+ * del PJ está dentro del contorno.
  */
 export function doesVisibilityPolygonOverlapRoofInterior(
   mapEntity: Entity,
   roof: MapRoof,
-  visibility: Pick<TokenVisibility, 'center' | 'totalPolygon' | 'polygon'>
+  visibility: Pick<TokenVisibility, 'center' | 'totalPolygon' | 'polygon'>,
+  gridSize = 70
 ): boolean {
   const contour = roof.contour;
   if (!contour || contour.length < 3) return false;
   const worldPoly = visibility.totalPolygon || visibility.polygon;
   if (!worldPoly || worldPoly.length < 3) return false;
 
-  const bounds = getContourBounds(contour);
-  const marginPx = Math.max(2, Math.min(8, Math.min(bounds.width, bounds.height) * 0.08));
-
   const localCenter = worldPointToMapLocal(mapEntity, visibility.center);
   if (isPointInsideRoofContour(localCenter.x, localCenter.y, contour)) {
     return true;
   }
 
-  // Convertir vértices del polígono de visibilidad a espacio local del mapa + AABB rápido
-  const localPoly: Point2D[] = new Array(worldPoly.length);
-  let visMinX = localCenter.x;
-  let visMaxX = localCenter.x;
-  let visMinY = localCenter.y;
-  let visMaxY = localCenter.y;
-  for (let i = 0; i < worldPoly.length; i++) {
-    const lp = worldPointToMapLocal(mapEntity, worldPoly[i]);
-    localPoly[i] = lp;
-    if (lp.x < visMinX) visMinX = lp.x;
-    if (lp.x > visMaxX) visMaxX = lp.x;
-    if (lp.y < visMinY) visMinY = lp.y;
-    if (lp.y > visMaxY) visMaxY = lp.y;
-  }
+  const visibleAreaPx2 = computeRoofInteriorVisibleArea(mapEntity, roof, visibility);
+  if (visibleAreaPx2 <= 0) return false;
 
-  const roofMaxX = bounds.minX + bounds.width;
-  const roofMaxY = bounds.minY + bounds.height;
-  if (
-    visMaxX <= bounds.minX + marginPx ||
-    visMinX >= roofMaxX - marginPx ||
-    visMaxY <= bounds.minY + marginPx ||
-    visMinY >= roofMaxY - marginPx
-  ) {
-    return false;
-  }
+  const worldContour = contour.map((pt) => mapLocalPointToWorld(mapEntity, pt));
+  const roofAreaPx2 = ringArea(pointsToClosedRing(worldContour));
+  if (roofAreaPx2 <= 0) return false;
 
-  // Helper para comprobar si el rayo `localCenter -> target` atraviesa el interior estricto del tejado
-  const rayEntersRoofInterior = (tx: number, ty: number): boolean => {
-    if (isPointStrictlyInsideRoofContour(tx, ty, contour, marginPx)) {
-      return true;
-    }
-    const ts: number[] = [0, 1];
-    for (let e = 0, prev = contour.length - 1; e < contour.length; prev = e++) {
-      const t = segmentIntersectionParam(
-        localCenter.x,
-        localCenter.y,
-        tx,
-        ty,
-        contour[prev].x,
-        contour[prev].y,
-        contour[e].x,
-        contour[e].y
-      );
-      if (t !== null) ts.push(t);
-    }
-    if (ts.length <= 2) return false;
-    ts.sort((a, b) => a - b);
-    for (let k = 0; k < ts.length - 1; k++) {
-      const tA = ts[k];
-      const tB = ts[k + 1];
-      if (tB - tA < 1e-4) continue;
-      const tMid = (tA + tB) * 0.5;
-      const mx = localCenter.x + (tx - localCenter.x) * tMid;
-      const my = localCenter.y + (ty - localCenter.y) * tMid;
-      if (isPointStrictlyInsideRoofContour(mx, my, contour, marginPx)) {
-        return true;
-      }
-    }
-    return false;
-  };
+  const safeGrid = Math.max(1, gridSize);
+  const minAreaPx2 = Math.min(
+    ROOF_INTERIOR_MIN_VISIBLE_SQUARES * safeGrid * safeGrid,
+    roofAreaPx2 * 0.5
+  );
 
-  // Evaluar rayos hacia cada vértice y punto medio de arista del polígono de visibilidad
-  for (let i = 0; i < localPoly.length; i++) {
-    const curr = localPoly[i];
-    if (rayEntersRoofInterior(curr.x, curr.y)) {
-      return true;
-    }
-    const next = localPoly[(i + 1) % localPoly.length];
-    const midX = (curr.x + next.x) * 0.5;
-    const midY = (curr.y + next.y) * 0.5;
-    if (rayEntersRoofInterior(midX, midY)) {
-      return true;
-    }
-  }
-
-  // Caso límite: un tejado pequeño completamente contenido dentro del polígono de visibilidad
-  let cx = 0;
-  let cy = 0;
-  for (const pt of contour) {
-    cx += pt.x;
-    cy += pt.y;
-  }
-  cx /= contour.length;
-  cy /= contour.length;
-  if (
-    isPointStrictlyInsideRoofContour(cx, cy, contour, marginPx) &&
-    isPointInsideRoofContour(cx, cy, localPoly)
-  ) {
-    return true;
-  }
-
-  return false;
+  return visibleAreaPx2 >= minAreaPx2;
 }
 
 /**
@@ -524,7 +510,7 @@ export function hasPlayerVisionInsideRoof(
   if (!visList || visList.length === 0) return false;
 
   for (const vis of visList) {
-    if (doesVisibilityPolygonOverlapRoofInterior(mapEntity, roof, vis)) {
+    if (doesVisibilityPolygonOverlapRoofInterior(mapEntity, roof, vis, gridSize)) {
       return true;
     }
   }
