@@ -4,11 +4,9 @@ import { useGameStore } from '../../../stores/useGameStore';
 import { useUIStore, type MasterRoofViewMode } from '../../../stores/useUIStore';
 import {
   hasPlayerTokenInsideRoof,
-  hasPlayerVisionInsideRoof,
   normalizeRoofPlayerVisibility,
   resolveEffectiveRoofPlayerMode
 } from '../../../pixi/layers/RoofsLayer';
-import { visionManager } from '../../../modules/vision/visionManager';
 import type { PlayerRoofsMode } from '../../../types/game';
 import type { RoofPlayerVisibilityMode } from '../../../types/entity';
 
@@ -78,7 +76,6 @@ const MASTER_ROOF_MODE_TOAST_LABELS: Record<MasterRoofViewMode, string> = {
  */
 export const MapRoofsControl: React.FC = () => {
   const entities = useGameStore((s) => s.game.entities);
-  const gridSize = useGameStore((s) => s.game.grid.size);
   const playerRoofsMode = useGameStore((s) => s.game.playerRoofsMode ?? 'auto');
   const setPlayerRoofsMode = useGameStore((s) => s.setPlayerRoofsMode);
   const setRoofPlayerVisibility = useGameStore((s) => s.setRoofPlayerVisibility);
@@ -119,12 +116,6 @@ export const MapRoofsControl: React.FC = () => {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [mapsWithRoofs.length, cycleMasterRoofViewMode, addToast]);
-
-  // Calcular polígonos de visión una sola vez cuando el panel está abierto (evita N recálculos con muchos tejados)
-  const visibilities = useMemo(() => {
-    if (!open || mapsWithRoofs.length === 0) return undefined;
-    return visionManager.getTokensVisibility(entities, gridSize);
-  }, [open, mapsWithRoofs.length, entities, gridSize]);
 
   if (mapsWithRoofs.length === 0) return null;
 
@@ -258,21 +249,17 @@ export const MapRoofsControl: React.FC = () => {
                 const effectiveMode = resolveEffectiveRoofPlayerMode(roof, playerRoofsMode);
                 const insideByPj =
                   effectiveMode === 'auto' && hasPlayerTokenInsideRoof(mapEnt, roof, entities);
-                const seenByPj =
-                  effectiveMode === 'auto' &&
-                  !insideByPj &&
-                  hasPlayerVisionInsideRoof(mapEnt, roof, entities, visibilities, gridSize);
                 const isHidden =
                   effectiveMode === 'revealed_always' ||
                   effectiveMode === 'revealed_fog' ||
-                  (effectiveMode === 'auto' && (insideByPj || seenByPj));
+                  (effectiveMode === 'auto' && insideByPj);
                 const helperText =
                   indivMode === 'global'
                     ? playerRoofsMode === 'hide_all'
                       ? 'Global: sin tejado; el interior sigue la niebla normal.'
                       : playerRoofsMode === 'show_all'
                         ? 'Global: el tejado permanece siempre tapado.'
-                        : 'Global: se quita automáticamente si un PJ entra o ve el interior.'
+                        : 'Global: se quita si un PJ entra; desde fuera se recorta un agujero por puerta o ventana.'
                     : INDIVIDUAL_ROOF_DESC_MAP.get(indivMode) || '';
                 return (
                   <div
@@ -296,9 +283,7 @@ export const MapRoofsControl: React.FC = () => {
                               ? 'Tapado'
                               : insideByPj
                                 ? 'PJ dentro'
-                                : seenByPj
-                                  ? 'Visto por PJ'
-                                  : 'Auto'}
+                                : 'Auto'}
                       </span>
                     </div>
                     <select

@@ -339,12 +339,12 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
     tvLayer.dispose();
   });
 
-  it('4. Prioridad puerta abierta / ventana / PJ dentro: el tejado se oculta completamente y manda sobre el punto 1', () => {
+  it('4. Puerta abierta y ventana recortan un agujero en el tejado; PJ dentro lo oculta por completo', () => {
     const tvLayer = new RoofsLayer(false);
     const aboveFog = new Container();
     tvLayer.setAboveFogLayer(aboveFog);
 
-    // 4a. Puerta abierta con PJ fuera mirando dentro
+    // 4a. Puerta abierta con PJ fuera mirando dentro → tejado sigue visible con agujero en la zona vista
     const openDoorScenario = buildHouseScenario({
       doorOpen: true,
       pjX: 280,
@@ -357,12 +357,13 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
       revealed: [],
       rememberExplored: true
     });
-    expect(tvLayer.getRoofFogMaskState('map-village', 'roof-house')?.hidden).toBe(true);
-    expect(tvLayer.getRoofFogMaskState('map-village', 'roof-house')?.visibleMask).toHaveLength(0);
-    const aboveAfterOpen = findNodeByLabel(aboveFog, 'map-village::roof-house::aboveFog');
-    expect(aboveAfterOpen === null || aboveAfterOpen.visible === false).toBe(true);
+    const openState = tvLayer.getRoofFogMaskState('map-village', 'roof-house');
+    expect(openState?.hidden).toBe(false);
+    expect((openState?.visibleMask?.length ?? 0) > 0).toBe(true);
+    // El interior visto directamente frente a la puerta ((550, 350)) queda agujereado
+    expect(isPointInMulti(550, 350, openState?.visibleMask ?? [])).toBe(false);
 
-    // 4b. Puerta cerrada pero con VENTANA (kind: 'window') por la que el PJ ve el interior
+    // 4b. Puerta cerrada pero con VENTANA (kind: 'window') → tejado visible con agujero en lo visto por la ventana
     const windowScenario = buildHouseScenario({
       doorOpen: false,
       westWallWindow: true,
@@ -376,10 +377,11 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
       revealed: [],
       rememberExplored: true
     });
-    expect(tvLayer.getRoofFogMaskState('map-village', 'roof-house')?.hidden).toBe(true);
-    expect(tvLayer.getRoofFogMaskState('map-village', 'roof-house')?.visibleMask).toHaveLength(0);
+    const winState = tvLayer.getRoofFogMaskState('map-village', 'roof-house');
+    expect(winState?.hidden).toBe(false);
+    expect(isPointInMulti(500, 250, winState?.visibleMask ?? [])).toBe(false);
 
-    // 4c. PJ dentro de la casa
+    // 4c. PJ dentro de la casa → tejado oculto por completo
     const insideScenario = buildHouseScenario({
       doorOpen: false,
       pjX: 550,
@@ -690,9 +692,11 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
       rememberExplored: false
     });
 
-    // Ahora la niebla revela el interior y el tejado se oculta automáticamente
+    // Ahora la niebla revela el interior y la máscara del tejado se recalcula con el agujero en (550, 350)
     expect(isPointInMulti(550, 350, fogLayer.getVisibleRegion())).toBe(true);
-    expect(roofsLayer.getRoofFogMaskState('map-village', 'roof-house')?.hidden).toBe(true);
+    const openState = roofsLayer.getRoofFogMaskState('map-village', 'roof-house');
+    expect(openState?.hidden).toBe(false);
+    expect(isPointInMulti(550, 350, openState?.visibleMask ?? [])).toBe(false);
     expect(roofsLayer.getDebugMetrics().maskRebuildCount).toBe(rebuildsBefore + 1);
 
     roofsLayer.dispose();

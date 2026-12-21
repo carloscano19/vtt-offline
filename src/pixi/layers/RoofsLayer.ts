@@ -41,11 +41,11 @@ export const MASTER_ROOF_TRANSPARENT_ALPHA = 0.35;
 export const ROOF_FOG_EXPAND_SQUARES = 0.5;
 
 /**
- * Área mínima del interior de un tejado (en casillas cuadradas) que debe caer dentro
- * del polígono de visibilidad de un PJ para considerar que «ve el interior» y ocultar el tejado.
- * Evita que una rendija fina o un rayo oblicuo por una puerta abierta oculte todo el edificio.
+ * Área mínima (en casillas cuadradas) de un fragmento del agujero de visión interior
+ * para restarlo de la máscara visible del tejado. Ignora fragmentos diminutos en el borde
+ * provocados por pequeñas diferencias entre el contorno del tejado y las paredes.
  */
-export const ROOF_INTERIOR_MIN_VISIBLE_SQUARES = 1.5;
+export const ROOF_INTERIOR_HOLE_MIN_SQUARES = 0.25;
 
 /**
  * Tinte aplicado a un tejado ya visto cuando "Recordar zonas exploradas" está activo
@@ -343,33 +343,6 @@ function distancePointToSegmentSq(
 }
 
 /**
- * Comprueba si `(x, y)` está estrictamente en el interior del contorno del tejado,
- * a una distancia mayor que `marginPx` de cualquier borde (evita falsos positivos
- * cuando los rayos de visión se detienen sobre la pared exterior con la puerta cerrada).
- */
-export function isPointStrictlyInsideRoofContour(
-  x: number,
-  y: number,
-  contour: readonly Point2D[],
-  marginPx: number
-): boolean {
-  if (!isPointInsideRoofContour(x, y, contour)) return false;
-  const minDistSq = marginPx * marginPx;
-  for (let i = 0, j = contour.length - 1; i < contour.length; j = i++) {
-    const dSq = distancePointToSegmentSq(
-      x,
-      y,
-      contour[j].x,
-      contour[j].y,
-      contour[i].x,
-      contour[i].y
-    );
-    if (dSq <= minDistSq) return false;
-  }
-  return true;
-}
-
-/**
  * Parámetro `t ∈ [0, 1]` de intersección entre el segmento `A->B` y el segmento `C->D`, o `null` si no se cruzan.
  */
 function segmentIntersectionParam(
@@ -398,123 +371,15 @@ function segmentIntersectionParam(
   return null;
 }
 
-function pointsToClosedRing(pts: readonly Point2D[]): [number, number][] {
-  const ring: [number, number][] = pts.map((p) => [p.x, p.y]);
-  if (ring.length > 0) {
-    ring.push([pts[0].x, pts[0].y]);
-  }
-  return ring;
-}
-
-function multiPolygonAreaPx2(multi: ExploredMultiPolygon): number {
-  let total = 0;
-  for (let i = 0; i < multi.length; i++) {
-    const poly = multi[i];
-    if (!poly || !poly[0] || poly[0].length < 4) continue;
-    let polyArea = ringArea(poly[0]);
-    for (let h = 1; h < poly.length; h++) {
-      if (poly[h] && poly[h].length >= 4) {
-        polyArea -= ringArea(poly[h]);
-      }
-    }
-    if (polyArea > 0) total += polyArea;
-  }
-  return total;
-}
-
-/**
- * Calcula el área (en px² del mundo) del interior del contorno de un tejado que cae
- * dentro del polígono de visibilidad de un PJ.
- */
-export function computeRoofInteriorVisibleArea(
-  mapEntity: Entity,
-  roof: MapRoof,
-  visibility: Pick<TokenVisibility, 'center' | 'totalPolygon' | 'polygon'>
-): number {
-  const contour = roof.contour;
-  if (!contour || contour.length < 3) return 0;
-  const worldPoly = visibility.totalPolygon || visibility.polygon;
-  if (!worldPoly || worldPoly.length < 3) return 0;
-
-  const worldContour = contour.map((pt) => mapLocalPointToWorld(mapEntity, pt));
-  const cBounds = getContourBounds(worldContour);
-  const vBounds = getContourBounds(worldPoly);
-  if (
-    vBounds.minX + vBounds.width <= cBounds.minX ||
-    vBounds.minX >= cBounds.minX + cBounds.width ||
-    vBounds.minY + vBounds.height <= cBounds.minY ||
-    vBounds.minY >= cBounds.minY + cBounds.height
-  ) {
-    return 0;
-  }
-
-  const roofRing = pointsToClosedRing(worldContour);
-  const visRing = pointsToClosedRing(worldPoly);
-  const intersection = safeClip.intersection([[roofRing]], [[visRing]]);
-  if (intersection.length === 0) return 0;
-  return multiPolygonAreaPx2(intersection);
-}
-
-/**
- * Comprueba si un polígono de visibilidad en coordenadas del mundo cubre una porción
- * significativa del interior de un tejado (al menos `ROOF_INTERIOR_MIN_VISIBLE_SQUARES`
- * casillas cuadradas, o la mitad del tejado en edificaciones muy pequeñas), o si el centro
- * del PJ está dentro del contorno.
- */
-export function doesVisibilityPolygonOverlapRoofInterior(
-  mapEntity: Entity,
-  roof: MapRoof,
-  visibility: Pick<TokenVisibility, 'center' | 'totalPolygon' | 'polygon'>,
-  gridSize = 70
-): boolean {
-  const contour = roof.contour;
-  if (!contour || contour.length < 3) return false;
-  const worldPoly = visibility.totalPolygon || visibility.polygon;
-  if (!worldPoly || worldPoly.length < 3) return false;
-
-  const localCenter = worldPointToMapLocal(mapEntity, visibility.center);
-  if (isPointInsideRoofContour(localCenter.x, localCenter.y, contour)) {
-    return true;
-  }
-
-  const visibleAreaPx2 = computeRoofInteriorVisibleArea(mapEntity, roof, visibility);
-  if (visibleAreaPx2 <= 0) return false;
-
-  const worldContour = contour.map((pt) => mapLocalPointToWorld(mapEntity, pt));
-  const roofAreaPx2 = ringArea(pointsToClosedRing(worldContour));
-  if (roofAreaPx2 <= 0) return false;
-
-  const safeGrid = Math.max(1, gridSize);
-  const minAreaPx2 = Math.min(
-    ROOF_INTERIOR_MIN_VISIBLE_SQUARES * safeGrid * safeGrid,
-    roofAreaPx2 * 0.5
-  );
-
-  return visibleAreaPx2 >= minAreaPx2;
-}
-
-/**
- * Comprueba si alguna ficha de jugador (PJ) ve el interior del contorno del tejado
- * usando el polígono de visibilidad calculado por `src/modules/vision`.
- */
-export function hasPlayerVisionInsideRoof(
-  mapEntity: Entity,
-  roof: MapRoof,
-  allEntities: readonly Entity[],
-  visibilities?: readonly TokenVisibility[],
-  gridSize = 70
-): boolean {
-  if (!roof.contour || roof.contour.length < 3) return false;
-  const visList =
-    visibilities ?? visionManager.getTokensVisibility(allEntities as Entity[], gridSize);
-  if (!visList || visList.length === 0) return false;
-
-  for (const vis of visList) {
-    if (doesVisibilityPolygonOverlapRoofInterior(mapEntity, roof, vis, gridSize)) {
-      return true;
+function polygonNetAreaPx2(poly: readonly [number, number][][]): number {
+  if (!poly || !poly[0] || poly[0].length < 4) return 0;
+  let area = ringArea(poly[0]);
+  for (let h = 1; h < poly.length; h++) {
+    if (poly[h] && poly[h].length >= 4) {
+      area -= ringArea(poly[h]);
     }
   }
-  return false;
+  return Math.max(0, area);
 }
 
 /**
@@ -538,24 +403,24 @@ export function hasPlayerTokenInsideRoof(
 }
 
 /**
- * Determina si un tejado debe estar oculto (igual en la pantalla del máster, la TV y los remotos):
- * - Oculto si el máster lo ocultó a mano (`manualHidden === true`), o
- * - Oculto automáticamente si hay alguna ficha de PJ dentro de su contorno, o
- * - Oculto automáticamente si algún PJ ve el interior del contorno (según `src/modules/vision`).
+ * Determina si un tejado debe estar oculto POR COMPLETO (igual en la pantalla del máster, la TV y los remotos):
+ * - Oculto si el máster lo ocultó a mano (`manualHidden` / `revealed_fog` / `revealed_always`) o lo manda el modo global `hide_all`, o
+ * - Oculto automáticamente si hay alguna ficha de PJ físicamente dentro de su contorno.
+ * Ver parte del interior desde fuera (por puerta abierta o ventana) ya NO oculta el tejado entero:
+ * recorta un agujero en la máscara del tejado (`computeRoofVisionMaskData`).
  */
 export function isRoofHiddenForEntities(
   mapEntity: Entity,
   roof: MapRoof,
   allEntities: readonly Entity[],
-  visibilities?: readonly TokenVisibility[],
-  gridSize = 70,
+  _visibilities?: readonly TokenVisibility[],
+  _gridSize = 70,
   playerRoofsMode: PlayerRoofsMode = 'auto'
 ): boolean {
   const effective = resolveEffectiveRoofPlayerMode(roof, playerRoofsMode);
   if (effective === 'revealed_always' || effective === 'revealed_fog') return true;
   if (effective === 'always_covered') return false;
-  if (hasPlayerTokenInsideRoof(mapEntity, roof, allEntities)) return true;
-  return hasPlayerVisionInsideRoof(mapEntity, roof, allEntities, visibilities, gridSize);
+  return hasPlayerTokenInsideRoof(mapEntity, roof, allEntities);
 }
 
 /**
@@ -807,7 +672,7 @@ export interface RoofVisionSource {
 }
 
 export interface RoofFogMaskData {
-  /** Parte del tejado actualmente visible por algún PJ (o revelada a mano), en coords del mundo. */
+  /** Parte del tejado actualmente visible por algún PJ (o revelada a mano), ya con el agujero interior restado, en coords del mundo. */
   visibleMask: ExploredMultiPolygon;
   /** Parte del tejado vista anteriormente y NO visible ahora (si rememberExplored = true), en coords del mundo. */
   exploredOnlyMask: ExploredMultiPolygon;
@@ -815,6 +680,8 @@ export interface RoofFogMaskData {
   exploredTotal: ExploredMultiPolygon;
   /** Fuentes de visión que alcanzan este tejado (para el degradado suave de penumbra). */
   visionSources: RoofVisionSource[];
+  /** Agujero restado del tejado por visión real de los PJ a través de puertas abiertas o ventanas. */
+  interiorHole?: ExploredMultiPolygon;
 }
 
 function isPointOnOrInsideContour(
@@ -891,6 +758,7 @@ export function computeRoofVisionMaskData(params: {
   entities: readonly Entity[];
   gridSize: number;
   allVisionSegments?: readonly WallSegment[];
+  realVisibilities?: readonly TokenVisibility[];
   revealed?: ExploredMultiPolygon;
   prevExplored?: ExploredMultiPolygon;
   globalExplored?: ExploredMultiPolygon;
@@ -908,7 +776,13 @@ export function computeRoofVisionMaskData(params: {
   } = params;
 
   if (!roof.contour || roof.contour.length < 3) {
-    return { visibleMask: [], exploredOnlyMask: [], exploredTotal: [], visionSources: [] };
+    return {
+      visibleMask: [],
+      exploredOnlyMask: [],
+      exploredTotal: [],
+      visionSources: [],
+      interiorHole: []
+    };
   }
 
   const worldContour = roof.contour.map((pt) => mapLocalPointToWorld(mapEntity, pt));
@@ -1035,6 +909,59 @@ export function computeRoofVisionMaskData(params: {
     );
   }
 
+  // Agujero interior: restar de la máscara del tejado la parte del polígono de visión REAL
+  // (respetando TODAS las paredes y puertas cerradas) que entra al interior por puerta abierta o ventana.
+  let interiorHole: ExploredMultiPolygon = [];
+  if (visibleMask.length > 0) {
+    const realVisList =
+      params.realVisibilities ?? visionManager.getTokensVisibility(entities as Entity[], gridSize);
+    if (realVisList && realVisList.length > 0) {
+      const realPolys: Point2D[][] = [];
+      for (let i = 0; i < realVisList.length; i++) {
+        const poly = realVisList[i].totalPolygon || realVisList[i].polygon;
+        if (!poly || poly.length < 3) continue;
+        // Rechazo rápido por AABB contra el contorno del tejado
+        const pb = getContourBounds(poly);
+        if (
+          pb.minX + pb.width <= roofBounds.minX ||
+          pb.minX >= roofMaxX ||
+          pb.minY + pb.height <= roofBounds.minY ||
+          pb.minY >= roofMaxY
+        ) {
+          continue;
+        }
+        realPolys.push(poly);
+      }
+
+      if (realPolys.length > 0) {
+        const realMulti = visionToMulti(realPolys, REALTIME_MASK_SIMPLIFY_TOLERANCE);
+        if (realMulti.length > 0) {
+          const realUnion =
+            realMulti.length === 1
+              ? realMulti
+              : simplifyMulti(safeClip.union(realMulti), REALTIME_MASK_SIMPLIFY_TOLERANCE);
+          const rawHole = safeClip.intersection(realUnion, roofMulti);
+          if (rawHole.length > 0) {
+            const safeGrid = Math.max(1, gridSize);
+            const minHoleAreaPx2 = ROOF_INTERIOR_HOLE_MIN_SQUARES * safeGrid * safeGrid;
+            const filteredHole = rawHole.filter((poly) => polygonNetAreaPx2(poly) >= minHoleAreaPx2);
+            if (filteredHole.length > 0) {
+              interiorHole = simplifyMulti(filteredHole, REALTIME_MASK_SIMPLIFY_TOLERANCE);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  const roofVisibleBeforeHole = visibleMask;
+  if (visibleMask.length > 0 && interiorHole.length > 0) {
+    visibleMask = simplifyMulti(
+      safeClip.difference(visibleMask, interiorHole),
+      REALTIME_MASK_SIMPLIFY_TOLERANCE
+    );
+  }
+
   // Memoria de exploración por tejado ("Recordar zonas exploradas")
   let exploredTotal: ExploredMultiPolygon = [];
   let exploredOnlyMask: ExploredMultiPolygon = [];
@@ -1047,25 +974,31 @@ export function computeRoofVisionMaskData(params: {
         REALTIME_MASK_SIMPLIFY_TOLERANCE
       );
     }
-    if (baseExplored.length > 0 && visibleMask.length > 0) {
+    if (baseExplored.length > 0 && roofVisibleBeforeHole.length > 0) {
       exploredTotal = simplifyMulti(
-        safeClip.union(baseExplored, visibleMask),
+        safeClip.union(baseExplored, roofVisibleBeforeHole),
         REALTIME_MASK_SIMPLIFY_TOLERANCE
       );
-    } else if (visibleMask.length > 0) {
-      exploredTotal = visibleMask;
+    } else if (roofVisibleBeforeHole.length > 0) {
+      exploredTotal = roofVisibleBeforeHole;
     } else {
       exploredTotal = baseExplored;
     }
 
     if (exploredTotal.length > 0) {
       exploredOnlyMask =
-        visibleMask.length > 0
+        roofVisibleBeforeHole.length > 0
           ? simplifyMulti(
-              safeClip.difference(exploredTotal, visibleMask),
+              safeClip.difference(exploredTotal, roofVisibleBeforeHole),
               REALTIME_MASK_SIMPLIFY_TOLERANCE
             )
           : exploredTotal;
+      if (exploredOnlyMask.length > 0 && interiorHole.length > 0) {
+        exploredOnlyMask = simplifyMulti(
+          safeClip.difference(exploredOnlyMask, interiorHole),
+          REALTIME_MASK_SIMPLIFY_TOLERANCE
+        );
+      }
     }
   }
 
@@ -1073,7 +1006,8 @@ export function computeRoofVisionMaskData(params: {
     visibleMask,
     exploredOnlyMask,
     exploredTotal,
-    visionSources
+    visionSources,
+    interiorHole
   };
 }
 
@@ -1838,12 +1772,16 @@ export class RoofsLayer extends Container {
               if (!allVisionSegments) {
                 allVisionSegments = getAllWallSegments(entities, undefined, { purpose: 'vision' });
               }
+              if (!resolvedVisibilities) {
+                resolvedVisibilities = visionManager.getTokensVisibility(entities, gridSize);
+              }
               maskData = computeRoofVisionMaskData({
                 mapEntity,
                 roof,
                 entities,
                 gridSize,
                 allVisionSegments,
+                realVisibilities: resolvedVisibilities,
                 revealed,
                 prevExplored: rememberExplored ? this.exploredRoofMasks.get(key) ?? [] : [],
                 globalExplored: explored,

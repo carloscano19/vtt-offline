@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
 import type { Entity } from '../src/types/entity';
 import {
+  computeRoofVisionMaskData,
   isRoofHiddenForEntities,
   RoofsLayer
 } from '../src/pixi/layers/RoofsLayer';
@@ -132,14 +133,21 @@ describe('Ronda 8 — Punto 1: Tejados y polígono de visión (VTT)', () => {
     expect(isRoofHiddenForEntities(mapEntity, roof, entities, undefined, 100)).toBe(false);
   });
 
-  it('con PJ fuera mirando por una puerta ABIERTA, el polígono de visión entra en la sala y el tejado se oculta', () => {
+  it('con PJ fuera mirando por una puerta ABIERTA, el tejado se mantiene pero recorta un agujero en el interior visto', () => {
     const { mapEntity, entities } = buildHouseWithDoorScenario({
       doorOpen: true,
       pjX: 120,
       pjY: 250
     });
     const roof = mapEntity.mapData!.roofs![0];
-    expect(isRoofHiddenForEntities(mapEntity, roof, entities, undefined, 100)).toBe(true);
+    expect(isRoofHiddenForEntities(mapEntity, roof, entities, undefined, 100)).toBe(false);
+    const mask = computeRoofVisionMaskData({
+      mapEntity,
+      roof,
+      entities,
+      gridSize: 100
+    });
+    expect((mask.interiorHole?.length ?? 0) > 0).toBe(true);
   });
 
   it('con puerta ABIERTA pero alcance de visión demasiado corto para llegar al interior, el tejado sigue visible', () => {
@@ -207,9 +215,10 @@ describe('Ronda 8 — Punto 1: Tejados y polígono de visión (VTT)', () => {
     masterLayer.syncEntities(all, undefined, 100);
     expect(getRoofSprite(masterLayer).visible).toBe(true);
 
-    // Abrir la puerta oculta el tejado tanto en el máster como en los jugadores
-    const door = all.find((e) => e.type === 'door')!;
-    door.door!.isOpen = true;
+    // Entrar el PJ dentro del contorno oculta el tejado tanto en el máster como en los jugadores
+    const pj = all.find((e) => e.id === 'pj-1')!;
+    pj.x = 350;
+    pj.y = 250;
     masterLayer.syncEntities(all, undefined, 100);
     playerLayer.syncEntities(all, undefined, 100);
 
