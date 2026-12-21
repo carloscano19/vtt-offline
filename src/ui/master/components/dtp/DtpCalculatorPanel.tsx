@@ -63,6 +63,7 @@ import {
   loadBestiary,
   searchBestiary
 } from '../../../../modules/dtp/bestiaryService';
+import { ensureBestiaryMonsterImageAsset } from '../../../../modules/dtp/bestiaryImageAsset';
 import {
   createTokenDtpFromMonster,
   getBestiaryLevelLabel,
@@ -879,6 +880,23 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     addEntity(newEnemy);
     selectEntity(newEnemy.id);
     addToast(`${newEnemy.name} añadido al mapa con ficha DTP`, 'success', 2200);
+
+    // Descargar y asignar la imagen de la criatura en segundo plano sin bloquear la UI
+    if (monster.img && monster.img.trim()) {
+      const spawnedId = newEnemy.id;
+      void ensureBestiaryMonsterImageAsset(monster).then((imgRes) => {
+        if (imgRes?.assetId) {
+          const current = useGameStore
+            .getState()
+            .game.entities.find((e) => e.id === spawnedId);
+          if (current && !current.assetId) {
+            useGameStore.getState().updateEntity(spawnedId, { assetId: imgRes.assetId }, true);
+          }
+        } else {
+          addToast(`No se pudo cargar la imagen de ${monster.name}`, 'warning', 3000);
+        }
+      });
+    }
   };
 
   // ── Estado de Subpestaña Críticos directa ────────────────────────────────
