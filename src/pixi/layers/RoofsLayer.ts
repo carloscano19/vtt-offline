@@ -2,10 +2,7 @@ import { Container, Graphics, Sprite, Texture } from 'pixi.js';
 import type { Entity, MapRoof, Point2D, RoofPlayerVisibilityMode } from '../../types/entity';
 import type { ExploredMultiPolygon, PlayerRoofsMode } from '../../types/game';
 import {
-  clipPolygonToCone,
-  computeVisibilityPolygon,
   getApothemRadius,
-  unionVisibilityPolygons,
   type TokenVisibility
 } from '../../modules/vision/visibilityPolygon';
 import { visionManager } from '../../modules/vision/visionManager';
@@ -16,7 +13,6 @@ import {
   visionToMulti
 } from '../../modules/vision/fogMemory';
 import { safeClip } from '../../modules/vision/safeClip';
-import { getAllWallSegments, type WallSegment } from '../../modules/walls/wallManager';
 import { doorAnimationManager } from '../../modules/doors/doorAnimationManager';
 import {
   getCachedTexture,
@@ -53,6 +49,8 @@ export interface RoofsFogSyncOptions {
   fogEnabled?: boolean;
   explored?: ExploredMultiPolygon;
   revealed?: ExploredMultiPolygon;
+  /** Región visible exacta calculada por FogLayer para el suelo (evita recalcular y garantiza coherencia total). */
+  visibleRegion?: ExploredMultiPolygon;
   rememberExplored?: boolean;
   /** Modo global de tejados para jugadores ('auto' | 'hide_all' | 'show_all'). */
   playerRoofsMode?: PlayerRoofsMode;
@@ -831,60 +829,6 @@ export interface RoofFogMaskData {
   visionSources: RoofVisionSource[];
 }
 
-function isPointOnOrInsideContour(
-  pt: Point2D,
-  worldContour: readonly Point2D[],
-  toleranceSq: number
-): boolean {
-  if (isPointInsideRoofContour(pt.x, pt.y, worldContour)) return true;
-  for (let i = 0, j = worldContour.length - 1; i < worldContour.length; j = i++) {
-    const dSq = distancePointToSegmentSq(
-      pt.x,
-      pt.y,
-      worldContour[j].x,
-      worldContour[j].y,
-      worldContour[i].x,
-      worldContour[i].y
-    );
-    if (dSq <= toleranceSq) return true;
-  }
-  return false;
-}
-
-/**
- * Comprueba si un segmento de pared (o puerta cerrada) pertenece al edificio de este tejado
- * (coincide con su contorno o queda en su interior dentro de una tolerancia).
- * Las paredes exteriores ajenas al edificio NO pasan este filtro y siguen bloqueando la vista del tejado.
- */
-export function doesWallSegmentBelongToRoof(
-  segment: Pick<WallSegment, 'p1' | 'p2'>,
-  worldContour: readonly Point2D[],
-  tolerancePx: number
-): boolean {
-  if (worldContour.length < 3) return false;
-  const tolSq = tolerancePx * tolerancePx;
-  if (!isPointOnOrInsideContour(segment.p1, worldContour, tolSq)) return false;
-  if (!isPointOnOrInsideContour(segment.p2, worldContour, tolSq)) return false;
-  const mid: Point2D = {
-    x: (segment.p1.x + segment.p2.x) * 0.5,
-    y: (segment.p1.y + segment.p2.y) * 0.5
-  };
-  return isPointOnOrInsideContour(mid, worldContour, tolSq);
-}
-
-function distancePointToAABBSq(
-  px: number,
-  py: number,
-  minX: number,
-  minY: number,
-  maxX: number,
-  maxY: number
-): number {
-  const dx = px < minX ? minX - px : px > maxX ? px - maxX : 0;
-  const dy = py < minY ? minY - py : py > maxY ? py - maxY : 0;
-  return dx * dx + dy * dy;
-}
-
 function contourToMultiPolygon(worldContour: readonly Point2D[]): ExploredMultiPolygon {
   if (worldContour.length < 3) return [];
   const ring: [number, number][] = worldContour.map((p) => [p.x, p.y]);
@@ -894,17 +838,19 @@ function contourToMultiPolygon(worldContour: readonly Point2D[]): ExploredMultiP
 
 /**
  * Calcula para un tejado concreto las regiones visibles y exploradas (en coordenadas del mundo):
- * - Trata como transparentes las paredes de ESE edificio (coincidentes con su contorno o interiores),
- *   manteniendo intactas todas las demás paredes del mapa y el alcance de visión de cada PJ (brillante + penumbra).
- * - Recorta la unión de esas visiones contra el contorno del tejado para dibujar SOLO la parte que el PJ ve.
- * - Acumula las partes ya vistas cuando `rememberExplored` está activo.
+ * - Usa EXACTAMENTE la misma zona visible que usa `FogLayer` para el suelo (respetando todas las
+ *   paredes y puertas cerradas, incluidas las del propio edificio), de modo que donde el suelo
+ *   está negro el tejado también queda negro/oculto.
+ * - Recorta esa zona visible contra el contorno del tejado para dibujar SOLO la parte que el PJ ve.
+ * - Si `rememberExplored` está activo, la parte explorada atenuada coincide con lo explorado en el suelo.
  */
 export function computeRoofVisionMaskData(params: {
   mapEntity: Entity;
   roof: MapRoof;
   entities: readonly Entity[];
   gridSize: number;
-  allVisionSegments?: readonly WallSegment[];
+  visibilities?: readonly TokenVisibility[];
+  visibleRegion?: ExploredMultiPolygon;
   revealed?: ExploredMultiPolygon;
   prevExplored?: ExploredMultiPolygon;
   globalExplored?: ExploredMultiPolygon;
@@ -927,117 +873,48 @@ export function computeRoofVisionMaskData(params: {
 
   const worldContour = roof.contour.map((pt) => mapLocalPointToWorld(mapEntity, pt));
   const roofMulti = contourToMultiPolygon(worldContour);
-  const roofBounds = getContourBounds(worldContour);
-  const roofMaxX = roofBounds.minX + roofBounds.width;
-  const roofMaxY = roofBounds.minY + roofBounds.height;
 
-  const wallTolerancePx = Math.max(10, Math.min(24, gridSize * 0.2));
-  const allSegments =
-    params.allVisionSegments ?? getAllWallSegments(entities as Entity[], undefined, { purpose: 'vision' });
+  const visList =
+    params.visibilities ?? visionManager.getTokensVisibility(entities as Entity[], gridSize);
 
-  // Filtrar las paredes propias de ESTE edificio (las demás paredes del mapa siguen bloqueando la vista)
-  const segmentsWithoutThisRoof: WallSegment[] = [];
-  for (let i = 0; i < allSegments.length; i++) {
-    const seg = allSegments[i];
-    // Rechazo rápido AABB antes de la comprobación exacta
-    const segMinX = Math.min(seg.p1.x, seg.p2.x);
-    const segMaxX = Math.max(seg.p1.x, seg.p2.x);
-    const segMinY = Math.min(seg.p1.y, seg.p2.y);
-    const segMaxY = Math.max(seg.p1.y, seg.p2.y);
-    const nearRoofAABB =
-      segMaxX >= roofBounds.minX - wallTolerancePx &&
-      segMinX <= roofMaxX + wallTolerancePx &&
-      segMaxY >= roofBounds.minY - wallTolerancePx &&
-      segMinY <= roofMaxY + wallTolerancePx;
-    if (nearRoofAABB && doesWallSegmentBelongToRoof(seg, worldContour, wallTolerancePx)) {
-      continue;
-    }
-    segmentsWithoutThisRoof.push(seg);
-  }
-
-  const pjVisionPolys: Point2D[][] = [];
   const visionSources: RoofVisionSource[] = [];
-
-  for (let i = 0; i < entities.length; i++) {
-    const token = entities[i];
-    if (!isPlayerTokenForRoof(token)) continue;
-    if (!token.vision?.active || token.visibleToPlayers === false) continue;
-
-    const brightSquares = token.vision.brightRangeInSquares ?? token.vision.rangeInSquares ?? 4;
-    const dimSquares =
-      token.vision.dimRangeInSquares ?? (token.vision.rangeInSquares !== undefined ? 0 : 2);
-    const brightRangePx = brightSquares === 0 ? 0 : brightSquares * gridSize;
-    const totalRangePx =
-      brightSquares === 0
-        ? 0
-        : dimSquares > 0
-          ? (brightSquares + dimSquares) * gridSize
-          : brightRangePx;
-    const center: Point2D = { x: token.x, y: token.y };
-
-    // Rechazo rápido por distancia si el alcance es finito y no llega al AABB del tejado
-    if (totalRangePx > 0) {
-      const distSq = distancePointToAABBSq(
-        center.x,
-        center.y,
-        roofBounds.minX,
-        roofBounds.minY,
-        roofMaxX,
-        roofMaxY
-      );
-      if (distSq > totalRangePx * totalRangePx) {
-        continue;
-      }
+  const pjVisionPolys: Point2D[][] = [];
+  for (let i = 0; i < visList.length; i++) {
+    const v = visList[i];
+    const poly = v.totalPolygon || v.polygon;
+    if (poly && poly.length >= 3) {
+      pjVisionPolys.push(poly);
     }
-
-    const shape = token.vision.shape ?? 'circle';
-    const coneAngle = token.vision.coneAngle ?? 60;
-    const directionOffset = token.vision.directionOffset ?? 0;
-    const rotation = token.rotation ?? 0;
-
-    let totalPoly = computeVisibilityPolygon(center, totalRangePx, segmentsWithoutThisRoof);
-    if (shape === 'cone') {
-      totalPoly = clipPolygonToCone(
-        totalPoly,
-        center,
-        totalRangePx,
-        rotation,
-        coneAngle,
-        directionOffset
-      );
-      const tokenSizePx = Math.max(0.2, Math.abs(token.scaleX || 1)) * gridSize;
-      const selfRadiusPx = tokenSizePx / 2 + 0.25 * gridSize;
-      const selfPoly = computeVisibilityPolygon(center, selfRadiusPx, segmentsWithoutThisRoof);
-      totalPoly = unionVisibilityPolygons(totalPoly, selfPoly);
-    }
-
-    if (totalPoly.length >= 3) {
-      pjVisionPolys.push(totalPoly);
+    if (v.center && v.totalRangePx > 0) {
       visionSources.push({
-        center,
-        brightRangePx,
-        totalRangePx,
-        shape,
-        coneAngle,
-        directionOffset,
-        rotation
+        center: v.center,
+        brightRangePx: v.brightRangePx || 0,
+        totalRangePx: v.totalRangePx,
+        shape: v.shape,
+        coneAngle: v.coneAngle,
+        directionOffset: v.directionOffset,
+        rotation: v.rotation
       });
     }
   }
 
-  // Unión de las visiones de todos los PJ + zonas reveladas a mano
+  // Usar la misma zona visible exacta que FogLayer usa para el suelo
   let combinedVisible: ExploredMultiPolygon = [];
-  if (pjVisionPolys.length > 0) {
-    const multiPolys = visionToMulti(pjVisionPolys, REALTIME_MASK_SIMPLIFY_TOLERANCE);
-    if (multiPolys.length > 0) {
-      combinedVisible = simplifyMulti(safeClip.union(multiPolys), REALTIME_MASK_SIMPLIFY_TOLERANCE);
+  if (params.visibleRegion !== undefined) {
+    combinedVisible = params.visibleRegion;
+  } else {
+    if (pjVisionPolys.length > 0) {
+      const multiPolys = visionToMulti(pjVisionPolys, REALTIME_MASK_SIMPLIFY_TOLERANCE);
+      if (multiPolys.length > 0) {
+        combinedVisible = simplifyMulti(safeClip.union(multiPolys), REALTIME_MASK_SIMPLIFY_TOLERANCE);
+      }
     }
-  }
-  if (revealed.length > 0) {
-    combinedVisible =
-      combinedVisible.length > 0
-        ? simplifyMulti(safeClip.union(combinedVisible, revealed), REALTIME_MASK_SIMPLIFY_TOLERANCE)
-        : revealed;
+    if (revealed.length > 0) {
+      combinedVisible =
+        combinedVisible.length > 0
+          ? simplifyMulti(safeClip.union(combinedVisible, revealed), REALTIME_MASK_SIMPLIFY_TOLERANCE)
+          : revealed;
+    }
   }
 
   // Recortar estrictamente al contorno de este tejado
@@ -1049,18 +926,24 @@ export function computeRoofVisionMaskData(params: {
     );
   }
 
-  // Memoria de exploración por tejado ("Recordar zonas exploradas")
+  // Memoria de exploración por tejado ("Recordar zonas exploradas"), coherente con lo explorado en el suelo
   let exploredTotal: ExploredMultiPolygon = [];
   let exploredOnlyMask: ExploredMultiPolygon = [];
   if (rememberExplored) {
-    let baseExplored = prevExplored;
-    // Si no teníamos memoria local acumulada aún pero la partida ya trae `globalExplored`
-    if (baseExplored.length === 0 && globalExplored.length > 0) {
+    let baseExplored: ExploredMultiPolygon = [];
+    if (globalExplored.length > 0) {
       baseExplored = simplifyMulti(
         safeClip.intersection(globalExplored, roofMulti),
         REALTIME_MASK_SIMPLIFY_TOLERANCE
       );
     }
+    if (prevExplored.length > 0) {
+      baseExplored =
+        baseExplored.length > 0
+          ? simplifyMulti(safeClip.union(baseExplored, prevExplored), REALTIME_MASK_SIMPLIFY_TOLERANCE)
+          : prevExplored;
+    }
+
     if (baseExplored.length > 0 && visibleMask.length > 0) {
       exploredTotal = simplifyMulti(
         safeClip.union(baseExplored, visibleMask),
@@ -1680,6 +1563,7 @@ export class RoofsLayer extends Container {
     const rememberExplored = Boolean(fogOptions?.rememberExplored);
     const explored = fogOptions?.explored ?? [];
     const revealed = fogOptions?.revealed ?? [];
+    const visibleRegion = fogOptions?.visibleRegion;
     const playerRoofsMode: PlayerRoofsMode = fogOptions?.playerRoofsMode ?? 'auto';
     this.lastFogEnabled = fogEnabled;
 
@@ -1721,7 +1605,6 @@ export class RoofsLayer extends Container {
     );
     const shouldRecomputeVisibility = visSignature !== this.lastVisibilitySignature;
     let resolvedVisibilities: readonly TokenVisibility[] | undefined = visibilities;
-    let allVisionSegments: WallSegment[] | null = null;
     if (shouldRecomputeVisibility) {
       this.lastVisibilitySignature = visSignature;
       this.cachedRoofHidden.clear();
@@ -1729,9 +1612,6 @@ export class RoofsLayer extends Container {
       this.cachedRoofFogMasks.clear();
       if (!resolvedVisibilities) {
         resolvedVisibilities = visionManager.getTokensVisibility(entities, gridSize);
-      }
-      if (applyPlayerFog) {
-        allVisionSegments = getAllWallSegments(entities, undefined, { purpose: 'vision' });
       }
     }
 
@@ -1849,15 +1729,13 @@ export class RoofsLayer extends Container {
               maskData = cachedMask;
               fogVisibility = this.cachedRoofFogVisibility.get(key) ?? 'hidden';
             } else {
-              if (!allVisionSegments) {
-                allVisionSegments = getAllWallSegments(entities, undefined, { purpose: 'vision' });
-              }
               maskData = computeRoofVisionMaskData({
                 mapEntity,
                 roof,
                 entities,
                 gridSize,
-                allVisionSegments,
+                visibilities: resolvedVisibilities,
+                visibleRegion,
                 revealed,
                 prevExplored: rememberExplored ? this.exploredRoofMasks.get(key) ?? [] : [],
                 globalExplored: explored,

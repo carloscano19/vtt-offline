@@ -808,20 +808,6 @@ export class PixiRenderer {
 
     // Sincronizar capas
     this.mapsLayer.syncEntities(game.entities);
-    this.roofsLayer?.syncEntities(
-      game.entities,
-      visibilities,
-      gridSize,
-      isPlayerPreview,
-      this.isMaster ? this.lastMasterRoofViewMode : 'opaque',
-      {
-        fogEnabled: game.fog.enabled,
-        explored: game.fog.explored ?? [],
-        revealed: effectiveRevealed,
-        rememberExplored: game.fog.rememberExplored ?? false,
-        playerRoofsMode: this.lastPlayerRoofsMode
-      }
-    );
     this.debugVttLayer.update(game.entities, showDebugOverlay && !isPlayerPreview);
 
     // Vista de jugadores con niebla: la cuadrícula queda por debajo de la niebla y
@@ -841,6 +827,21 @@ export class PixiRenderer {
       game.fog.rememberExplored ?? false,
       lights,
       game.fog.showFarLightsInLoS ?? false
+    );
+    this.roofsLayer?.syncEntities(
+      game.entities,
+      visibilities,
+      gridSize,
+      isPlayerPreview,
+      this.isMaster ? this.lastMasterRoofViewMode : 'opaque',
+      {
+        fogEnabled: game.fog.enabled,
+        explored: game.fog.explored ?? [],
+        revealed: effectiveRevealed,
+        visibleRegion: this.fogLayer.getVisibleRegion(),
+        rememberExplored: game.fog.rememberExplored ?? false,
+        playerRoofsMode: this.lastPlayerRoofsMode
+      }
     );
     this.tokensLayer.setTokenNameVisibility(tokenNameVis);
     this.tokensLayer.setTokenStatusPosition(tokenStatusPos);
@@ -987,6 +988,7 @@ export class PixiRenderer {
         fogEnabled: fogEn,
         explored: this.lastFogExplored ?? [],
         revealed: effectiveRevealed,
+        visibleRegion: this.fogLayer?.getVisibleRegion(),
         rememberExplored: this.lastRememberExplored ?? false,
         playerRoofsMode: this.lastPlayerRoofsMode
       }

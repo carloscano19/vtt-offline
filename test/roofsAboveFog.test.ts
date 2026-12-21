@@ -203,9 +203,9 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
     expect(idxRoofsAboveFog).toBeGreaterThan(idxFog);
   });
 
-  it('2. PJ cuyo radio de visión solo alcanza la mitad del tejado → solo esa mitad se dibuja sobre la niebla (con máscara)', () => {
-    // Casa en x ∈ [400, 800], y ∈ [200, 500].
-    // PJ en x = 300, y = 350 con alcance total 3 casillas = 300 px → llega hasta x = 600 (exactamente la mitad oeste del tejado).
+  it('2. Tejado detrás de paredes cerradas (zona no visible en el suelo) queda oculto y no traspasa la niebla', () => {
+    // Casa cerrada en x ∈ [400, 800], y ∈ [200, 500] con paredes opacas en los 4 lados y puerta cerrada.
+    // PJ en x = 300, y = 350: las paredes de la casa bloquean la visión del suelo -> el tejado detrás queda oculto.
     const { mapEntity, entities } = buildHouseScenario({
       doorOpen: false,
       pjX: 300,
@@ -213,6 +213,59 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
       brightRangeInSquares: 2,
       dimRangeInSquares: 1
     });
+
+    const fogLayer = new FogLayer(false);
+    const tvLayer = new RoofsLayer(false);
+    const aboveFog = new Container();
+    tvLayer.setAboveFogLayer(aboveFog);
+
+    const visibilities = visionManager.getTokensVisibility(entities, 100);
+    fogLayer.update({} as any, true, false, visibilities, [], { x: 0, y: 0, width: 1600, height: 1000 }, 100, [], false);
+    const groundVisible = fogLayer.getVisibleRegion();
+
+    tvLayer.syncEntities(entities, visibilities, 100, false, 'opaque', {
+      fogEnabled: true,
+      explored: [],
+      revealed: [],
+      visibleRegion: groundVisible,
+      rememberExplored: false
+    });
+
+    // Donde el suelo está negro (x=480, y=350), el tejado tampoco es visible
+    expect(isPointInMulti(480, 350, groundVisible)).toBe(false);
+    const maskState = tvLayer.getRoofFogMaskState(mapEntity.id, 'roof-house');
+    expect(maskState).not.toBeNull();
+    expect(maskState!.hidden).toBe(false);
+    expect(maskState!.visibleMask).toHaveLength(0);
+
+    const aboveGroup = findNodeByLabel(aboveFog, 'map-village::roof-house::aboveFog');
+    expect(aboveGroup === null || aboveGroup.visible === false).toBe(true);
+
+    tvLayer.dispose();
+  });
+
+  it('2b. Tejado parcialmente visible se recorta exactamente a la zona visible del suelo (con máscara stencil)', () => {
+    // Casa cerrada en x ∈ [400, 800], y ∈ [200, 500]; se revela manualmente solo la mitad oeste (x ∈ [350, 600])
+    // (o un alero/zona visible que cubre la mitad del tejado). Solo esa mitad se dibuja sobre la niebla.
+    const { mapEntity, entities } = buildHouseScenario({
+      doorOpen: false,
+      pjX: 100,
+      pjY: 350,
+      brightRangeInSquares: 2,
+      dimRangeInSquares: 0
+    });
+
+    const partialVisibleRegion: ExploredMultiPolygon = [
+      [
+        [
+          [350, 150],
+          [600, 150],
+          [600, 550],
+          [350, 550],
+          [350, 150]
+        ]
+      ]
+    ];
 
     const tvLayer = new RoofsLayer(false);
     const aboveFog = new Container();
@@ -222,7 +275,8 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
     tvLayer.syncEntities(entities, visibilities, 100, false, 'opaque', {
       fogEnabled: true,
       explored: [],
-      revealed: [],
+      revealed: partialVisibleRegion,
+      visibleRegion: partialVisibleRegion,
       rememberExplored: false
     });
 
@@ -235,11 +289,10 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
     expect(isPointInMulti(480, 350, maskState!.visibleMask)).toBe(true);
     expect(isPointInMulti(720, 350, maskState!.visibleMask)).toBe(false);
 
-    // El área visible es aproximadamente la mitad del tejado (120.000 px² total -> < 65 % del total, > 30 %)
+    // El área visible es exactamente la mitad del tejado (200×300 = 60.000 px² de 120.000 px²)
     const fullRoofArea = 400 * 300;
     const visibleArea = multiPolygonArea(maskState!.visibleMask);
-    expect(visibleArea).toBeGreaterThan(fullRoofArea * 0.3);
-    expect(visibleArea).toBeLessThan(fullRoofArea * 0.65);
+    expect(visibleArea).toBeCloseTo(fullRoofArea * 0.5, -2);
 
     // El grupo sobre niebla está visible y lleva máscara stencil activa
     const aboveGroup = findNodeByLabel(aboveFog, 'map-village::roof-house::aboveFog');
@@ -343,31 +396,17 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
     tvLayer.dispose();
   });
 
-  it('5. Explorado ("Recordar zonas exploradas"): solo las partes ya vistas del tejado quedan atenuadas al alejarse', () => {
+  it('5. Explorado ("Recordar zonas exploradas"): coincide con lo explorado en el suelo y queda atenuado al alejarse', () => {
     const tvLayer = new RoofsLayer(false);
     const aboveFog = new Container();
     tvLayer.setAboveFogLayer(aboveFog);
 
-    // Paso 1: PJ solo ve la mitad oeste del tejado (x ∈ [400..600])
-    const halfScenario = buildHouseScenario({
-      doorOpen: false,
-      pjX: 300,
-      pjY: 350,
-      brightRangeInSquares: 2,
-      dimRangeInSquares: 1
-    });
-    const halfVis = visionManager.getTokensVisibility(halfScenario.entities, 100);
-    const dummyGlobalExplored: ExploredMultiPolygon = [
-      [[[0, 0], [390, 0], [390, 600], [0, 600], [0, 0]]]
+    // Región explorada del suelo que cubre la mitad oeste del tejado (x ∈ [400..600])
+    const groundExploredWestHalf: ExploredMultiPolygon = [
+      [[[0, 0], [600, 0], [600, 600], [0, 600], [0, 0]]]
     ];
-    tvLayer.syncEntities(halfScenario.entities, halfVis, 100, false, 'opaque', {
-      fogEnabled: true,
-      explored: dummyGlobalExplored,
-      revealed: [],
-      rememberExplored: true
-    });
 
-    // Paso 2: PJ se aleja completamente del edificio
+    // PJ lejos del edificio (no lo ve ahora, pero la mitad oeste fue explorada en el suelo)
     const farScenario = buildHouseScenario({
       doorOpen: false,
       pjX: 50,
@@ -378,7 +417,7 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
     const farVis = visionManager.getTokensVisibility(farScenario.entities, 100);
     tvLayer.syncEntities(farScenario.entities, farVis, 100, false, 'opaque', {
       fogEnabled: true,
-      explored: dummyGlobalExplored,
+      explored: groundExploredWestHalf,
       revealed: [],
       rememberExplored: true
     });
@@ -387,7 +426,7 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
     expect(maskState!.visibleMask).toHaveLength(0);
     expect(maskState!.exploredOnlyMask.length).toBeGreaterThan(0);
 
-    // Solo la mitad oeste ya vista está en `exploredOnlyMask`; la mitad este jamás vista NO
+    // Solo la mitad oeste explorada en el suelo está en `exploredOnlyMask`; la mitad este NO
     expect(isPointInMulti(480, 350, maskState!.exploredOnlyMask)).toBe(true);
     expect(isPointInMulti(720, 350, maskState!.exploredOnlyMask)).toBe(false);
 
@@ -401,7 +440,7 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
     // Si se desactiva rememberExplored → desaparece bajo la niebla
     tvLayer.syncEntities(farScenario.entities, farVis, 100, false, 'opaque', {
       fogEnabled: true,
-      explored: dummyGlobalExplored,
+      explored: groundExploredWestHalf,
       revealed: [],
       rememberExplored: false
     });
@@ -537,6 +576,10 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
       dimRangeInSquares: 1
     });
 
+    const partialRevealed: ExploredMultiPolygon = [
+      [[[350, 150], [600, 150], [600, 550], [350, 550], [350, 150]]]
+    ];
+
     const tvLayer = new RoofsLayer(false);
     const aboveFog = new Container();
     tvLayer.setAboveFogLayer(aboveFog);
@@ -548,7 +591,7 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
       tvLayer.syncEntities(entities, vis, 100, false, 'opaque', {
         fogEnabled: true,
         explored: [],
-        revealed: [],
+        revealed: partialRevealed,
         rememberExplored: false
       });
     }
@@ -564,7 +607,7 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
     tvLayer.syncEntities(movedEntities, movedVis, 100, false, 'opaque', {
       fogEnabled: true,
       explored: [],
-      revealed: [],
+      revealed: partialRevealed,
       rememberExplored: false
     });
     expect(tvLayer.getDebugMetrics().maskRebuildCount).toBe(2);
@@ -574,7 +617,7 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
       tvLayer.syncEntities(movedEntities, movedVis, 100, false, 'opaque', {
         fogEnabled: true,
         explored: [],
-        revealed: [],
+        revealed: partialRevealed,
         rememberExplored: false
       });
     }
@@ -591,6 +634,10 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
       pjY: 350
     });
 
+    const partialRevealed: ExploredMultiPolygon = [
+      [[[350, 150], [520, 150], [520, 550], [350, 550], [350, 150]]]
+    ];
+
     const doorsLayer = new DoorsLayer(false);
     const fogLayer = new FogLayer(false);
     const roofsLayer = new RoofsLayer(false);
@@ -602,11 +649,12 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
     // Estado inicial: puerta cerrada, solo la puerta está seleccionada (el PJ NO está seleccionado)
     expect(doorsLayer.update(entities, ['door-west'], 100, 0)).toBe(false);
     const visClosed = visionManager.getTokensVisibility(entities, 100);
-    fogLayer.update({} as any, true, false, visClosed, [], bounds, 100, [], false);
+    fogLayer.update({} as any, true, false, visClosed, [], bounds, 100, partialRevealed, false);
     roofsLayer.syncEntities(entities, visClosed, 100, false, 'opaque', {
       fogEnabled: true,
       explored: [],
-      revealed: [],
+      revealed: partialRevealed,
+      visibleRegion: fogLayer.getVisibleRegion(),
       rememberExplored: false
     });
 
@@ -628,11 +676,12 @@ describe('Tejados recortados por visión, prioridad puerta/ventana y clima con n
 
     // Recálculo disparado por `doorVisionChanged` actualiza visión del PJ no seleccionado, niebla y tejado
     const visOpen = visionManager.getTokensVisibility(entitiesDoorOpen, 100);
-    fogLayer.update({} as any, true, false, visOpen, [], bounds, 100, [], false);
+    fogLayer.update({} as any, true, false, visOpen, [], bounds, 100, partialRevealed, false);
     roofsLayer.syncEntities(entitiesDoorOpen, visOpen, 100, false, 'opaque', {
       fogEnabled: true,
       explored: [],
-      revealed: [],
+      revealed: partialRevealed,
+      visibleRegion: fogLayer.getVisibleRegion(),
       rememberExplored: false
     });
 
