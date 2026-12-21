@@ -220,6 +220,36 @@ interface DtpCalculatorPanelProps {
   largeMode?: boolean;
 }
 
+/**
+ * Resuelve el total final de PV a aplicar al defensor a partir del daño calculado
+ * y la casilla editable «PV a aplicar»:
+ * - Si `manualInput` es `null` o está vacío (`''`), usa el valor calculado.
+ * - Si el máster escribe un número (≥ 0), manda ese valor exacto (0 desactiva el botón).
+ */
+export function resolveDamageToApply(
+  calculatedPv: number,
+  manualInput: string | null
+): { effectivePv: number; isManualOverride: boolean; displayValue: string } {
+  const safeCalc = Math.max(0, Number.isFinite(calculatedPv) ? Math.round(calculatedPv) : 0);
+  if (manualInput === null) {
+    return { effectivePv: safeCalc, isManualOverride: false, displayValue: String(safeCalc) };
+  }
+  const trimmed = manualInput.trim();
+  if (trimmed === '') {
+    return { effectivePv: safeCalc, isManualOverride: false, displayValue: '' };
+  }
+  const parsed = parseInt(trimmed, 10);
+  if (!Number.isFinite(parsed)) {
+    return { effectivePv: safeCalc, isManualOverride: false, displayValue: manualInput };
+  }
+  const clamped = Math.max(0, parsed);
+  return {
+    effectivePv: clamped,
+    isManualOverride: clamped !== safeCalc,
+    displayValue: manualInput
+  };
+}
+
 export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMode = false }) => {
   const entities = useGameStore((s) => s.game.entities);
   const gridSize = useGameStore((s) => s.game.grid.size || 70);
@@ -288,7 +318,7 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   const [inlineCrit1OverrideIdx, setInlineCrit1OverrideIdx] = useState<number | null>(null);
   const [inlineCrit2OverrideIdx, setInlineCrit2OverrideIdx] = useState<number | null>(null);
   const [inlineFumbleOverrideIdx, setInlineFumbleOverrideIdx] = useState<number | null>(null);
-  const [extraCritPv, setExtraCritPv] = useState('');
+  const [manualPvInput, setManualPvInput] = useState<string | null>(null);
   const [showDefenderKillPopover, setShowDefenderKillPopover] = useState(false);
   const [quickEditEntityId, setQuickEditEntityId] = useState<string | null>(null);
   const [activeActionIndex, setActiveActionIndex] = useState<number | null>(null);
@@ -390,7 +420,7 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     setInlineCritRoll1('');
     setInlineCritRoll2('');
     setInlineFumbleRoll('');
-    setExtraCritPv('');
+    setManualPvInput(null);
   }, [attacker?.id, attackerHasDtp]);
 
   // Al cambiar el nivel o los stats del mismo atacante (selector de nivel, bestiario o Ctrl+Z),
@@ -519,7 +549,7 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     setInlineCritRoll1('');
     setInlineCritRoll2('');
     setInlineFumbleRoll('');
-    setExtraCritPv('');
+    setManualPvInput(null);
     setTimeout(() => {
       if (isPjAttacker && pcInputMode === 'direct_total') {
         directTotalInputRef.current?.focus();
@@ -677,14 +707,25 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     [effectiveInlineFumbleText]
   );
 
+  const calculatedDamagePv = attackResult ? Math.max(0, attackResult.pv) : 0;
+  const damageToApply = useMemo(
+    () => resolveDamageToApply(calculatedDamagePv, manualPvInput),
+    [calculatedDamagePv, manualPvInput]
+  );
+
+  // Al cambiar la tirada o el ataque, restablecer la casilla "PV a aplicar" al valor calculado
+  const damageRollResetKey = `${attacker?.id ?? ''}|${defender?.id ?? ''}|${tableKey}|${pcInputMode}|${roll1}|${roll2}|${roll3}|${directTotalStr}|${attackResult?.pv ?? ''}|${attackResult?.crit ?? ''}|${attackResult?.type ?? ''}`;
+  useEffect(() => {
+    setManualPvInput(null);
+  }, [damageRollResetKey]);
+
   const handleApplyDamage = () => {
     if (!defender || !attackResult) return;
-    const extra = Math.max(0, parseOptInt(extraCritPv) ?? 0);
-    const totalDmg = attackResult.pv + extra;
+    const totalDmg = damageToApply.effectivePv;
     if (totalDmg <= 0) return;
     adjustTokenPv(defender.id, -totalDmg);
     addToast(`−${totalDmg} PV aplicados a ${defender.name} (Ctrl+Z para deshacer)`, 'info', 2500);
-    setExtraCritPv('');
+    setManualPvInput(null);
   };
 
   const handleQuickAddStatus = (statusType: string, targetEntity: Entity | null = defender) => {
@@ -2014,23 +2055,46 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
                           <button
                             type="button"
                             onClick={handleApplyDamage}
-                            disabled={attackResult.pv + (parseOptInt(extraCritPv) ?? 0) <= 0}
-                            className="flex-1 py-1.5 px-2 rounded bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white font-bold text-[11px] transition-colors cursor-pointer"
+                            disabled={damageToApply.effectivePv <= 0}
+                            className="flex-1 py-1.5 px-2 rounded bg-rose-600 hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-[11px] transition-colors cursor-pointer"
                           >
-                            Aplicar −{attackResult.pv + Math.max(0, parseOptInt(extraCritPv) ?? 0)} PV a{' '}
-                            {defenderDisplayName}
+                            Aplicar −{damageToApply.effectivePv} PV a {defenderDisplayName}
                           </button>
-                          {attackResult.crit && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <label className="sr-only" htmlFor="dtp-pv-to-apply-input">
+                              PV a aplicar
+                            </label>
                             <input
+                              id="dtp-pv-to-apply-input"
                               type="number"
                               min={0}
-                              placeholder="+PV"
-                              title="PV extra del crítico"
-                              value={extraCritPv}
-                              onChange={(e) => setExtraCritPv(e.target.value)}
-                              className="w-14 bg-slate-900 border border-amber-600/60 rounded px-1 py-1 text-[11px] font-mono text-center text-amber-200"
+                              placeholder={String(calculatedDamagePv)}
+                              title={
+                                damageToApply.isManualOverride
+                                  ? `PV a aplicar (editado manualmente; calculado: ${calculatedDamagePv})`
+                                  : 'PV a aplicar (puedes editar el total final)'
+                              }
+                              aria-label="PV a aplicar"
+                              value={damageToApply.displayValue}
+                              onChange={(e) => setManualPvInput(e.target.value)}
+                              className={`w-16 rounded px-1.5 py-1 text-[11px] font-mono text-center focus:outline-none transition-colors ${
+                                damageToApply.isManualOverride
+                                  ? 'bg-amber-950/60 border-2 border-amber-400 text-amber-200 font-bold'
+                                  : 'bg-slate-900 border border-slate-600 text-slate-100 focus:border-sky-400'
+                              }`}
                             />
-                          )}
+                            {damageToApply.isManualOverride && (
+                              <button
+                                type="button"
+                                onClick={() => setManualPvInput(null)}
+                                title={`Volver al valor calculado (${calculatedDamagePv} PV)`}
+                                aria-label="Volver al valor calculado"
+                                className="px-1.5 py-1 rounded bg-amber-900/70 hover:bg-amber-800 border border-amber-500/70 text-amber-200 text-[11px] font-bold leading-none cursor-pointer"
+                              >
+                                ↺
+                              </button>
+                            )}
+                          </div>
                         </div>
                       ) : (
                         <div className="text-[10px] text-amber-300/90 bg-amber-950/30 border border-amber-700/40 rounded px-2 py-1.5">
