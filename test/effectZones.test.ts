@@ -10,6 +10,10 @@ import {
   getEffectVisualBaseRadiusPx,
   isPointInsideEffectZone
 } from '../src/modules/effects/effectZones';
+import {
+  computeVisibleRadiusFromRgbaFrames,
+  measureEffectVisibleRadiusPx
+} from '../src/modules/effects/effectVisibleBounds';
 import { EffectZonesLayer } from '../src/pixi/layers/EffectZonesLayer';
 import { GizmoLayer } from '../src/pixi/layers/GizmoLayer';
 import { findEntityAtPosition, TYPE_PRIORITY } from '../src/pixi/utils/hitTesting';
@@ -361,7 +365,46 @@ describe('Cambio 1: Zona de efecto (círculo y cono) y detección de afectados',
     expect(remainingIds).toContain(looseZone.id);
   });
 
-  it('8. Efecto importado (assetId): alcance por defecto 2, no cambia escala y escalar a mano no recalcula rangeSquares; procedural sí', () => {
+  it('8. Efecto importado (assetId): mide el radio visible real ignorando margen transparente, escala con ese radio y hace fallback seguro', async () => {
+    // 8a. Imagen sintética 100×100 (escala real 400×400) con contenido opaco solo en [35..64]×[35..64] (30×30 -> 120×120 real -> radio 60 px)
+    const sampleW = 100;
+    const sampleH = 100;
+    const frame1 = new Uint8ClampedArray(sampleW * sampleH * 4);
+    // Píxel casi transparente (alfa 40 < 64) cerca del borde: debe ignorarse
+    frame1[(5 * sampleW + 5) * 4 + 3] = 40;
+    // Contenido visible (alfa 255) en [35..64]×[35..64]
+    for (let y = 35; y < 65; y++) {
+      for (let x = 35; x < 65; x++) {
+        frame1[(y * sampleW + x) * 4 + 3] = 255;
+      }
+    }
+
+    const measuredRadius = computeVisibleRadiusFromRgbaFrames(
+      [{ data: frame1, width: sampleW, height: sampleH }],
+      400,
+      400
+    );
+    // Radio visible real = 120 / 2 = 60 px (NO 400 / 2 = 200 px)
+    expect(measuredRadius).toBeCloseTo(60, 1);
+
+    // 8b. Unión de varios fotogramas: si el fotograma 2 se expande a [25..74] (50 px -> 200 px real -> radio 100 px)
+    const frame2 = new Uint8ClampedArray(sampleW * sampleH * 4);
+    for (let y = 25; y < 75; y++) {
+      for (let x = 25; x < 75; x++) {
+        frame2[(y * sampleW + x) * 4 + 3] = 200;
+      }
+    }
+    const unionRadius = computeVisibleRadiusFromRgbaFrames(
+      [
+        { data: frame1, width: sampleW, height: sampleH },
+        { data: frame2, width: sampleW, height: sampleH }
+      ],
+      400,
+      400
+    );
+    expect(unionRadius).toBeCloseTo(100, 1);
+
+    // 8c. Alcance usa visualBaseRadiusPx (60 px) para calcular la escala y recalcula al escalar a mano
     const importedEff: Entity = {
       id: 'eff_imported',
       type: 'effect',
@@ -370,8 +413,8 @@ describe('Cambio 1: Zona de efecto (círculo y cono) y detección de afectados',
       x: 400,
       y: 400,
       rotation: 0,
-      scaleX: 1.2,
-      scaleY: 1.2,
+      scaleX: 1,
+      scaleY: 1,
       zIndex: 25,
       visibleToPlayers: true,
       effect: {
@@ -380,60 +423,35 @@ describe('Cambio 1: Zona de efecto (círculo y cono) y detección de afectados',
         intensity: 100,
         speed: 1,
         emitsLight: false,
-        baseLightRadius: 0
+        baseLightRadius: 0,
+        rangeSquares: 3,
+        visualBaseRadiusPx: 60
       }
     };
 
-    // Por defecto devuelve 2 casillas sin deducir de la escala
-    expect(getEffectRangeSquares(importedEff, GRID)).toBe(2);
+    expect(getEffectVisualBaseRadiusPx(importedEff)).toBe(60);
+    // Alcance 3 casillas (300 px) / 60 px = escala 5
+    const scaleFor3 = computeEffectScaleForZoneRadius(importedEff, 3, GRID);
+    expect(scaleFor3).toBeCloseTo(5, 3);
 
     const store = useGameStore.getState();
     store.addEntity(importedEff);
 
-    // Cambiar rangeSquares a 3 en un efecto importado NO toca scaleX/scaleY
-    store.updateEntity(
-      importedEff.id,
-      { effect: { ...importedEff.effect!, rangeSquares: 3 } },
-      true
-    );
-    let curr = useGameStore.getState().game.entities.find((e) => e.id === importedEff.id)!;
-    expect(curr.effect?.rangeSquares).toBe(3);
-    expect(curr.scaleX).toBe(1.2);
-    expect(curr.scaleY).toBe(1.2);
+    // Escalar manualmente a 4 (4 * 60 = 240 px -> 2,5 casillas) recalcula rangeSquares
+    store.updateEntity(importedEff.id, { scaleX: 4, scaleY: 4 }, true);
+    const curr = useGameStore.getState().game.entities.find((e) => e.id === importedEff.id)!;
+    expect(curr.effect?.rangeSquares).toBe(2.5);
 
-    // Escalar manualmente el efecto importado NO recalcula rangeSquares
-    store.updateEntity(importedEff.id, { scaleX: 2.8, scaleY: 2.8 }, true);
-    curr = useGameStore.getState().game.entities.find((e) => e.id === importedEff.id)!;
-    expect(curr.scaleX).toBe(2.8);
-    expect(curr.effect?.rangeSquares).toBe(3);
-
-    // En cambio, un efecto procedural SÍ actualiza rangeSquares al escalarse manualmente
-    const procEff: Entity = {
-      id: 'eff_proc',
-      type: 'effect',
-      name: 'Niebla procedural',
-      x: 200,
-      y: 200,
-      rotation: 0,
-      scaleX: 2,
-      scaleY: 2,
-      zIndex: 25,
-      visibleToPlayers: true,
-      effect: {
-        preset: 'fog_low',
-        color: '#cbd5e1',
-        intensity: 80,
-        speed: 1,
-        emitsLight: false,
-        baseLightRadius: 0,
-        rangeSquares: 2
-      }
+    // 8d. Fallback seguro si el asset no existe o no se puede medir: no rompe y usa tamaño por defecto
+    const missingRadius = await measureEffectVisibleRadiusPx('asset_que_no_existe');
+    expect(missingRadius).toBeNull();
+    const unmeasuredEff: Entity = {
+      ...importedEff,
+      id: 'eff_unmeasured',
+      effect: { ...importedEff.effect!, visualBaseRadiusPx: undefined }
     };
-    store.addEntity(procEff);
-    const scale4 = computeEffectScaleForZoneRadius(procEff, 4, GRID);
-    store.updateEntity(procEff.id, { scaleX: scale4, scaleY: scale4 }, true);
-    const currProc = useGameStore.getState().game.entities.find((e) => e.id === procEff.id)!;
-    expect(currProc.effect?.rangeSquares).toBe(4);
+    expect(getEffectVisualBaseRadiusPx(unmeasuredEff)).toBe(35);
+    expect(getEffectRangeSquares(unmeasuredEff, GRID)).toBeGreaterThan(0);
   });
 
   it('9. Aro de alcance en GizmoLayer: con escala 0,17 y rangeSquares 5 está centrado en (x, y) y mide 5 * gridSize', () => {

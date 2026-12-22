@@ -79,11 +79,17 @@ export function formatZoneMeasure(zone: Pick<EffectZoneConfig, 'shape' | 'radius
 
 /**
  * Devuelve el radio visual base (en píxeles locales a escala 1) de un efecto.
+ * Para efectos importados (`assetId`), usa `effect.visualBaseRadiusPx` (radio visible real
+ * medido ignorando márgenes transparentes) si existe; si no, cae al tamaño de la imagen.
  */
 export function getEffectVisualBaseRadiusPx(
   effectEntity: Pick<Entity, 'effect' | 'assetId'> & { width?: number; height?: number }
 ): number {
   if (effectEntity.assetId) {
+    const measured = effectEntity.effect?.visualBaseRadiusPx;
+    if (typeof measured === 'number' && Number.isFinite(measured) && measured > 0) {
+      return measured;
+    }
     const dim = Math.max(effectEntity.width || 0, effectEntity.height || 0);
     if (dim > 0) return dim / 2;
     return 35;
@@ -196,10 +202,8 @@ export function isImportedEffect(effectEntity: Pick<Entity, 'assetId'>): boolean
 
 /**
  * Devuelve el alcance efectivo (en casillas) de una entidad `type === 'effect'`.
- * - Si `effect.rangeSquares` está definido lo usa.
- * - Si es un efecto importado (`assetId`) sin `rangeSquares`, devuelve `2` por defecto
- *   (no deduce el alcance desde el tamaño de la imagen).
- * - Si es procedural, lo deduce de su escala visual actual.
+ * Si `effect.rangeSquares` está definido lo usa; si no, lo deduce de su escala visual actual
+ * (usando `visualBaseRadiusPx` en importados si ya fue medido).
  */
 export function getEffectRangeSquares(
   effectEntity: Pick<Entity, 'effect' | 'assetId' | 'scaleX' | 'scaleY'> & {
@@ -211,9 +215,6 @@ export function getEffectRangeSquares(
   const configured = effectEntity.effect?.rangeSquares;
   if (typeof configured === 'number' && Number.isFinite(configured) && configured > 0) {
     return roundZoneSquares(configured);
-  }
-  if (isImportedEffect(effectEntity)) {
-    return 2;
   }
   return computeZoneRadiusFromEffectScale(effectEntity, gridSize);
 }
@@ -400,7 +401,6 @@ export function syncLinkedEffectAndZones(
       if (
         e.id === target.id &&
         resized &&
-        !isImportedEffect(target) &&
         partial.effect?.rangeSquares === undefined &&
         e.effect?.rangeSquares !== undefined
       ) {

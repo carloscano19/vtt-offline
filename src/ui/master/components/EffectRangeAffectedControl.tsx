@@ -5,14 +5,15 @@ import { useUIStore } from '../../../stores/useUIStore';
 import { DEFAULT_STATUS_TYPES, type Entity } from '../../../types/entity';
 import {
   computeEffectScaleForZoneRadius,
+  computeZoneRadiusFromEffectScale,
   FEET_PER_SQUARE,
   findTokensInsideEffectRange,
   formatSquaresEs,
   getEffectRangeSquares,
   getSuggestedStatusForEffectPreset,
-  isImportedEffect,
   roundZoneSquares
 } from '../../../modules/effects/effectZones';
+import { measureEffectVisibleRadiusPx } from '../../../modules/effects/effectVisibleBounds';
 import { resolveTokenDisplayName } from '../../../utils/tokenName';
 
 const SORTED_STATUS_TYPES = [...DEFAULT_STATUS_TYPES].sort((a, b) =>
@@ -66,25 +67,52 @@ export const EffectRangeAffectedControl: React.FC<EffectRangeAffectedControlProp
     }
   }, [effectEntity.id, effect?.preset, effect?.suggestedStatus, effect?.rangeSquares]);
 
-  if (!effect) return null;
+  // Medición en segundo plano del radio visible real en efectos importados (sin bloquear la UI)
+  useEffect(() => {
+    const assetId = effectEntity.assetId;
+    if (!assetId || !effect || effect.visualBaseRadiusPx) return;
+    let cancelled = false;
+    void measureEffectVisibleRadiusPx(assetId).then((measuredRadius) => {
+      if (cancelled || !measuredRadius || measuredRadius <= 0) return;
+      const store = useGameStore.getState();
+      const latest = store.game.entities.find((e) => e.id === effectEntity.id);
+      if (!latest || latest.type !== 'effect' || !latest.effect) return;
+      const gSize = store.game.grid.size || gridSize || 70;
+      const enriched = {
+        ...latest,
+        effect: { ...latest.effect, visualBaseRadiusPx: measuredRadius }
+      };
+      if (latest.effect.rangeSquares && latest.effect.rangeSquares > 0) {
+        const nextScale = computeEffectScaleForZoneRadius(enriched, latest.effect.rangeSquares, gSize);
+        store.updateEntity(
+          latest.id,
+          {
+            scaleX: nextScale,
+            scaleY: nextScale,
+            effect: enriched.effect
+          },
+          false
+        );
+      } else {
+        const nextRange = computeZoneRadiusFromEffectScale(enriched, gSize);
+        store.updateEntity(
+          latest.id,
+          {
+            effect: { ...enriched.effect, rangeSquares: nextRange }
+          },
+          false
+        );
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [effectEntity.id, effectEntity.assetId, effect?.visualBaseRadiusPx, gridSize]);
 
-  const imported = isImportedEffect(effectEntity);
+  if (!effect) return null;
 
   const handleRangeChange = (rawVal: number) => {
     const nextRange = roundZoneSquares(rawVal);
-    if (imported) {
-      updateEntity(
-        effectEntity.id,
-        {
-          effect: {
-            ...effect,
-            rangeSquares: nextRange
-          }
-        },
-        true
-      );
-      return;
-    }
     const nextScale = computeEffectScaleForZoneRadius(effectEntity, nextRange, gridSize);
     updateEntity(
       effectEntity.id,
@@ -183,11 +211,6 @@ export const EffectRangeAffectedControl: React.FC<EffectRangeAffectedControlProp
             className="w-16 bg-slate-950 border border-slate-700 rounded px-1.5 py-1 text-xs font-mono text-white text-center"
           />
         </div>
-        {imported && (
-          <p className="text-[10px] text-slate-400 mt-1 leading-snug">
-            El alcance no cambia el tamaño del efecto; ajústalo con Tamaño en el tablero.
-          </p>
-        )}
       </div>
 
       {/* Botón desplegable «Afectados» */}
