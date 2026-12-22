@@ -35,6 +35,7 @@ import {
 } from '../../../modules/effects/snowballEffect';
 import { launchSnowball } from '../../../modules/effects/snowballDispatcher';
 import { createEffectZoneEntity } from '../../../modules/effects/effectZones';
+import { THROW_PROJECTILES } from '../../../modules/effects/effectAttackEvents';
 import { ZipPackModal } from './ZipPackModal';
 
 interface EffectCatalogItem {
@@ -720,7 +721,7 @@ export const EffectsTab: React.FC = () => {
             <Sparkles className="w-3.5 h-3.5 text-amber-400" />
             <span>Ataques con efecto</span>
           </div>
-          <div className="grid grid-cols-1 gap-1.5">
+          <div className="grid grid-cols-2 gap-1.5">
             <button
               type="button"
               onClick={() => {
@@ -742,13 +743,61 @@ export const EffectsTab: React.FC = () => {
                   .getState()
                   .addToast('Zona de efecto creada (edita forma, medidas y afectados)', 'success', 2200);
               }}
-              className="py-1.5 px-2.5 rounded-md bg-amber-700/80 hover:bg-amber-600 border border-amber-500/50 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+              className="py-1.5 px-2 rounded-md bg-amber-700/80 hover:bg-amber-600 border border-amber-500/50 text-white text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors"
               title="Crea una zona de efecto (círculo o cono) en el centro del mapa"
             >
               <Disc className="w-3.5 h-3.5 shrink-0" />
-              <span>Crear zona</span>
+              <span className="truncate">Crear zona</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const ui = useUIStore.getState();
+                ui.setThrowImpactPrompt(null);
+                setActiveTool(activeTool === 'throwAttack' ? 'select' : 'throwAttack');
+              }}
+              className={`py-1.5 px-2 rounded-md text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors border ${
+                activeTool === 'throwAttack'
+                  ? 'bg-amber-500 text-slate-950 border-amber-300 shadow-md'
+                  : 'bg-slate-800/90 hover:bg-slate-700 text-amber-200 border-amber-500/40'
+              }`}
+              title="Lanza un proyectil desde el token seleccionado (o un clic) hasta el punto de impacto"
+            >
+              <Package className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">
+                {activeTool === 'throwAttack' ? 'Lanzando…' : 'Lanzamiento'}
+              </span>
             </button>
           </div>
+
+          {activeTool === 'throwAttack' && (() => {
+            const throwProjectile = useUIStore.getState().throwProjectile;
+            const setThrowProjectile = useUIStore.getState().setThrowProjectile;
+            return (
+              <div className="space-y-1.5 pt-1 border-t border-amber-500/20">
+                <div className="grid grid-cols-3 gap-1">
+                  {THROW_PROJECTILES.map((proj) => (
+                    <button
+                      key={proj.id}
+                      type="button"
+                      onClick={() => setThrowProjectile(proj.id)}
+                      className={`py-1 px-1.5 rounded text-[10px] font-semibold border cursor-pointer truncate ${
+                        throwProjectile === proj.id
+                          ? 'bg-amber-600 text-white border-amber-400'
+                          : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-slate-500'
+                      }`}
+                    >
+                      {proj.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[10px] text-amber-200/80 leading-snug">
+                  Origen: ficha seleccionada (o 1.er clic). Haz clic en el destino para lanzar. Esc cancela.
+                </p>
+              </div>
+            );
+          })()}
         </div>
 
         {/* Efecto efímero: Bola de nieve rodando */}

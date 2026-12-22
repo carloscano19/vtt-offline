@@ -23,6 +23,8 @@ import {
   type PlayerCharacterTemplate
 } from '../modules/party/playerCharactersService';
 import { FastActionBar } from '../ui/master/components/FastActionBar';
+import { ThrowImpactBar } from '../ui/master/components/ThrowImpactBar';
+import { launchThrowAttack } from '../modules/effects/effectAttackDispatcher';
 import {
   selectEntitiesInMarquee,
   computeGroupDragPositions,
@@ -384,12 +386,29 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
     setActiveTool('select');
   }, [game.grid.size, setActiveTool]);
 
+  const throwOriginRef = useRef<Point2D | null>(null);
+  const throwImpactPrompt = useUIStore((s) => s.throwImpactPrompt);
+  const setThrowImpactPrompt = useUIStore((s) => s.setThrowImpactPrompt);
+
+  const resolveThrowOrigin = useCallback((): Point2D | null => {
+    if (throwOriginRef.current) return throwOriginRef.current;
+    if (selectedEntityIds.length === 1) {
+      const sel = game.entities.find((e) => e.id === selectedEntityIds[0] && e.type === 'token');
+      if (sel) return { x: sel.x, y: sel.y };
+    }
+    return null;
+  }, [selectedEntityIds, game.entities]);
+
   useEffect(() => {
     if (activeTool !== 'snowballPath' && draftSnowballPointsRef.current.length > 0) {
       draftSnowballPointsRef.current = [];
       draftSnowballCursorRef.current = null;
       setDraftSnowballCount(0);
       rendererRef.current?.updateSnowballDraftPath([], null);
+    }
+    if (activeTool !== 'throwAttack') {
+      throwOriginRef.current = null;
+      rendererRef.current?.updateThrowPreview(null, null);
     }
   }, [activeTool]);
 
@@ -631,6 +650,11 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
         if (activeTool === 'snowballPath') {
           e.preventDefault();
           cancelDraftSnowball();
+        } else if (activeTool === 'throwAttack') {
+          e.preventDefault();
+          throwOriginRef.current = null;
+          rendererRef.current?.updateThrowPreview(null, null);
+          setActiveTool('select');
         } else if (interactionState.current.isMarqueeSelecting) {
           e.preventDefault();
           interactionState.current.isMarqueeSelecting = false;
@@ -797,6 +821,27 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
     }
 
     if (e.button !== 0) return; // Solo clic izquierdo para el resto de acciones
+
+    // Herramienta Lanzamiento: origen (ficha seleccionada o 1.er clic) -> destino
+    if (activeTool === 'throwAttack') {
+      const gridSize = game.grid.size || 70;
+      const origin = resolveThrowOrigin();
+      if (!origin) {
+        throwOriginRef.current = { x: worldPos.x, y: worldPos.y };
+        rendererRef.current?.updateThrowPreview(worldPos, worldPos, gridSize);
+        return;
+      }
+      const projectile = useUIStore.getState().throwProjectile;
+      const ev = launchThrowAttack(origin, worldPos, projectile, gridSize);
+      throwOriginRef.current = null;
+      rendererRef.current?.updateThrowPreview(null, null);
+      setActiveTool('select');
+      const impactPos = { x: worldPos.x, y: worldPos.y };
+      window.setTimeout(() => {
+        useUIStore.getState().setThrowImpactPrompt(impactPos);
+      }, ev.durationMs);
+      return;
+    }
 
     // Herramienta Bola de nieve rodando: clic punto a punto para trazar la polilínea
     if (activeTool === 'snowballPath') {
@@ -1283,6 +1328,15 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
         worldPos,
         game.grid.size || 70
       );
+      return;
+    }
+
+    // 4c. Previsualización de Lanzamiento (línea + distancia en casillas)
+    if (activeTool === 'throwAttack') {
+      const origin = resolveThrowOrigin();
+      if (origin) {
+        rendererRef.current?.updateThrowPreview(origin, worldPos, game.grid.size || 70);
+      }
       return;
     }
 
@@ -2698,6 +2752,21 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
               })}
             </div>
           </div>
+        );
+      })()}
+      {isMaster && !isPlayerPreviewMode && throwImpactPrompt && (() => {
+        const rect = containerRef.current?.getBoundingClientRect();
+        const cw = rect?.width || window.innerWidth;
+        const ch = rect?.height || window.innerHeight;
+        const screenPt = worldToScreen(throwImpactPrompt, camera, cw, ch);
+        return (
+          <ThrowImpactBar
+            worldX={throwImpactPrompt.x}
+            worldY={throwImpactPrompt.y}
+            screenX={Math.max(150, Math.min(cw - 150, screenPt.x))}
+            screenY={Math.max(70, Math.min(ch - 30, screenPt.y))}
+            onClose={() => setThrowImpactPrompt(null)}
+          />
         );
       })()}
       {isMaster && !isPlayerPreviewMode && activeTool === 'snowballPath' && (

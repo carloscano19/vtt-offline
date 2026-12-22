@@ -12,8 +12,9 @@ import {
   clampSnowballSpeed,
   SNOWBALL_DEFAULT_SPEED
 } from '../modules/effects/snowballEffect';
+import type { ThrowProjectileType } from '../modules/effects/effectAttackEvents';
 
-export type ActiveTool = 'select' | 'pan' | 'ruler' | 'wall' | 'door' | 'fogReveal' | 'fogHide' | 'light' | 'snowballPath';
+export type ActiveTool = 'select' | 'pan' | 'ruler' | 'wall' | 'door' | 'fogReveal' | 'fogHide' | 'light' | 'snowballPath' | 'throwAttack';
 export type WallDrawMode = 'line' | 'rectangle';
 export type SidebarTab = 'properties' | 'layers' | 'library' | 'effects' | 'music';
 export type DtpToolTab = 'attack' | 'bestiary' | 'crits' | 'maneuvers' | 'fumbles';
@@ -147,6 +148,12 @@ interface UIStoreState {
   snowballSpeedCellsPerSec: number;
   snowballNoAcceleration: boolean;
 
+  // Herramienta «Lanzamiento» (Ataques con efecto)
+  throwProjectile: ThrowProjectileType;
+  throwImpactPrompt: { x: number; y: number } | null;
+  setThrowProjectile: (p: ThrowProjectileType) => void;
+  setThrowImpactPrompt: (pos: { x: number; y: number } | null) => void;
+
   // Acciones
   setActiveTool: (tool: ActiveTool) => void;
   setSelectedEntityIds: (ids: string[]) => void;
@@ -266,6 +273,11 @@ export const useUIStore = create<UIStoreState>((set) => ({
   lastSnowballPath: null,
   snowballSpeedCellsPerSec: SNOWBALL_DEFAULT_SPEED,
   snowballNoAcceleration: false,
+
+  throwProjectile: 'box',
+  throwImpactPrompt: null,
+  setThrowProjectile: (p) => set({ throwProjectile: p }),
+  setThrowImpactPrompt: (pos) => set({ throwImpactPrompt: pos }),
 
   ruler: {
     active: false,

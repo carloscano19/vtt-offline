@@ -6,6 +6,7 @@ import { CanvasErrorBoundary } from '../common/CanvasErrorBoundary';
 import { syncChannel } from '../../modules/sync/syncChannel';
 import { attackAnimationBus } from '../../modules/combat/attackAnimations';
 import { snowballBus } from '../../modules/effects/snowballEffect';
+import { effectAttackBus } from '../../modules/effects/effectAttackEvents';
 import { invalidateCachedTexture } from '../../pixi/utils/textureCache';
 import {
   PERF_REFRESH_INTERVAL_MS,
@@ -204,6 +205,11 @@ export const PlayersApp: React.FC = () => {
       snowballBus.emit(event);
     });
 
+    // 10. Recibir eventos efímeros de «Ataques con efecto» (Lanzamiento / Cono)
+    const cleanupEffectAttack = syncChannel.onEffectAttackEvent((event) => {
+      effectAttackBus.emit(event);
+    });
+
     return () => {
       cleanupState();
       cleanupEntityPos();
@@ -215,6 +221,7 @@ export const PlayersApp: React.FC = () => {
       cleanupTurnNotice();
       cleanupAttackAnim();
       cleanupSnowball();
+      cleanupEffectAttack();
     };
   }, [setGame, setPlayerCamera, setRulerMode, setRulerDiagonalRule, setRulerVisibleToPlayers, startRulerMeasure, updateRulerMeasure, clearRuler]);
 

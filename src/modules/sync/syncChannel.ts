@@ -2,6 +2,7 @@ import { GameState, RulerState, CameraState } from '../../types/game';
 import { DiceRollResult } from '../../types/dice';
 import type { AttackAnimationEvent } from '../combat/attackAnimations';
 import type { SnowballEvent } from '../effects/snowballEffect';
+import type { EffectAttackEvent } from '../effects/effectAttackEvents';
 import { onlineRoomManager } from '../online/onlineRoomManager';
 import { buildPartyStatusSummary } from '../combat/partyStatus';
 
@@ -20,6 +21,7 @@ export type SyncMessage =
   | { type: 'DICE_ROLL_SYNC'; roll: DiceRollResult }
   | { type: 'ATTACK_ANIMATION'; event: AttackAnimationEvent }
   | { type: 'SNOWBALL_ROLL'; event: SnowballEvent }
+  | { type: 'EFFECT_ATTACK'; event: EffectAttackEvent }
   | { type: 'TURN_ENDED_NOTICE'; message: string }
   | {
       type: 'TV_PERF_REPORT';
@@ -78,6 +80,7 @@ class SyncManager {
   private diceRollListeners: Set<(roll: DiceRollResult) => void> = new Set();
   private attackAnimationListeners: Set<(event: AttackAnimationEvent) => void> = new Set();
   private snowballListeners: Set<(event: SnowballEvent) => void> = new Set();
+  private effectAttackListeners: Set<(event: EffectAttackEvent) => void> = new Set();
   private turnEndedNoticeListeners: Set<(message: string) => void> = new Set();
   private tvPerfListeners: Set<
     (report: {
@@ -189,6 +192,11 @@ class SyncManager {
           case 'SNOWBALL_ROLL':
             if (msg.event) {
               this.snowballListeners.forEach((listener) => listener(msg.event));
+            }
+            break;
+          case 'EFFECT_ATTACK':
+            if (msg.event) {
+              this.effectAttackListeners.forEach((listener) => listener(msg.event));
             }
             break;
           case 'TURN_ENDED_NOTICE':
@@ -548,6 +556,23 @@ class SyncManager {
   public onSnowballEvent(callback: (event: SnowballEvent) => void): () => void {
     this.snowballListeners.add(callback);
     return () => this.snowballListeners.delete(callback);
+  }
+
+  /**
+   * Envía un evento efímero `EFFECT_ATTACK` (Lanzamiento / Cono) a la TV y a los remotos.
+   * Nunca se guarda en GameState ni en la partida.
+   */
+  public sendEffectAttackEvent(event: EffectAttackEvent) {
+    if (!this.canEmit) return;
+    this.post({ type: 'EFFECT_ATTACK', event });
+    if (onlineRoomManager.isRoomActive()) {
+      onlineRoomManager.broadcastEffectAttackEvent(event).catch(() => {});
+    }
+  }
+
+  public onEffectAttackEvent(callback: (event: EffectAttackEvent) => void): () => void {
+    this.effectAttackListeners.add(callback);
+    return () => this.effectAttackListeners.delete(callback);
   }
 
   public sendTurnEndedNotice(message: string) {

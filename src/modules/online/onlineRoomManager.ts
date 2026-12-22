@@ -22,6 +22,7 @@ export interface AssetManifestEntry {
 
 import type { AttackAnimationEvent } from '../combat/attackAnimations';
 import type { SnowballEvent } from '../effects/snowballEffect';
+import type { EffectAttackEvent } from '../effects/effectAttackEvents';
 
 export interface SfxPlayRoomPayload {
   soundId: string;
@@ -47,7 +48,8 @@ export type RoomMessage =
   | { type: 'END_TURN_REQUEST'; payload: { playerName: string } }
   | { type: 'SFX_PLAY'; payload: SfxPlayRoomPayload }
   | { type: 'ATTACK_ANIMATION'; payload: AttackAnimationEvent }
-  | { type: 'SNOWBALL_ROLL'; payload: SnowballEvent };
+  | { type: 'SNOWBALL_ROLL'; payload: SnowballEvent }
+  | { type: 'EFFECT_ATTACK'; payload: EffectAttackEvent };
 
 /**
  * Genera un código de sala criptográficamente seguro de 18 caracteres.
@@ -213,6 +215,7 @@ class OnlineRoomManager {
   private sfxPlayListeners = new Set<(payload: SfxPlayRoomPayload) => void>();
   private attackAnimationListeners = new Set<(event: AttackAnimationEvent) => void>();
   private snowballListeners = new Set<(event: SnowballEvent) => void>();
+  private effectAttackListeners = new Set<(event: EffectAttackEvent) => void>();
   private messageListeners = new Set<(msg: RoomMessage) => void>();
   private warningListeners = new Set<(msg: string) => void>();
   private connectionStatusListeners = new Set<(status: 'connected' | 'connecting' | 'disconnected') => void>();
@@ -270,6 +273,11 @@ class OnlineRoomManager {
   public onSnowballEvent(cb: (event: SnowballEvent) => void): () => void {
     this.snowballListeners.add(cb);
     return () => this.snowballListeners.delete(cb);
+  }
+
+  public onEffectAttackEvent(cb: (event: EffectAttackEvent) => void): () => void {
+    this.effectAttackListeners.add(cb);
+    return () => this.effectAttackListeners.delete(cb);
   }
 
   public onMessage(cb: (msg: RoomMessage) => void): () => void {
@@ -731,6 +739,14 @@ class OnlineRoomManager {
     });
   }
 
+  public async broadcastEffectAttackEvent(event: EffectAttackEvent): Promise<void> {
+    if (!this.channel || !this.isMaster || !event) return;
+    await this.sendBroadcastMessage({
+      type: 'EFFECT_ATTACK',
+      payload: event
+    });
+  }
+
   // -------------------------------------------------------------
   // MENSAJES Y COMUNICACIÓN BROADCAST
   // -------------------------------------------------------------
@@ -800,6 +816,12 @@ class OnlineRoomManager {
       case 'SNOWBALL_ROLL':
         if (!this.isMaster && msg.payload?.id) {
           this.snowballListeners.forEach((cb) => cb(msg.payload));
+        }
+        break;
+
+      case 'EFFECT_ATTACK':
+        if (!this.isMaster && msg.payload?.id) {
+          this.effectAttackListeners.forEach((cb) => cb(msg.payload));
         }
         break;
 

@@ -28,6 +28,8 @@ import { AttackAnimationsLayer } from './layers/AttackAnimationsLayer';
 import { attackAnimationBus } from '../modules/combat/attackAnimations';
 import { SnowballLayer } from './layers/SnowballLayer';
 import { snowballBus } from '../modules/effects/snowballEffect';
+import { EffectAttacksLayer } from './layers/EffectAttacksLayer';
+import { effectAttackBus } from '../modules/effects/effectAttackEvents';
 import { sfxManager } from '../modules/audio/sfxManager';
 import type { StatusAnimationIntensity } from '../types/game';
 import { MovementPathLayer } from './layers/MovementPathLayer';
@@ -91,6 +93,7 @@ export class PixiRenderer {
   public attackAnimationsLayer!: AttackAnimationsLayer;
   public deathCinematicsLayer!: DeathCinematicsLayer;
   public snowballLayer!: SnowballLayer;
+  public effectAttacksLayer!: EffectAttacksLayer;
   public lightsLayer!: LightsLayer;
   public wallsLayer!: WallsLayer;
   public rulerLayer!: RulerLayer;
@@ -147,6 +150,7 @@ export class PixiRenderer {
   private lastSyncAttackAnimsEnabled = true;
   private unsubAttackAnim: (() => void) | null = null;
   private unsubSnowball: (() => void) | null = null;
+  private unsubEffectAttack: (() => void) | null = null;
   private lastSyncDeathAnimationsRef: any = null;
   private lastSyncOnlineRoomOpen = false;
   private lastSyncScreenW = 0;
@@ -319,6 +323,14 @@ export class PixiRenderer {
         this.snowballLayer.trigger(event);
       });
 
+      this.effectAttacksLayer = new EffectAttacksLayer(this.isMaster);
+      this.effectAttacksLayer.label = 'EffectAttacksLayer';
+      this.worldContainer.addChild(this.effectAttacksLayer);
+      this.unsubEffectAttack = effectAttackBus.subscribe((event) => {
+        if (this.isDestroyed || !this.effectAttacksLayer) return;
+        this.effectAttacksLayer.trigger(event);
+      });
+
       // 6d. Capa de Clima (9 climas procedurales por debajo de FogLayer y recortados por visión/explorado con niebla)
       this.weatherLayer = new WeatherLayer();
       this.weatherLayer.label = 'WeatherLayer';
@@ -437,6 +449,7 @@ export class PixiRenderer {
           this.lastFogEnabled,
           this.fogLayer?.getVisibleRegion()
         );
+        this.effectAttacksLayer?.tick(Date.now());
         if (this.isMaster && this.statusEffectsLayer) {
           performanceMonitor.setLiveStatusEffectsMetrics(this.statusEffectsLayer.getMetrics());
         }
@@ -1076,6 +1089,11 @@ export class PixiRenderer {
     this.snowballLayer.updateDraftPath(points, cursorWorldPos, gridSize || this.lastGridSize || 70);
   }
 
+  public updateThrowPreview(from: Point2D | null, to: Point2D | null, gridSize?: number): void {
+    if (!this.isInitialized || this.isDestroyed || !this.effectAttacksLayer) return;
+    this.effectAttacksLayer.setThrowPreview(from, to, gridSize || this.lastGridSize || 70);
+  }
+
   public async destroy() {
     if (this.isDestroyed) return;
     this.isDestroyed = true;
@@ -1092,6 +1110,10 @@ export class PixiRenderer {
       this.unsubSnowball();
       this.unsubSnowball = null;
     }
+    if (this.unsubEffectAttack) {
+      this.unsubEffectAttack();
+      this.unsubEffectAttack = null;
+    }
     if (this.unsubMasterWeatherVis) {
       this.unsubMasterWeatherVis();
       this.unsubMasterWeatherVis = null;
@@ -1106,6 +1128,7 @@ export class PixiRenderer {
     this.statusEffectsLayer?.clearAll(this.tokensLayer);
     this.attackAnimationsLayer?.clearAll(this.tokensLayer);
     this.snowballLayer?.clearAll();
+    this.effectAttacksLayer?.clearAll();
     this.roofsLayer?.dispose();
     this.effectZonesLayer?.dispose();
     if (this.isMaster) {
