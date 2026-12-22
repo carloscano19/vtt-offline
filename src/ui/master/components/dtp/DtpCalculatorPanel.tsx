@@ -63,14 +63,17 @@ import {
   loadBestiary,
   searchBestiary
 } from '../../../../modules/dtp/bestiaryService';
-import { ensureBestiaryMonsterImageAsset } from '../../../../modules/dtp/bestiaryImageAsset';
+import {
+  buildBestiaryTokenImagePatch,
+  ensureBestiaryMonsterImageAsset
+} from '../../../../modules/dtp/bestiaryImageAsset';
 import {
   createTokenDtpFromMonster,
   getBestiaryLevelLabel,
   getBestiaryLevelPresetIndex
 } from '../../../../modules/dtp/tokenDtpHelpers';
 import { cleanTokenName, resolveTokenDisplayName } from '../../../../utils/tokenName';
-import { getAllAssets } from '../../../../db/dexie';
+import { getAllAssets, getAsset } from '../../../../db/dexie';
 import { DeathCinematicPopover } from '../DeathCinematicPopover';
 import { DtpTokenSheetEditor } from './DtpTokenSheetEditor';
 import { DtpInteractiveTable } from './DtpInteractiveTable';
@@ -249,6 +252,34 @@ export function resolveDamageToApply(
     isManualOverride: clamped !== safeCalc,
     displayValue: manualInput
   };
+}
+
+/**
+ * Resuelve la criatura activa del bestiario:
+ * - Si la criatura seleccionada está en `filteredMonsters`, la mantiene.
+ * - Si hay texto de búsqueda y `filteredMonsters` tiene resultados pero la seleccionada
+ *   no está entre ellos, selecciona el primer resultado (`filteredMonsters[0]`).
+ * - Si no hay resultados o no hay búsqueda, conserva la selección actual.
+ */
+export function resolveActiveBestiaryMonster(params: {
+  allMonsters: readonly DtpMonster[];
+  filteredMonsters: readonly DtpMonster[];
+  selectedMonsterId: string;
+  query: string;
+}): DtpMonster | null {
+  const { allMonsters, filteredMonsters, selectedMonsterId, query } = params;
+  const inFiltered = filteredMonsters.find((m) => m.id === selectedMonsterId);
+  if (inFiltered) return inFiltered;
+
+  if (query.trim().length > 0 && filteredMonsters.length > 0) {
+    return filteredMonsters[0];
+  }
+
+  return (
+    allMonsters.find((m) => m.id === selectedMonsterId) ||
+    filteredMonsters[0] ||
+    null
+  );
 }
 
 export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMode = false }) => {
@@ -830,15 +861,24 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     return searchBestiary(all, bestiaryQuery);
   }, [bestiaryState, bestiaryQuery]);
 
-  const activeMonster: DtpMonster | null = useMemo(() => {
-    const all = bestiaryState?.monsters || [];
-    return (
-      filteredMonsters.find((m) => m.id === selectedMonsterId) ||
-      all.find((m) => m.id === selectedMonsterId) ||
-      filteredMonsters[0] ||
-      null
-    );
-  }, [bestiaryState, filteredMonsters, selectedMonsterId]);
+  const activeMonster: DtpMonster | null = useMemo(
+    () =>
+      resolveActiveBestiaryMonster({
+        allMonsters: bestiaryState?.monsters || [],
+        filteredMonsters,
+        selectedMonsterId,
+        query: bestiaryQuery
+      }),
+    [bestiaryState, filteredMonsters, selectedMonsterId, bestiaryQuery]
+  );
+
+  // Sincronizar selectedMonsterId cuando el buscador filtra fuera la criatura actual
+  useEffect(() => {
+    if (!bestiaryQuery.trim() || filteredMonsters.length === 0) return;
+    if (!filteredMonsters.some((m) => m.id === selectedMonsterId)) {
+      setSelectedMonsterId(filteredMonsters[0].id);
+    }
+  }, [bestiaryQuery, filteredMonsters, selectedMonsterId]);
 
   const activeMonsterStats = useMemo(
     () => (activeMonster ? interpolateMonsterStats(activeMonster, levelRatio) : null),
@@ -884,13 +924,30 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     // Descargar y asignar la imagen de la criatura en segundo plano sin bloquear la UI
     if (monster.img && monster.img.trim()) {
       const spawnedId = newEnemy.id;
-      void ensureBestiaryMonsterImageAsset(monster).then((imgRes) => {
+      void ensureBestiaryMonsterImageAsset(monster).then(async (imgRes) => {
         if (imgRes?.assetId) {
-          const current = useGameStore
-            .getState()
-            .game.entities.find((e) => e.id === spawnedId);
+          const storeState = useGameStore.getState();
+          const current = storeState.game.entities.find((e) => e.id === spawnedId);
           if (current && !current.assetId) {
-            useGameStore.getState().updateEntity(spawnedId, { assetId: imgRes.assetId }, true);
+            let width = imgRes.width;
+            let height = imgRes.height;
+            if (!width || !height) {
+              try {
+                const stored = await getAsset(imgRes.assetId);
+                width = stored?.width;
+                height = stored?.height;
+              } catch {
+                // ignore
+              }
+            }
+            const patch = buildBestiaryTokenImagePatch({
+              currentEntity: current,
+              assetId: imgRes.assetId,
+              width,
+              height,
+              gridSize: storeState.game.grid.size || gridSize || 70
+            });
+            storeState.updateEntity(spawnedId, patch, true);
           }
         } else {
           addToast(`No se pudo cargar la imagen de ${monster.name}`, 'warning', 3000);
@@ -2219,6 +2276,12 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
                 placeholder="Buscar criatura..."
                 value={bestiaryQuery}
                 onChange={(e) => setBestiaryQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && filteredMonsters.length > 0) {
+                    e.preventDefault();
+                    setSelectedMonsterId(filteredMonsters[0].id);
+                  }
+                }}
                 className="w-full bg-slate-900 border border-slate-700 rounded pl-7 pr-2 py-1 text-[11px] text-white focus:outline-none focus:border-sky-500"
               />
             </div>

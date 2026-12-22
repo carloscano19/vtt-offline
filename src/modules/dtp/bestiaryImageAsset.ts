@@ -11,6 +11,7 @@
 
 import { db, saveAssetWithDedupInfo } from '../../db/dexie';
 import { cloudSync } from '../sync/cloudSync';
+import type { Entity } from '../../types/entity';
 import type { AssetItem } from '../../types/game';
 import type { DtpMonster } from './dtpTables';
 
@@ -212,6 +213,41 @@ export async function resizeImageBlobForToken(
   }
 }
 
+/**
+ * Construye el parche `{ assetId, scaleX?, scaleY? }` al recibir la imagen de una criatura
+ * soltada desde el bestiario:
+ * - Aplica la misma escala que al soltar un token desde la Biblioteca (`gridSize / max(width, height)`)
+ *   para que el token ocupe exactamente 1 casilla.
+ * - Si el máster ya ajustó manualmente la escala (distinta de 1) mientras cargaba la imagen,
+ *   no la sobrescribe y solo asigna `assetId`.
+ */
+export function buildBestiaryTokenImagePatch(params: {
+  currentEntity: Pick<Entity, 'scaleX' | 'scaleY'>;
+  assetId: string;
+  width?: number;
+  height?: number;
+  gridSize: number;
+}): Partial<Entity> {
+  const patch: Partial<Entity> = { assetId: params.assetId };
+  const isDefaultScale =
+    Math.abs((params.currentEntity.scaleX ?? 1) - 1) < 1e-6 &&
+    Math.abs((params.currentEntity.scaleY ?? 1) - 1) < 1e-6;
+  if (
+    isDefaultScale &&
+    typeof params.width === 'number' &&
+    typeof params.height === 'number' &&
+    params.width > 0 &&
+    params.height > 0
+  ) {
+    const maxDim = Math.max(params.width, params.height);
+    const safeGrid = Math.max(1, Number.isFinite(params.gridSize) ? params.gridSize : 70);
+    const scale = safeGrid / maxDim;
+    patch.scaleX = scale;
+    patch.scaleY = scale;
+  }
+  return patch;
+}
+
 export interface EnsureBestiaryImageResult {
   assetId: string;
   reused: boolean;
@@ -322,9 +358,15 @@ export async function ensureBestiaryMonsterImageAsset(
       if (saved.deduplicated) {
         // Asegurar que el asset existente reutilizado también lleve la etiqueta `__bestiary:<id>`
         // para que la próxima vez se encuentre directamente sin volver a descargar.
+        let reusedWidth = assetItem.width;
+        let reusedHeight = assetItem.height;
         try {
           const existing = await db.assets.get(saved.id);
           if (existing) {
+            if (existing.width && existing.height) {
+              reusedWidth = existing.width;
+              reusedHeight = existing.height;
+            }
             const currTags = Array.isArray(existing.tags) ? existing.tags : [];
             if (!currTags.includes(bestiaryTag)) {
               await db.assets.update(saved.id, { tags: [...currTags, bestiaryTag] });
@@ -336,8 +378,8 @@ export async function ensureBestiaryMonsterImageAsset(
         return {
           assetId: saved.id,
           reused: true,
-          width: assetItem.width,
-          height: assetItem.height
+          width: reusedWidth,
+          height: reusedHeight
         };
       }
 

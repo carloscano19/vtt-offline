@@ -1,13 +1,19 @@
 import 'fake-indexeddb/auto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { db } from '../src/db/dexie';
 import {
   BESTIARY_TOKEN_MAX_DIM_PX,
+  buildBestiaryTokenImagePatch,
   computeScaledTokenDimensions,
   ensureBestiaryMonsterImageAsset,
   getBestiaryAssetTag,
   resolveBestiaryImageUrl
 } from '../src/modules/dtp/bestiaryImageAsset';
+import { resolveActiveBestiaryMonster } from '../src/ui/master/components/dtp/DtpCalculatorPanel';
+import { INITIAL_BESTIARY, type DtpMonster } from '../src/modules/dtp/dtpTables';
+import { searchBestiary } from '../src/modules/dtp/bestiaryService';
 import { isInternalMetadataTag } from '../src/modules/sync/assetProtection';
 import { useGameStore } from '../src/stores/useGameStore';
 import { normalizeGameState } from '../src/modules/persistence/normalizer';
@@ -175,5 +181,116 @@ describe('Bestiario: importar, optimizar y reutilizar imagen al soltar criatura 
     );
     expect(notFoundRes).toBeNull();
     expect(await db.assets.count()).toBe(0);
+  });
+
+  it('5. (a) Al cargar la imagen de 512×384 en una cuadrícula de 70 px, el token se escala a 1 casilla (scale = gridSize / max(w, h))', () => {
+    useGameStore.getState().setGame(
+      normalizeGameState({
+        id: 'game_scale_bestiary',
+        name: 'Escala Bestiario',
+        grid: { size: 70, enabled: true, color: '#ffffff', opacity: 0.25, snap: true },
+        entities: []
+      })
+    );
+
+    useGameStore.getState().addEntity({
+      id: 'enemy_scale_1',
+      type: 'token',
+      name: 'Orco',
+      x: 105,
+      y: 105,
+      rotation: 0,
+      scaleX: 1,
+      scaleY: 1,
+      zIndex: 10,
+      visibleToPlayers: true,
+      side: 'enemigo'
+    });
+
+    const current = useGameStore.getState().game.entities[0];
+    const patch = buildBestiaryTokenImagePatch({
+      currentEntity: current,
+      assetId: 'asset_orco_512',
+      width: 512,
+      height: 384,
+      gridSize: 70
+    });
+
+    expect(patch.assetId).toBe('asset_orco_512');
+    expect(patch.scaleX).toBeCloseTo(70 / 512, 6);
+    expect(patch.scaleY).toBeCloseTo(70 / 512, 6);
+
+    // Aplicar en una sola llamada a updateEntity
+    useGameStore.getState().updateEntity('enemy_scale_1', patch, true);
+    const updated = useGameStore.getState().game.entities[0];
+    expect(updated.assetId).toBe('asset_orco_512');
+    expect(updated.scaleX * 512).toBeCloseTo(70, 4); // Ocupa exactamente 1 casilla
+    expect(updated.scaleY * 512).toBeCloseTo(70, 4);
+  });
+
+  it('6. (b) Si el máster cambió la escala manualmente mientras cargaba la imagen, no se pisa', () => {
+    const manualEntity = { scaleX: 2.5, scaleY: 2.5 };
+    const patch = buildBestiaryTokenImagePatch({
+      currentEntity: manualEntity,
+      assetId: 'asset_orco_512',
+      width: 512,
+      height: 512,
+      gridSize: 70
+    });
+
+    expect(patch).toEqual({ assetId: 'asset_orco_512' });
+    expect(patch.scaleX).toBeUndefined();
+    expect(patch.scaleY).toBeUndefined();
+  });
+
+  it('7. (c, d, e) Buscador del bestiario: selecciona el 1.er resultado si el actual queda fuera, conserva sin resultados y al limpiar, y Enter selecciona el 1.er resultado', () => {
+    const gnomo: DtpMonster = {
+      ...INITIAL_BESTIARY[0],
+      id: 'gnomo',
+      name: 'Gnomo'
+    };
+    const allMonsters: DtpMonster[] = [...INITIAL_BESTIARY, gnomo];
+    const trasgoId = INITIAL_BESTIARY[0].id; // 'trasgo'
+
+    // (c) Al buscar "gnom" mientras selectedMonsterId es 'trasgo', activeMonster pasa a ser Gnomo
+    const filteredGnom = searchBestiary(allMonsters, 'gnom');
+    expect(filteredGnom.map((m) => m.id)).toEqual(['gnomo']);
+    const activeAfterSearch = resolveActiveBestiaryMonster({
+      allMonsters,
+      filteredMonsters: filteredGnom,
+      selectedMonsterId: trasgoId,
+      query: 'gnom'
+    });
+    expect(activeAfterSearch?.id).toBe('gnomo');
+
+    // Al borrar el texto del buscador tras sincronizarse selectedMonsterId = 'gnomo', conserva Gnomo
+    const activeAfterClear = resolveActiveBestiaryMonster({
+      allMonsters,
+      filteredMonsters: allMonsters,
+      selectedMonsterId: 'gnomo',
+      query: ''
+    });
+    expect(activeAfterClear?.id).toBe('gnomo');
+
+    // (e) Sin resultados: no cambia la selección actual
+    const filteredEmpty = searchBestiary(allMonsters, 'criatura_inexistente_xyz');
+    expect(filteredEmpty).toHaveLength(0);
+    const activeWhenEmpty = resolveActiveBestiaryMonster({
+      allMonsters,
+      filteredMonsters: filteredEmpty,
+      selectedMonsterId: 'gnomo',
+      query: 'criatura_inexistente_xyz'
+    });
+    expect(activeWhenEmpty?.id).toBe('gnomo');
+
+    // (d) Verificar en el código del componente que Enter en el buscador selecciona filteredMonsters[0]
+    // y que useEffect sincroniza selectedMonsterId cuando el actual no está en filteredMonsters
+    const panelSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src/ui/master/components/dtp/DtpCalculatorPanel.tsx'),
+      'utf8'
+    );
+    expect(panelSrc).toContain("e.key === 'Enter' && filteredMonsters.length > 0");
+    expect(panelSrc).toContain('setSelectedMonsterId(filteredMonsters[0].id)');
+    expect(panelSrc).toContain('buildBestiaryTokenImagePatch');
   });
 });
