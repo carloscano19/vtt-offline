@@ -1,6 +1,6 @@
 import type { DtpArmorKey, DtpAttackTableKey } from '../modules/dtp/dtpTables';
 
-export type EntityType = 'map' | 'token' | 'object' | 'door' | 'light' | 'wall' | 'effect';
+export type EntityType = 'map' | 'token' | 'object' | 'door' | 'light' | 'wall' | 'effect' | 'zone';
 
 export type TokenSide = 'jugador' | 'enemigo' | 'neutral';
 export type TokenDtpRole = 'pnj' | 'objeto';
@@ -441,6 +441,28 @@ export interface EffectConfig {
 
 export type ShowAnimationType = 'fade' | 'pop' | 'flash' | 'fall';
 
+export type EffectZoneShape = 'circle' | 'cone';
+
+export interface EffectZoneConfig {
+  shape: EffectZoneShape;
+  /** Radio en casillas para shape === 'circle' (paso 0,5). */
+  radiusSquares: number;
+  /** Largo en casillas para shape === 'cone' (paso 0,5). */
+  lengthSquares: number;
+  /** Apertura en grados para shape === 'cone' (ej. 60). */
+  angleDeg: number;
+  /** Dirección en grados para shape === 'cone' (0 = derecha, 90 = abajo). */
+  directionDeg: number;
+  /** Color hexadecimal (ej. '#38bdf8'). */
+  color: string;
+  /** Etiqueta de texto opcional (ej. "Humo somnífero"). */
+  label?: string;
+  /** ID de un efecto enganchado opcionalmente a esta zona. */
+  attachedEffectId?: string;
+  /** Estado sugerido para preseleccionar en el panel «Afectados». */
+  suggestedStatus?: string;
+}
+
 export interface Entity {
   id: string;
   type: EntityType;
@@ -486,6 +508,9 @@ export interface Entity {
 
   // Efectos procedurales animados (Fase Efectos)
   effect?: EffectConfig;
+
+  // Zona de efecto (círculo o cono, solo para type === 'zone')
+  zone?: EffectZoneConfig;
 
   // Fase 4: Tokens y combate
   side?: TokenSide;

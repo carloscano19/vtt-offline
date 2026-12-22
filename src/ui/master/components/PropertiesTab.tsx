@@ -6,6 +6,11 @@ import {
   savePlayerCharacterTemplate
 } from '../../../modules/party/playerCharactersService';
 import { useUIStore } from '../../../stores/useUIStore';
+import { EffectZonePropertiesPanel } from './EffectZonePropertiesPanel';
+import {
+  computeZoneRadiusFromEffectScale,
+  createEffectZoneEntity
+} from '../../../modules/effects/effectZones';
 import {
   Lock,
   Unlock,
@@ -267,6 +272,8 @@ export const PropertiesTab: React.FC = () => {
               ? 'Luz / Antorcha'
               : selectedEntity.type === 'effect'
               ? 'Efecto Animado'
+              : selectedEntity.type === 'zone'
+              ? 'Zona de Efecto'
               : 'Objeto'}
           </span>
           <div className="flex items-center gap-1">
@@ -2015,6 +2022,11 @@ export const PropertiesTab: React.FC = () => {
         </div>
       )}
 
+      {/* Propiedades de Zona de Efecto + Panel Afectados */}
+      {selectedEntity.type === 'zone' && selectedEntity.zone && (
+        <EffectZonePropertiesPanel zoneEntity={selectedEntity} />
+      )}
+
       {/* Propiedades de Efecto si corresponde */}
       {selectedEntity.type === 'effect' && selectedEntity.effect && (
         <div className="bg-slate-800/60 p-3 rounded border border-slate-700 space-y-3">
@@ -2027,6 +2039,46 @@ export const PropertiesTab: React.FC = () => {
               {EFFECT_PRESET_NAMES[selectedEntity.effect.preset] || selectedEntity.effect.preset}
             </span>
           </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              const store = useGameStore.getState();
+              const gSize = store.game.grid.size || 70;
+              const existingZone = store.game.entities.find(
+                (e) => e.type === 'zone' && e.zone?.attachedEffectId === selectedEntity.id
+              );
+              if (existingZone) {
+                useUIStore.getState().selectEntity(existingZone.id);
+                return;
+              }
+              const initRadius = computeZoneRadiusFromEffectScale(selectedEntity, gSize);
+              const zoneEnt = createEffectZoneEntity({
+                shape: 'circle',
+                x: selectedEntity.x,
+                y: selectedEntity.y,
+                radiusSquares: initRadius,
+                color: selectedEntity.effect?.color || '#38bdf8',
+                label: selectedEntity.name,
+                visibleToPlayers: true,
+                attachedEffectId: selectedEntity.id
+              });
+              store.addEntity(zoneEnt);
+              // Ajustar escala del efecto para cubrir exactamente el radio redondeado
+              store.updateEntity(
+                zoneEnt.id,
+                { zone: { ...zoneEnt.zone!, radiusSquares: initRadius } },
+                false
+              );
+              useUIStore.getState().selectEntity(zoneEnt.id);
+              useUIStore
+                .getState()
+                .addToast(`Área marcada para «${selectedEntity.name}»`, 'success', 2000);
+            }}
+            className="w-full py-1.5 px-2.5 rounded bg-sky-800/75 hover:bg-sky-700 border border-sky-500/50 text-sky-100 text-xs font-semibold cursor-pointer transition-colors"
+          >
+            Marcar área de este efecto
+          </button>
 
           {/* Color / Tinte */}
           <div>

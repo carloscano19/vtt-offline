@@ -34,6 +34,7 @@ import {
   SNOWBALL_MIN_SPEED
 } from '../../../modules/effects/snowballEffect';
 import { launchSnowball } from '../../../modules/effects/snowballDispatcher';
+import { createEffectZoneEntity } from '../../../modules/effects/effectZones';
 import { ZipPackModal } from './ZipPackModal';
 
 interface EffectCatalogItem {
@@ -712,6 +713,43 @@ export const EffectsTab: React.FC = () => {
           className="hidden"
           onChange={handleZipSelect}
         />
+
+        {/* Sección nueva: Ataques con efecto (Zona de efecto, Lanzamiento, Cono) */}
+        <div className="rounded-lg border border-amber-500/35 bg-amber-950/20 p-2 space-y-2">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+            <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+            <span>Ataques con efecto</span>
+          </div>
+          <div className="grid grid-cols-1 gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                const store = useGameStore.getState();
+                const cam = store.game.masterCamera;
+                const zoneEnt = createEffectZoneEntity({
+                  shape: 'circle',
+                  x: cam.x,
+                  y: cam.y,
+                  radiusSquares: 2,
+                  color: '#38bdf8',
+                  label: 'Zona de efecto',
+                  visibleToPlayers: true
+                });
+                store.addEntity(zoneEnt);
+                useUIStore.getState().selectEntity(zoneEnt.id);
+                useUIStore.getState().setActiveSidebarTab('properties');
+                useUIStore
+                  .getState()
+                  .addToast('Zona de efecto creada (edita forma, medidas y afectados)', 'success', 2200);
+              }}
+              className="py-1.5 px-2.5 rounded-md bg-amber-700/80 hover:bg-amber-600 border border-amber-500/50 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+              title="Crea una zona de efecto (círculo o cono) en el centro del mapa"
+            >
+              <Disc className="w-3.5 h-3.5 shrink-0" />
+              <span>Crear zona</span>
+            </button>
+          </div>
+        </div>
 
         {/* Efecto efímero: Bola de nieve rodando */}
         <div className="rounded-lg border border-sky-500/30 bg-sky-950/30 p-2 space-y-2">

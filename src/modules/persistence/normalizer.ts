@@ -128,6 +128,62 @@ function normalizeSpotlight(raw: TokenSpotlightState | null | undefined): TokenS
  * vision = { active: side === 'jugador', rangeInSquares: 12, hardness: 0.5 }
  */
 export function normalizeEntity(entity: Entity): Entity {
+  if (entity.type === 'zone') {
+    const rawZone = entity.zone;
+    const shape = rawZone?.shape === 'cone' ? 'cone' : 'circle';
+    const radiusSquares =
+      typeof rawZone?.radiusSquares === 'number' && Number.isFinite(rawZone.radiusSquares)
+        ? Math.max(0.5, Math.round(rawZone.radiusSquares * 2) / 2)
+        : 2;
+    const lengthSquares =
+      typeof rawZone?.lengthSquares === 'number' && Number.isFinite(rawZone.lengthSquares)
+        ? Math.max(0.5, Math.round(rawZone.lengthSquares * 2) / 2)
+        : 4;
+    const angleDeg =
+      typeof rawZone?.angleDeg === 'number' && Number.isFinite(rawZone.angleDeg)
+        ? Math.max(5, Math.min(360, Math.round(rawZone.angleDeg)))
+        : 60;
+    const directionDeg =
+      typeof rawZone?.directionDeg === 'number' && Number.isFinite(rawZone.directionDeg)
+        ? ((rawZone.directionDeg % 360) + 360) % 360
+        : (((entity.rotation || 0) * 180) / Math.PI + 360) % 360;
+    const color =
+      typeof rawZone?.color === 'string' && rawZone.color.trim().length > 0
+        ? rawZone.color.trim()
+        : '#38bdf8';
+    const label =
+      typeof rawZone?.label === 'string' && rawZone.label.trim().length > 0
+        ? rawZone.label.trim()
+        : undefined;
+    const attachedEffectId =
+      typeof rawZone?.attachedEffectId === 'string' && rawZone.attachedEffectId.trim().length > 0
+        ? rawZone.attachedEffectId.trim()
+        : undefined;
+    const suggestedStatus =
+      typeof rawZone?.suggestedStatus === 'string' && rawZone.suggestedStatus.trim().length > 0
+        ? rawZone.suggestedStatus.trim()
+        : undefined;
+
+    entity = {
+      ...entity,
+      rotation: shape === 'cone' ? (directionDeg * Math.PI) / 180 : 0,
+      scaleX: 1,
+      scaleY: 1,
+      visibleToPlayers: entity.visibleToPlayers ?? true,
+      zone: {
+        shape,
+        radiusSquares,
+        lengthSquares,
+        angleDeg,
+        directionDeg,
+        color,
+        ...(label ? { label } : {}),
+        ...(attachedEffectId ? { attachedEffectId } : {}),
+        ...(suggestedStatus ? { suggestedStatus } : {})
+      }
+    };
+  }
+
   if (entity.type === 'token') {
     const side = entity.side || 'jugador';
     if (!entity.vision) {

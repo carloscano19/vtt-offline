@@ -1,5 +1,6 @@
 import { Entity, Point2D } from '../../types/entity';
 import { localToWorld } from './coordinates';
+import { isPointInsideEffectZone } from '../../modules/effects/effectZones';
 
 export const TYPE_PRIORITY: Record<string, number> = {
   light: 350,
@@ -8,6 +9,7 @@ export const TYPE_PRIORITY: Record<string, number> = {
   object: 200,
   door: 180,
   wall: 150,
+  zone: 120,
   map: 100
 };
 
@@ -108,6 +110,12 @@ export function isEntityHit(
       }
     }
     return false;
+  }
+
+  if (ent.type === 'zone' && ent.zone) {
+    const mapWithGrid = allEntities.find((e) => e.type === 'map' && e.mapData?.pixelsPerGrid);
+    const gridSize = mapWithGrid?.mapData?.pixelsPerGrid ?? 70;
+    return isPointInsideEffectZone(worldPos.x, worldPos.y, ent, gridSize);
   }
 
   if (ent.type === 'map') {

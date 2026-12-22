@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { syncLinkedEffectAndZones } from '../modules/effects/effectZones';
 import {
   GameState,
   GridConfig,
@@ -558,7 +559,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
   updateEntity: (id, partial, recordHistory = true) => {
     set((state) => {
       const past = recordHistory ? [...state.past, createHistorySnapshot(state.game)] : state.past;
-      const entities = state.game.entities.map((ent) => {
+      const mappedEntities = state.game.entities.map((ent) => {
         if (ent.id !== id) return ent;
         const updated = { ...ent, ...partial };
         if (updated.type === 'token') {
@@ -601,6 +602,13 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         return updated;
       });
 
+      const entities = syncLinkedEffectAndZones(
+        mappedEntities,
+        id,
+        partial,
+        state.game.grid.size || 70
+      );
+
       return {
         game: {
           ...state.game,
@@ -631,7 +639,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         : state.past;
 
       let changed = false;
-      const entities = state.game.entities.map((ent) => {
+      let entities = state.game.entities.map((ent) => {
         const partial = updateMap.get(ent.id);
         if (!partial) return ent;
         changed = true;
@@ -639,6 +647,11 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       });
 
       if (!changed) return state;
+
+      const gridSize = state.game.grid.size || 70;
+      for (const u of updates) {
+        entities = syncLinkedEffectAndZones(entities, u.id, u.partial, gridSize);
+      }
 
       return {
         game: {

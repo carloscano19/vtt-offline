@@ -8,6 +8,7 @@ import {
   RoofsLayer,
   type MasterRoofViewMode
 } from './layers/RoofsLayer';
+import { EffectZonesLayer } from './layers/EffectZonesLayer';
 import { DebugVttLayer } from './layers/DebugVttLayer';
 import { GridLayer } from './layers/GridLayer';
 import { TokensLayer } from './layers/TokensLayer';
@@ -73,6 +74,7 @@ export class PixiRenderer {
 
   public mapsLayer!: MapsLayer;
   public roofsLayer!: RoofsLayer;
+  public effectZonesLayer!: EffectZonesLayer;
   public roofsAboveFogLayer!: Container;
   public debugVttLayer!: DebugVttLayer;
   public gridLayer!: GridLayer;
@@ -221,6 +223,11 @@ export class PixiRenderer {
       this.roofsLayer = new RoofsLayer(this.isMaster);
       this.roofsLayer.label = 'RoofsLayer';
       this.worldContainer.addChild(this.roofsLayer);
+
+      // 4c. Capa de Zonas de efecto (círculo o cono, debajo de las fichas y de la niebla)
+      this.effectZonesLayer = new EffectZonesLayer(this.isMaster);
+      this.effectZonesLayer.label = 'EffectZonesLayer';
+      this.worldContainer.addChild(this.effectZonesLayer);
 
       // 5. Capa compartida de tablero (Tokens, Objetos, Efectos y Trampas ordenados por zIndex real)
       this.playfieldLayer = new Container();
@@ -808,6 +815,7 @@ export class PixiRenderer {
 
     // Sincronizar capas
     this.mapsLayer.syncEntities(game.entities);
+    this.effectZonesLayer?.syncEntities(game.entities, gridSize, selectedIds, isPlayerPreview);
     this.roofsLayer?.syncEntities(
       game.entities,
       visibilities,
@@ -1099,6 +1107,7 @@ export class PixiRenderer {
     this.attackAnimationsLayer?.clearAll(this.tokensLayer);
     this.snowballLayer?.clearAll();
     this.roofsLayer?.dispose();
+    this.effectZonesLayer?.dispose();
     if (this.isMaster) {
       performanceMonitor.setLiveStatusEffectsMetrics(null);
     }
