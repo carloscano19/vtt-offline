@@ -19,6 +19,14 @@ export const THROW_PROJECTILES: readonly ThrowProjectileMeta[] = [
   { id: 'flask', label: 'Frasco', color: '#22c55e' }
 ];
 
+export const THROW_LAUNCH_SFX_ID = 'builtin:flecha';
+
+export const THROW_IMPACT_SFX_BY_PROJECTILE: Record<ThrowProjectileType, readonly string[]> = {
+  box: ['builtin:golpe-seco-1'],
+  ball: ['builtin:golpe-seco-2'],
+  flask: ['builtin:fuego-magico']
+};
+
 export interface ThrowAttackEvent {
   id: string;
   kind: 'throw';
@@ -29,6 +37,8 @@ export interface ThrowAttackEvent {
   startTime: number;
   durationMs: number;
   impactDurationMs: number;
+  launchSfxIds?: readonly string[];
+  impactSfxIds?: readonly string[];
 }
 
 export type ConePresetId = 'frost_shout' | 'fire_breath' | 'generic_wave';
@@ -38,12 +48,31 @@ export interface ConePresetMeta {
   label: string;
   color: string;
   suggestedStatus?: string;
+  /** IDs de sonido (builtin:* o custom del usuario) reproducidos al lanzar este preset. */
+  sfxIds: readonly string[];
 }
 
 export const CONE_PRESETS: readonly ConePresetMeta[] = [
-  { id: 'frost_shout', label: 'Grito helado', color: '#38bdf8', suggestedStatus: 'Congelado' },
-  { id: 'fire_breath', label: 'Aliento de fuego', color: '#f97316', suggestedStatus: 'Quemado' },
-  { id: 'generic_wave', label: 'Onda genérica', color: '#a855f7' }
+  {
+    id: 'frost_shout',
+    label: 'Grito helado',
+    color: '#38bdf8',
+    suggestedStatus: 'Congelado',
+    sfxIds: ['builtin:grito-2', 'builtin:hechizo-energia']
+  },
+  {
+    id: 'fire_breath',
+    label: 'Aliento de fuego',
+    color: '#f97316',
+    suggestedStatus: 'Quemado',
+    sfxIds: ['builtin:fuego-magico']
+  },
+  {
+    id: 'generic_wave',
+    label: 'Onda genérica',
+    color: '#a855f7',
+    sfxIds: ['builtin:hechizo-energia']
+  }
 ];
 
 export function getConePresetMeta(id: ConePresetId): ConePresetMeta {
@@ -62,6 +91,7 @@ export interface ConeAttackEvent {
   gridSize: number;
   startTime: number;
   durationMs: number;
+  sfxIds?: readonly string[];
 }
 
 export type EffectAttackEvent = ThrowAttackEvent | ConeAttackEvent;
@@ -79,6 +109,7 @@ export function createConeAttackEvent(params: {
   preset: ConePresetId;
   gridSize: number;
   nowMs?: number;
+  sfxIds?: readonly string[];
 }): ConeAttackEvent {
   const nowMs = params.nowMs ?? Date.now();
   const meta = getConePresetMeta(params.preset);
@@ -93,7 +124,8 @@ export function createConeAttackEvent(params: {
     color: meta.color,
     gridSize: Math.max(1, Number.isFinite(params.gridSize) ? params.gridSize : 70),
     startTime: nowMs,
-    durationMs: 750
+    durationMs: 1200,
+    sfxIds: params.sfxIds ?? meta.sfxIds
   };
 }
 
@@ -123,7 +155,8 @@ export function createThrowAttackEvent(
   to: Point2D,
   projectile: ThrowProjectileType,
   gridSize: number,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  sfxOverride?: { launchSfxIds?: readonly string[]; impactSfxIds?: readonly string[] }
 ): ThrowAttackEvent {
   const safeGrid = Math.max(1, Number.isFinite(gridSize) ? gridSize : 70);
   const distPx = Math.hypot(to.x - from.x, to.y - from.y);
@@ -139,7 +172,9 @@ export function createThrowAttackEvent(
     gridSize: safeGrid,
     startTime: nowMs,
     durationMs,
-    impactDurationMs: 420
+    impactDurationMs: 420,
+    launchSfxIds: sfxOverride?.launchSfxIds ?? [THROW_LAUNCH_SFX_ID],
+    impactSfxIds: sfxOverride?.impactSfxIds ?? THROW_IMPACT_SFX_BY_PROJECTILE[projectile]
   };
 }
 

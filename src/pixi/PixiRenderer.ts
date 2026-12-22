@@ -323,7 +323,10 @@ export class PixiRenderer {
         this.snowballLayer.trigger(event);
       });
 
-      this.effectAttacksLayer = new EffectAttacksLayer(this.isMaster);
+      const effectAttackSoundHandler = (soundId: string) => {
+        sfxManager.playLocal(soundId).catch(() => {});
+      };
+      this.effectAttacksLayer = new EffectAttacksLayer(this.isMaster, effectAttackSoundHandler);
       this.effectAttacksLayer.label = 'EffectAttacksLayer';
       this.worldContainer.addChild(this.effectAttacksLayer);
       this.unsubEffectAttack = effectAttackBus.subscribe((event) => {
@@ -449,7 +452,7 @@ export class PixiRenderer {
           this.lastFogEnabled,
           this.fogLayer?.getVisibleRegion()
         );
-        this.effectAttacksLayer?.tick(Date.now());
+        this.effectAttacksLayer?.tick(Date.now(), this.lastEntities);
         if (this.isMaster && this.statusEffectsLayer) {
           performanceMonitor.setLiveStatusEffectsMetrics(this.statusEffectsLayer.getMetrics());
         }

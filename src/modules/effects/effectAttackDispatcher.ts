@@ -40,6 +40,7 @@ export function launchConeAttack(params: {
   preset: ConePresetId;
   gridSize: number;
   nowMs?: number;
+  sfxIds?: readonly string[];
 }): ConeAttackEvent {
   const event = createConeAttackEvent(params);
   effectAttackBus.emit(event);

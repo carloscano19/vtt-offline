@@ -170,4 +170,65 @@ describe('Cambio 3: Herramienta «Cono» (Grito helado, Aliento de fuego, Onda g
     expect(html).not.toContain('Arquero');
     expect(html).toContain('<option value="Congelado" selected="">Congelado</option>');
   });
+
+  it('4. Sonido de Cono: Grito helado reproduce grito-2 y hechizo-energia 1 vez, admite custom SFX y no rompe si falta', () => {
+    const played: string[] = [];
+    const layer = new EffectAttacksLayer(true, (id) => played.push(id));
+
+    const pjIn = normalizeEntity({
+      id: 'pj_frost_hit',
+      type: 'token',
+      name: 'Guerrero',
+      side: 'jugador',
+      x: 250,
+      y: 100,
+      rotation: 0,
+      scaleX: 1,
+      scaleY: 1,
+      zIndex: 10,
+      visibleToPlayers: true
+    });
+
+    const ev = launchConeAttack({
+      origin: { x: 100, y: 100 },
+      directionDeg: 0,
+      lengthSquares: 4,
+      angleDeg: 60,
+      preset: 'frost_shout',
+      gridSize: 100,
+      nowMs: 2000
+    });
+
+    expect(ev.durationMs).toBe(1200);
+    layer.trigger(ev);
+    layer.tick(2400, [pjIn]);
+    layer.tick(2600, [pjIn]);
+    expect(played).toEqual(['builtin:grito-2', 'builtin:hechizo-energia']);
+
+    // Permite sfxIds personalizado del usuario
+    const playedCustom: string[] = [];
+    const customLayer = new EffectAttacksLayer(false, (id) => playedCustom.push(id));
+    const evCustom = launchConeAttack({
+      origin: { x: 100, y: 100 },
+      directionDeg: 90,
+      lengthSquares: 3,
+      angleDeg: 60,
+      preset: 'generic_wave',
+      gridSize: 100,
+      nowMs: 3000,
+      sfxIds: ['custom:mi-rugido-yeti']
+    });
+    customLayer.trigger(evCustom);
+    expect(playedCustom).toEqual(['custom:mi-rugido-yeti']);
+
+    // No rompe si falta el sonido / lanza error y no persiste en GameState
+    const brokenLayer = new EffectAttacksLayer(true, () => {
+      throw new Error('Missing audio');
+    });
+    expect(() => {
+      brokenLayer.trigger(ev);
+      brokenLayer.tick(2500, [pjIn]);
+    }).not.toThrow();
+    expect(useGameStore.getState().game.entities).toHaveLength(0);
+  });
 });

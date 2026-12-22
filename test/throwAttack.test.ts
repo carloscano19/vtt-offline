@@ -2,10 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   effectAttackBus,
   evaluateThrowState,
+  THROW_IMPACT_SFX_BY_PROJECTILE,
+  THROW_LAUNCH_SFX_ID,
   type EffectAttackEvent
 } from '../src/modules/effects/effectAttackEvents';
 import { launchThrowAttack } from '../src/modules/effects/effectAttackDispatcher';
 import { createEffectZoneEntity } from '../src/modules/effects/effectZones';
+import { EffectAttacksLayer } from '../src/pixi/layers/EffectAttacksLayer';
 import { syncChannel } from '../src/modules/sync/syncChannel';
 import { useGameStore } from '../src/stores/useGameStore';
 import { normalizeGameState } from '../src/modules/persistence/normalizer';
@@ -78,5 +81,44 @@ describe('Cambio 2: Herramienta «Lanzamiento» (proyectil en arco, sincronizaci
     expect(entities[0].zone?.radiusSquares).toBe(2.5);
     expect(entities[0].zone?.label).toBe('Humo de caja');
     expect(entities.some((e) => e.type === 'effect')).toBe(false);
+  });
+
+  it('4. Sonido de Lanzamiento: suena 1 vez al salir y 1 vez al impactar según proyectil; no rompe si falta el sonido', () => {
+    const played: string[] = [];
+    const layer = new EffectAttacksLayer(true, (id) => played.push(id));
+
+    const evBox = launchThrowAttack({ x: 0, y: 0 }, { x: 300, y: 0 }, 'box', 100, 1000);
+    layer.trigger(evBox);
+    // Sonido de salida inmediatamente (1 vez)
+    expect(played).toEqual([THROW_LAUNCH_SFX_ID]);
+
+    // Durante el vuelo no vuelve a sonar ni dispara impacto
+    layer.tick(1000 + evBox.durationMs * 0.5);
+    expect(played).toEqual([THROW_LAUNCH_SFX_ID]);
+
+    // Al impactar suena exactamente 1 vez aunque haya varios ticks en fase impact
+    layer.tick(1000 + evBox.durationMs + 20);
+    layer.tick(1000 + evBox.durationMs + 100);
+    expect(played).toEqual([THROW_LAUNCH_SFX_ID, ...THROW_IMPACT_SFX_BY_PROJECTILE.box]);
+
+    // Frasco usa fuego-magico al impactar
+    const playedFlask: string[] = [];
+    const layerFlask = new EffectAttacksLayer(false, (id) => playedFlask.push(id));
+    const evFlask = launchThrowAttack({ x: 0, y: 0 }, { x: 200, y: 0 }, 'flask', 100, 5000);
+    layerFlask.trigger(evFlask);
+    layerFlask.tick(5000 + evFlask.durationMs + 10);
+    expect(playedFlask).toEqual([THROW_LAUNCH_SFX_ID, 'builtin:fuego-magico']);
+
+    // Si el sonido falla / lanza error, la animación no se rompe
+    const throwingLayer = new EffectAttacksLayer(true, () => {
+      throw new Error('SFX missing');
+    });
+    expect(() => {
+      throwingLayer.trigger(evBox);
+      throwingLayer.tick(1000 + evBox.durationMs + 10);
+    }).not.toThrow();
+
+    // Ningún sonido ni animación se persiste en GameState
+    expect(useGameStore.getState().game.entities).toHaveLength(0);
   });
 });

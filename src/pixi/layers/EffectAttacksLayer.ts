@@ -1,8 +1,11 @@
 import { Container, Graphics, Text, TextStyle } from 'pixi.js';
-import type { Point2D } from '../../types/entity';
+import type { Entity, Point2D } from '../../types/entity';
 import {
   evaluateConeState,
   evaluateThrowState,
+  getConePresetMeta,
+  THROW_IMPACT_SFX_BY_PROJECTILE,
+  THROW_LAUNCH_SFX_ID,
   type ConeAttackEvent,
   type EffectAttackEvent,
   type ThrowAttackEvent,
@@ -10,6 +13,27 @@ import {
 } from '../../modules/effects/effectAttackEvents';
 import { formatSquaresEs } from '../../modules/effects/effectZones';
 import { parseColor } from '../../utils/color';
+
+const MAX_CONE_PARTICLES = 44;
+
+function hashSeed(str: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function seededRand(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
 const PREVIEW_LABEL_STYLE = new TextStyle({
   fontFamily: 'system-ui, -apple-system, sans-serif',
@@ -25,15 +49,19 @@ const PREVIEW_LABEL_STYLE = new TextStyle({
  */
 export class EffectAttacksLayer extends Container {
   private isMaster: boolean;
+  private onPlaySound?: (soundId: string) => void;
   private activeEvents: EffectAttackEvent[] = [];
+  private playedLaunchIds = new Set<string>();
+  private playedImpactIds = new Set<string>();
   private hasDrawnAnim = false;
   private animGfx: Graphics;
   private previewGfx: Graphics;
   private previewLabel: Text;
 
-  constructor(isMaster: boolean) {
+  constructor(isMaster: boolean, onPlaySound?: (soundId: string) => void) {
     super();
     this.isMaster = isMaster;
+    this.onPlaySound = onPlaySound;
     this.animGfx = new Graphics();
     this.previewGfx = new Graphics();
     this.previewLabel = new Text({ text: '', style: PREVIEW_LABEL_STYLE });
@@ -45,12 +73,35 @@ export class EffectAttacksLayer extends Container {
     this.addChild(this.animGfx);
   }
 
+  private playSfxList(ids: readonly string[] | undefined): void {
+    if (!this.onPlaySound || !ids || ids.length === 0) return;
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
+      if (!id) continue;
+      try {
+        this.onPlaySound(id);
+      } catch {
+        // Nunca romper la animación si un sonido falla o falta
+      }
+    }
+  }
+
   public trigger(event: EffectAttackEvent): void {
     this.activeEvents.push(event);
+    if (!this.playedLaunchIds.has(event.id)) {
+      this.playedLaunchIds.add(event.id);
+      if (event.kind === 'throw') {
+        this.playSfxList(event.launchSfxIds ?? [THROW_LAUNCH_SFX_ID]);
+      } else if (event.kind === 'cone') {
+        this.playSfxList(event.sfxIds ?? getConePresetMeta(event.preset).sfxIds);
+      }
+    }
   }
 
   public clearAll(): void {
     this.activeEvents = [];
+    this.playedLaunchIds.clear();
+    this.playedImpactIds.clear();
     this.hasDrawnAnim = false;
     this.animGfx.clear();
     this.clearPreview();
@@ -166,7 +217,7 @@ export class EffectAttacksLayer extends Container {
     this.previewLabel.visible = true;
   }
 
-  public tick(nowMs: number = Date.now()): void {
+  public tick(nowMs: number = Date.now(), entities: readonly Entity[] = []): void {
     if (this.activeEvents.length === 0) {
       if (this.hasDrawnAnim) {
         this.animGfx.clear();
@@ -185,44 +236,71 @@ export class EffectAttacksLayer extends Container {
       if (ev.kind === 'throw') {
         const keep = this.renderThrowEvent(gfx, ev, nowMs);
         if (keep) remaining.push(ev);
+        else {
+          this.playedLaunchIds.delete(ev.id);
+          this.playedImpactIds.delete(ev.id);
+        }
       } else if (ev.kind === 'cone') {
-        const keep = this.renderConeEvent(gfx, ev, nowMs);
+        const keep = this.renderConeEvent(gfx, ev, nowMs, entities);
         if (keep) remaining.push(ev);
+        else {
+          this.playedLaunchIds.delete(ev.id);
+        }
       }
     }
     this.activeEvents = remaining;
   }
 
-  private renderConeEvent(gfx: Graphics, ev: ConeAttackEvent, nowMs: number): boolean {
+  private renderConeEvent(
+    gfx: Graphics,
+    ev: ConeAttackEvent,
+    nowMs: number,
+    entities: readonly Entity[]
+  ): boolean {
     const st = evaluateConeState(ev, nowMs);
     if (st.phase === 'done') return false;
 
     const p = st.progress;
-    const fade = p < 0.7 ? 1 : Math.max(0, (1 - p) / 0.3);
+    const fade = p < 0.72 ? 1 : Math.max(0, (1 - p) / 0.28);
     const maxLen = Math.max(0.5, ev.lengthSquares) * ev.gridSize;
     const dirRad = (ev.directionDeg * Math.PI) / 180;
     const halfRad = (Math.max(10, Math.min(360, ev.angleDeg)) * Math.PI) / 360;
     const startRad = dirRad - halfRad;
     const endRad = dirRad + halfRad;
     const colorNum = parseColor(ev.color || '#38bdf8', 0x38bdf8).rgb;
-    const steps = Math.max(14, Math.ceil(ev.angleDeg / 4));
+    const brightColor =
+      ev.preset === 'fire_breath' ? 0xfef08a : ev.preset === 'generic_wave' ? 0xf3e8ff : 0xe0f2fe;
+    const steps = Math.max(18, Math.ceil(ev.angleDeg / 3));
 
-    // Relleno expansivo del cono
-    const curLen = maxLen * Math.min(1, p * 1.35);
+    // 1. Destello blanco-azulado breve en el origen (0..0.24)
+    if (p < 0.28) {
+      const flashAlpha = Math.max(0, 1 - p / 0.28);
+      const flashR = ev.gridSize * (0.35 + p * 1.6);
+      gfx.circle(ev.origin.x, ev.origin.y, flashR);
+      gfx.fill({ color: brightColor, alpha: 0.42 * flashAlpha });
+      gfx.circle(ev.origin.x, ev.origin.y, flashR * 0.55);
+      gfx.fill({ color: 0xffffff, alpha: 0.75 * flashAlpha });
+    }
+
+    // 2. Velo suave expansivo del cono (se desvanece sin bordes duros)
+    const waveFrontDist = maxLen * Math.min(1, p * 1.35);
     const pts: number[] = [ev.origin.x, ev.origin.y];
     for (let s = 0; s <= steps; s++) {
       const a = startRad + ((endRad - startRad) * s) / steps;
-      pts.push(ev.origin.x + Math.cos(a) * curLen, ev.origin.y + Math.sin(a) * curLen);
+      pts.push(ev.origin.x + Math.cos(a) * waveFrontDist, ev.origin.y + Math.sin(a) * waveFrontDist);
     }
     gfx.poly(pts, true);
-    gfx.fill({ color: colorNum, alpha: 0.25 * fade });
+    gfx.fill({ color: colorNum, alpha: 0.18 * fade });
 
-    // 3 ondas/anillos sucesivos que recorren el cono
+    // 3. Ondas de choque con arcos suaves que se expanden y se desvanecen (sin líneas rectas)
     for (let w = 0; w < 3; w++) {
-      const wp = p - w * 0.16;
+      const wp = (p - w * 0.14) / 0.72;
       if (wp <= 0 || wp >= 1) continue;
-      const r = maxLen * wp;
+      const eased = 1 - (1 - wp) * (1 - wp);
+      const r = maxLen * eased;
       const wAlpha = (1 - wp) * fade;
+
+      // Halo exterior difuso del arco
       for (let s = 0; s < steps; s++) {
         const a0 = startRad + ((endRad - startRad) * s) / steps;
         const a1 = startRad + ((endRad - startRad) * (s + 1)) / steps;
@@ -230,27 +308,87 @@ export class EffectAttacksLayer extends Container {
         gfx.lineTo(ev.origin.x + Math.cos(a1) * r, ev.origin.y + Math.sin(a1) * r);
       }
       gfx.stroke({
-        width: ev.preset === 'fire_breath' ? 5 : 3.5,
-        color: w === 0 ? 0xffffff : colorNum,
+        width: (ev.preset === 'fire_breath' ? 12 : 10) * (1 - wp * 0.4),
+        color: colorNum,
+        alpha: wAlpha * 0.35
+      });
+
+      // Cresta luminosa fina del arco
+      for (let s = 0; s < steps; s++) {
+        const a0 = startRad + ((endRad - startRad) * s) / steps;
+        const a1 = startRad + ((endRad - startRad) * (s + 1)) / steps;
+        gfx.moveTo(ev.origin.x + Math.cos(a0) * r, ev.origin.y + Math.sin(a0) * r);
+        gfx.lineTo(ev.origin.x + Math.cos(a1) * r, ev.origin.y + Math.sin(a1) * r);
+      }
+      gfx.stroke({
+        width: 3.2 * (1 - wp * 0.35),
+        color: w === 0 ? 0xffffff : brightColor,
         alpha: wAlpha * 0.9
       });
     }
 
-    // Ráfagas direccionales según preset
-    const rayCount = ev.preset === 'frost_shout' ? 7 : ev.preset === 'fire_breath' ? 9 : 5;
-    for (let k = 0; k < rayCount; k++) {
-      const frac = k / (rayCount - 1);
-      const a = startRad + (endRad - startRad) * frac;
-      const r0 = maxLen * Math.max(0, p - 0.3);
-      const r1 = maxLen * Math.min(1, p * 1.2);
-      gfx.moveTo(ev.origin.x + Math.cos(a) * r0, ev.origin.y + Math.sin(a) * r0);
-      gfx.lineTo(ev.origin.x + Math.cos(a) * r1, ev.origin.y + Math.sin(a) * r1);
+    // 4. Partículas de escarcha/nieve (o brasas/motas) empujadas en dirección del cono (~1,2 s, con tope)
+    const rand = seededRand(hashSeed(ev.id));
+    for (let k = 0; k < MAX_CONE_PARTICLES; k++) {
+      const delay = rand() * 0.26;
+      const lifeSpan = 0.55 + rand() * 0.45;
+      const lp = (p - delay) / lifeSpan;
+      if (lp <= 0 || lp >= 1) {
+        // Consumir el mismo número de rand() para mantener determinismo
+        rand();
+        rand();
+        rand();
+        continue;
+      }
+      const angleFrac = rand();
+      const speedMult = 0.55 + rand() * 0.55;
+      const baseSize = 2.2 + rand() * 4.2;
+
+      const angle = startRad + (endRad - startRad) * angleFrac + Math.sin(lp * 7 + k) * 0.04;
+      const dist = maxLen * Math.min(1.04, lp * speedMult * 1.15);
+      const px = ev.origin.x + Math.cos(angle) * dist;
+      const py = ev.origin.y + Math.sin(angle) * dist;
+      const pAlpha = Math.sin(lp * Math.PI) * fade;
+
+      if (ev.preset === 'frost_shout' && k % 3 === 0) {
+        // Pequeño cristal/rombo de escarcha
+        const r = baseSize * (0.85 + lp * 0.4);
+        gfx.poly([px, py - r, px + r * 0.75, py, px, py + r, px - r * 0.75, py], true);
+        gfx.fill({ color: 0xffffff, alpha: pAlpha * 0.9 });
+      } else {
+        gfx.circle(px, py, baseSize * (0.7 + (1 - lp) * 0.5));
+        gfx.fill({
+          color: k % 2 === 0 ? brightColor : colorNum,
+          alpha: pAlpha * (ev.preset === 'frost_shout' ? 0.75 : 0.85)
+        });
+      }
     }
-    gfx.stroke({
-      width: ev.preset === 'frost_shout' ? 2 : 3,
-      color: ev.preset === 'fire_breath' ? 0xfef08a : 0xe0f2fe,
-      alpha: 0.7 * fade
-    });
+
+    // 5. Parpadeo helado/elemental en los tokens dentro del cono al recibir la onda
+    if (entities.length > 0) {
+      const tokenPulseR = ev.gridSize * 0.52;
+      for (let i = 0; i < entities.length; i++) {
+        const ent = entities[i];
+        if (ent.type !== 'token') continue;
+        const dx = ent.x - ev.origin.x;
+        const dy = ent.y - ev.origin.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > maxLen + 0.5 || dist < 1) continue;
+        let diff = Math.atan2(dy, dx) - dirRad;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        if (Math.abs(diff) > halfRad + 1e-3) continue;
+
+        const arrivalP = (dist / maxLen) * 0.72;
+        const hitElapsed = p - arrivalP;
+        if (hitElapsed >= 0 && hitElapsed < 0.34) {
+          const hitAlpha = Math.sin((hitElapsed / 0.34) * Math.PI);
+          gfx.circle(ent.x, ent.y, tokenPulseR);
+          gfx.fill({ color: brightColor, alpha: 0.42 * hitAlpha });
+          gfx.stroke({ width: 3.5, color: 0xffffff, alpha: 0.9 * hitAlpha });
+        }
+      }
+    }
 
     return true;
   }
@@ -273,7 +411,11 @@ export class EffectAttacksLayer extends Container {
       return true;
     }
 
-    // Fase de impacto breve: anillo expansivo + destello suave
+    // Fase de impacto breve: dispara sonido de impacto una sola vez + anillo expansivo
+    if (!this.playedImpactIds.has(ev.id)) {
+      this.playedImpactIds.add(ev.id);
+      this.playSfxList(ev.impactSfxIds ?? THROW_IMPACT_SFX_BY_PROJECTILE[ev.projectile]);
+    }
     const p = st.impactProgress;
     const alpha = Math.max(0, 1 - p);
     const ringR = unit * (0.6 + p * 2.2);
