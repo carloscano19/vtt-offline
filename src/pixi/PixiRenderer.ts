@@ -1094,6 +1094,21 @@ export class PixiRenderer {
     this.effectAttacksLayer.setThrowPreview(from, to, gridSize || this.lastGridSize || 70);
   }
 
+  public updateConePreview(
+    preview: {
+      origin: Point2D;
+      directionDeg: number;
+      lengthSquares: number;
+      angleDeg: number;
+      color: string;
+      gridSize: number;
+      highlightedTokens: Point2D[];
+    } | null
+  ): void {
+    if (!this.isInitialized || this.isDestroyed || !this.effectAttacksLayer) return;
+    this.effectAttacksLayer.setConePreview(preview);
+  }
+
   public async destroy() {
     if (this.isDestroyed) return;
     this.isDestroyed = true;

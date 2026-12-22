@@ -12,9 +12,9 @@ import {
   clampSnowballSpeed,
   SNOWBALL_DEFAULT_SPEED
 } from '../modules/effects/snowballEffect';
-import type { ThrowProjectileType } from '../modules/effects/effectAttackEvents';
+import type { ConePresetId, ThrowProjectileType } from '../modules/effects/effectAttackEvents';
 
-export type ActiveTool = 'select' | 'pan' | 'ruler' | 'wall' | 'door' | 'fogReveal' | 'fogHide' | 'light' | 'snowballPath' | 'throwAttack';
+export type ActiveTool = 'select' | 'pan' | 'ruler' | 'wall' | 'door' | 'fogReveal' | 'fogHide' | 'light' | 'snowballPath' | 'throwAttack' | 'coneAttack';
 export type WallDrawMode = 'line' | 'rectangle';
 export type SidebarTab = 'properties' | 'layers' | 'library' | 'effects' | 'music';
 export type DtpToolTab = 'attack' | 'bestiary' | 'crits' | 'maneuvers' | 'fumbles';
@@ -154,6 +154,16 @@ interface UIStoreState {
   setThrowProjectile: (p: ThrowProjectileType) => void;
   setThrowImpactPrompt: (pos: { x: number; y: number } | null) => void;
 
+  // Herramienta «Cono» (Ataques con efecto)
+  conePreset: ConePresetId;
+  coneLengthSquares: number;
+  coneAngleDeg: number;
+  coneLeaveZone: boolean;
+  setConePreset: (p: ConePresetId) => void;
+  setConeLengthSquares: (len: number) => void;
+  setConeAngleDeg: (deg: number) => void;
+  setConeLeaveZone: (leave: boolean) => void;
+
   // Acciones
   setActiveTool: (tool: ActiveTool) => void;
   setSelectedEntityIds: (ids: string[]) => void;
@@ -278,6 +288,15 @@ export const useUIStore = create<UIStoreState>((set) => ({
   throwImpactPrompt: null,
   setThrowProjectile: (p) => set({ throwProjectile: p }),
   setThrowImpactPrompt: (pos) => set({ throwImpactPrompt: pos }),
+
+  conePreset: 'frost_shout',
+  coneLengthSquares: 4,
+  coneAngleDeg: 60,
+  coneLeaveZone: true,
+  setConePreset: (p) => set({ conePreset: p }),
+  setConeLengthSquares: (len) => set({ coneLengthSquares: Math.max(0.5, Math.round(len * 2) / 2) }),
+  setConeAngleDeg: (deg) => set({ coneAngleDeg: Math.max(10, Math.min(360, Math.round(deg))) }),
+  setConeLeaveZone: (leave) => set({ coneLeaveZone: leave }),
 
   ruler: {
     active: false,

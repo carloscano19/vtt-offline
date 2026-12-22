@@ -1,12 +1,15 @@
 import { Container, Graphics, Text, TextStyle } from 'pixi.js';
 import type { Point2D } from '../../types/entity';
 import {
+  evaluateConeState,
   evaluateThrowState,
+  type ConeAttackEvent,
   type EffectAttackEvent,
   type ThrowAttackEvent,
   type ThrowProjectileType
 } from '../../modules/effects/effectAttackEvents';
 import { formatSquaresEs } from '../../modules/effects/effectZones';
+import { parseColor } from '../../utils/color';
 
 const PREVIEW_LABEL_STYLE = new TextStyle({
   fontFamily: 'system-ui, -apple-system, sans-serif',
@@ -105,6 +108,62 @@ export class EffectAttacksLayer extends Container {
     this.previewLabel.visible = true;
   }
 
+  /**
+   * Vista previa de «Cono» mientras el máster arrastra: abanico semitransparente,
+   * medida en casillas y halo resaltado sobre cada token que quedaría dentro.
+   */
+  public setConePreview(
+    preview: {
+      origin: Point2D;
+      directionDeg: number;
+      lengthSquares: number;
+      angleDeg: number;
+      color: string;
+      gridSize: number;
+      highlightedTokens: Point2D[];
+    } | null
+  ): void {
+    if (!this.isMaster || !preview) {
+      this.clearPreview();
+      return;
+    }
+    const safeGrid = Math.max(1, Number.isFinite(preview.gridSize) ? preview.gridSize : 70);
+    const lengthPx = Math.max(0.5, preview.lengthSquares) * safeGrid;
+    const dirRad = (preview.directionDeg * Math.PI) / 180;
+    const halfRad = (Math.max(10, Math.min(360, preview.angleDeg)) * Math.PI) / 360;
+    const startRad = dirRad - halfRad;
+    const endRad = dirRad + halfRad;
+    const colorNum = parseColor(preview.color || '#38bdf8', 0x38bdf8).rgb;
+    const steps = Math.max(14, Math.ceil(preview.angleDeg / 4));
+
+    const gfx = this.previewGfx;
+    gfx.clear();
+
+    const pts: number[] = [preview.origin.x, preview.origin.y];
+    for (let s = 0; s <= steps; s++) {
+      const a = startRad + ((endRad - startRad) * s) / steps;
+      pts.push(
+        preview.origin.x + Math.cos(a) * lengthPx,
+        preview.origin.y + Math.sin(a) * lengthPx
+      );
+    }
+    gfx.poly(pts, true);
+    gfx.fill({ color: colorNum, alpha: 0.28 });
+    gfx.stroke({ width: 2.5, color: colorNum, alpha: 0.95 });
+
+    // Resaltar tokens que quedarían dentro del cono
+    const haloR = safeGrid * 0.56;
+    for (const tokPos of preview.highlightedTokens) {
+      gfx.circle(tokPos.x, tokPos.y, haloR);
+      gfx.stroke({ width: 3.5, color: 0xfef08a, alpha: 0.95 });
+    }
+
+    this.previewLabel.text = `${formatSquaresEs(preview.lengthSquares)} casillas · ${Math.round(preview.angleDeg)}° (${preview.highlightedTokens.length} afect.)`;
+    this.previewLabel.x = preview.origin.x + Math.cos(dirRad) * lengthPx * 0.6;
+    this.previewLabel.y = preview.origin.y + Math.sin(dirRad) * lengthPx * 0.6;
+    this.previewLabel.visible = true;
+  }
+
   public tick(nowMs: number = Date.now()): void {
     if (this.activeEvents.length === 0) {
       if (this.animGfx.boundsArea > 0) {
@@ -122,9 +181,74 @@ export class EffectAttacksLayer extends Container {
       if (ev.kind === 'throw') {
         const keep = this.renderThrowEvent(gfx, ev, nowMs);
         if (keep) remaining.push(ev);
+      } else if (ev.kind === 'cone') {
+        const keep = this.renderConeEvent(gfx, ev, nowMs);
+        if (keep) remaining.push(ev);
       }
     }
     this.activeEvents = remaining;
+  }
+
+  private renderConeEvent(gfx: Graphics, ev: ConeAttackEvent, nowMs: number): boolean {
+    const st = evaluateConeState(ev, nowMs);
+    if (st.phase === 'done') return false;
+
+    const p = st.progress;
+    const fade = p < 0.7 ? 1 : Math.max(0, (1 - p) / 0.3);
+    const maxLen = Math.max(0.5, ev.lengthSquares) * ev.gridSize;
+    const dirRad = (ev.directionDeg * Math.PI) / 180;
+    const halfRad = (Math.max(10, Math.min(360, ev.angleDeg)) * Math.PI) / 360;
+    const startRad = dirRad - halfRad;
+    const endRad = dirRad + halfRad;
+    const colorNum = parseColor(ev.color || '#38bdf8', 0x38bdf8).rgb;
+    const steps = Math.max(14, Math.ceil(ev.angleDeg / 4));
+
+    // Relleno expansivo del cono
+    const curLen = maxLen * Math.min(1, p * 1.35);
+    const pts: number[] = [ev.origin.x, ev.origin.y];
+    for (let s = 0; s <= steps; s++) {
+      const a = startRad + ((endRad - startRad) * s) / steps;
+      pts.push(ev.origin.x + Math.cos(a) * curLen, ev.origin.y + Math.sin(a) * curLen);
+    }
+    gfx.poly(pts, true);
+    gfx.fill({ color: colorNum, alpha: 0.25 * fade });
+
+    // 3 ondas/anillos sucesivos que recorren el cono
+    for (let w = 0; w < 3; w++) {
+      const wp = p - w * 0.16;
+      if (wp <= 0 || wp >= 1) continue;
+      const r = maxLen * wp;
+      const wAlpha = (1 - wp) * fade;
+      for (let s = 0; s < steps; s++) {
+        const a0 = startRad + ((endRad - startRad) * s) / steps;
+        const a1 = startRad + ((endRad - startRad) * (s + 1)) / steps;
+        gfx.moveTo(ev.origin.x + Math.cos(a0) * r, ev.origin.y + Math.sin(a0) * r);
+        gfx.lineTo(ev.origin.x + Math.cos(a1) * r, ev.origin.y + Math.sin(a1) * r);
+      }
+      gfx.stroke({
+        width: ev.preset === 'fire_breath' ? 5 : 3.5,
+        color: w === 0 ? 0xffffff : colorNum,
+        alpha: wAlpha * 0.9
+      });
+    }
+
+    // Ráfagas direccionales según preset
+    const rayCount = ev.preset === 'frost_shout' ? 7 : ev.preset === 'fire_breath' ? 9 : 5;
+    for (let k = 0; k < rayCount; k++) {
+      const frac = rayCount === 1 ? 0.5 : k / (rayCount - 1);
+      const a = startRad + (endRad - startRad) * frac;
+      const r0 = maxLen * Math.max(0, p - 0.3);
+      const r1 = maxLen * Math.min(1, p * 1.2);
+      gfx.moveTo(ev.origin.x + Math.cos(a) * r0, ev.origin.y + Math.sin(a) * r0);
+      gfx.lineTo(ev.origin.x + Math.cos(a) * r1, ev.origin.y + Math.sin(a) * r1);
+    }
+    gfx.stroke({
+      width: ev.preset === 'frost_shout' ? 2 : 3,
+      color: ev.preset === 'fire_breath' ? 0xfef08a : 0xe0f2fe,
+      alpha: 0.7 * fade
+    });
+
+    return true;
   }
 
   private renderThrowEvent(gfx: Graphics, ev: ThrowAttackEvent, nowMs: number): boolean {

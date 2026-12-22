@@ -404,7 +404,7 @@ export const EffectZonePropertiesPanel: React.FC<EffectZonePropertiesPanelProps>
             <div className="space-y-1 max-h-40 overflow-y-auto pr-0.5">
               {affectedTokens.map((tok) => {
                 const checked = checkedIds.includes(tok.id);
-                const label = resolveTokenDisplayName(tok);
+                const label = resolveTokenDisplayName(tok.name);
                 return (
                   <label
                     key={tok.id}

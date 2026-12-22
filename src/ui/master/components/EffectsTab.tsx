@@ -35,7 +35,7 @@ import {
 } from '../../../modules/effects/snowballEffect';
 import { launchSnowball } from '../../../modules/effects/snowballDispatcher';
 import { createEffectZoneEntity } from '../../../modules/effects/effectZones';
-import { THROW_PROJECTILES } from '../../../modules/effects/effectAttackEvents';
+import { CONE_PRESETS, THROW_PROJECTILES } from '../../../modules/effects/effectAttackEvents';
 import { ZipPackModal } from './ZipPackModal';
 
 interface EffectCatalogItem {
@@ -318,6 +318,16 @@ export const EffectsTab: React.FC = () => {
   const setSnowballSpeedCellsPerSec = useUIStore((s) => s.setSnowballSpeedCellsPerSec);
   const snowballNoAcceleration = useUIStore((s) => s.snowballNoAcceleration);
   const setSnowballNoAcceleration = useUIStore((s) => s.setSnowballNoAcceleration);
+  const throwProjectile = useUIStore((s) => s.throwProjectile);
+  const setThrowProjectile = useUIStore((s) => s.setThrowProjectile);
+  const conePreset = useUIStore((s) => s.conePreset);
+  const coneLengthSquares = useUIStore((s) => s.coneLengthSquares);
+  const coneAngleDeg = useUIStore((s) => s.coneAngleDeg);
+  const coneLeaveZone = useUIStore((s) => s.coneLeaveZone);
+  const setConePreset = useUIStore((s) => s.setConePreset);
+  const setConeLengthSquares = useUIStore((s) => s.setConeLengthSquares);
+  const setConeAngleDeg = useUIStore((s) => s.setConeAngleDeg);
+  const setConeLeaveZone = useUIStore((s) => s.setConeLeaveZone);
   const setShowCreditsModal = useUIStore((s) => s.setShowCreditsModal);
 
   const [search, setSearch] = useState('');
@@ -721,7 +731,7 @@ export const EffectsTab: React.FC = () => {
             <Sparkles className="w-3.5 h-3.5 text-amber-400" />
             <span>Ataques con efecto</span>
           </div>
-          <div className="grid grid-cols-2 gap-1.5">
+          <div className="grid grid-cols-3 gap-1.5">
             <button
               type="button"
               onClick={() => {
@@ -743,7 +753,7 @@ export const EffectsTab: React.FC = () => {
                   .getState()
                   .addToast('Zona de efecto creada (edita forma, medidas y afectados)', 'success', 2200);
               }}
-              className="py-1.5 px-2 rounded-md bg-amber-700/80 hover:bg-amber-600 border border-amber-500/50 text-white text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+              className="py-1.5 px-1.5 rounded-md bg-amber-700/80 hover:bg-amber-600 border border-amber-500/50 text-white text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors"
               title="Crea una zona de efecto (círculo o cono) en el centro del mapa"
             >
               <Disc className="w-3.5 h-3.5 shrink-0" />
@@ -757,7 +767,7 @@ export const EffectsTab: React.FC = () => {
                 ui.setThrowImpactPrompt(null);
                 setActiveTool(activeTool === 'throwAttack' ? 'select' : 'throwAttack');
               }}
-              className={`py-1.5 px-2 rounded-md text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors border ${
+              className={`py-1.5 px-1.5 rounded-md text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors border ${
                 activeTool === 'throwAttack'
                   ? 'bg-amber-500 text-slate-950 border-amber-300 shadow-md'
                   : 'bg-slate-800/90 hover:bg-slate-700 text-amber-200 border-amber-500/40'
@@ -769,35 +779,106 @@ export const EffectsTab: React.FC = () => {
                 {activeTool === 'throwAttack' ? 'Lanzando…' : 'Lanzamiento'}
               </span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTool(activeTool === 'coneAttack' ? 'select' : 'coneAttack');
+              }}
+              className={`py-1.5 px-1.5 rounded-md text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors border ${
+                activeTool === 'coneAttack'
+                  ? 'bg-cyan-400 text-slate-950 border-cyan-200 shadow-md'
+                  : 'bg-slate-800/90 hover:bg-slate-700 text-cyan-200 border-cyan-500/40'
+              }`}
+              title="Arrastra en el mapa para lanzar un cono animado (grito helado, aliento…)"
+            >
+              <Zap className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{activeTool === 'coneAttack' ? 'Cono…' : 'Cono'}</span>
+            </button>
           </div>
 
-          {activeTool === 'throwAttack' && (() => {
-            const throwProjectile = useUIStore.getState().throwProjectile;
-            const setThrowProjectile = useUIStore.getState().setThrowProjectile;
-            return (
-              <div className="space-y-1.5 pt-1 border-t border-amber-500/20">
-                <div className="grid grid-cols-3 gap-1">
-                  {THROW_PROJECTILES.map((proj) => (
-                    <button
-                      key={proj.id}
-                      type="button"
-                      onClick={() => setThrowProjectile(proj.id)}
-                      className={`py-1 px-1.5 rounded text-[10px] font-semibold border cursor-pointer truncate ${
-                        throwProjectile === proj.id
-                          ? 'bg-amber-600 text-white border-amber-400'
-                          : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-slate-500'
-                      }`}
-                    >
-                      {proj.label}
-                    </button>
-                  ))}
-                </div>
-                <p className="text-[10px] text-amber-200/80 leading-snug">
-                  Origen: ficha seleccionada (o 1.er clic). Haz clic en el destino para lanzar. Esc cancela.
-                </p>
+          {activeTool === 'throwAttack' && (
+            <div className="space-y-1.5 pt-1 border-t border-amber-500/20">
+              <div className="grid grid-cols-3 gap-1">
+                {THROW_PROJECTILES.map((proj) => (
+                  <button
+                    key={proj.id}
+                    type="button"
+                    onClick={() => setThrowProjectile(proj.id)}
+                    className={`py-1 px-1.5 rounded text-[10px] font-semibold border cursor-pointer truncate ${
+                      throwProjectile === proj.id
+                        ? 'bg-amber-600 text-white border-amber-400'
+                        : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-slate-500'
+                    }`}
+                  >
+                    {proj.label}
+                  </button>
+                ))}
               </div>
-            );
-          })()}
+              <p className="text-[10px] text-amber-200/80 leading-snug">
+                Origen: ficha seleccionada (o 1.er clic). Haz clic en el destino para lanzar. Esc cancela.
+              </p>
+            </div>
+          )}
+
+          {activeTool === 'coneAttack' && (
+            <div className="space-y-2 pt-1.5 border-t border-cyan-500/20">
+              <div className="grid grid-cols-3 gap-1">
+                {CONE_PRESETS.map((pr) => (
+                  <button
+                    key={pr.id}
+                    type="button"
+                    onClick={() => setConePreset(pr.id)}
+                    className={`py-1 px-1 rounded text-[10px] font-semibold border cursor-pointer truncate ${
+                      conePreset === pr.id
+                        ? 'bg-cyan-600 text-white border-cyan-300'
+                        : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-slate-500'
+                    }`}
+                  >
+                    {pr.label}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                <label className="flex items-center justify-between gap-1 bg-slate-900/80 border border-slate-700 rounded px-1.5 py-1 text-slate-300">
+                  <span>Largo</span>
+                  <input
+                    type="number"
+                    min={0.5}
+                    max={20}
+                    step={0.5}
+                    value={coneLengthSquares}
+                    onChange={(e) => setConeLengthSquares(parseFloat(e.target.value) || 4)}
+                    className="w-12 bg-slate-950 border border-slate-700 rounded px-1 text-center font-mono text-white"
+                  />
+                </label>
+                <label className="flex items-center justify-between gap-1 bg-slate-900/80 border border-slate-700 rounded px-1.5 py-1 text-slate-300">
+                  <span>Apertura°</span>
+                  <input
+                    type="number"
+                    min={15}
+                    max={180}
+                    step={5}
+                    value={coneAngleDeg}
+                    onChange={(e) => setConeAngleDeg(parseFloat(e.target.value) || 60)}
+                    className="w-12 bg-slate-950 border border-slate-700 rounded px-1 text-center font-mono text-white"
+                  />
+                </label>
+              </div>
+              <label className="flex items-center gap-1.5 text-[11px] text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={coneLeaveZone}
+                  onChange={(e) => setConeLeaveZone(e.target.checked)}
+                  className="accent-cyan-400 cursor-pointer"
+                />
+                <span>Dejar zona marcada</span>
+              </label>
+              <p className="text-[10px] text-cyan-200/80 leading-snug">
+                Arrastra desde la ficha seleccionada (o cualquier punto) para fijar dirección y largo; suelta para lanzar. Esc cancela.
+              </p>
+            </div>
+          )}
         </div>
 
         {/* Efecto efímero: Bola de nieve rodando */}

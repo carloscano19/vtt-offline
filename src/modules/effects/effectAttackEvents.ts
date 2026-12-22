@@ -31,7 +31,82 @@ export interface ThrowAttackEvent {
   impactDurationMs: number;
 }
 
-export type EffectAttackEvent = ThrowAttackEvent;
+export type ConePresetId = 'frost_shout' | 'fire_breath' | 'generic_wave';
+
+export interface ConePresetMeta {
+  id: ConePresetId;
+  label: string;
+  color: string;
+  suggestedStatus?: string;
+}
+
+export const CONE_PRESETS: readonly ConePresetMeta[] = [
+  { id: 'frost_shout', label: 'Grito helado', color: '#38bdf8', suggestedStatus: 'Congelado' },
+  { id: 'fire_breath', label: 'Aliento de fuego', color: '#f97316', suggestedStatus: 'Quemado' },
+  { id: 'generic_wave', label: 'Onda genérica', color: '#a855f7' }
+];
+
+export function getConePresetMeta(id: ConePresetId): ConePresetMeta {
+  return CONE_PRESETS.find((p) => p.id === id) ?? CONE_PRESETS[0];
+}
+
+export interface ConeAttackEvent {
+  id: string;
+  kind: 'cone';
+  preset: ConePresetId;
+  origin: Point2D;
+  directionDeg: number;
+  lengthSquares: number;
+  angleDeg: number;
+  color: string;
+  gridSize: number;
+  startTime: number;
+  durationMs: number;
+}
+
+export type EffectAttackEvent = ThrowAttackEvent | ConeAttackEvent;
+
+export interface ConeAnimState {
+  phase: 'expanding' | 'done';
+  progress: number;
+}
+
+export function createConeAttackEvent(params: {
+  origin: Point2D;
+  directionDeg: number;
+  lengthSquares: number;
+  angleDeg: number;
+  preset: ConePresetId;
+  gridSize: number;
+  nowMs?: number;
+}): ConeAttackEvent {
+  const nowMs = params.nowMs ?? Date.now();
+  const meta = getConePresetMeta(params.preset);
+  return {
+    id: `cone_${nowMs}_${Math.random().toString(36).slice(2, 7)}`,
+    kind: 'cone',
+    preset: meta.id,
+    origin: { x: params.origin.x, y: params.origin.y },
+    directionDeg: ((params.directionDeg % 360) + 360) % 360,
+    lengthSquares: Math.max(0.5, Math.round(params.lengthSquares * 2) / 2),
+    angleDeg: Math.max(10, Math.min(360, Math.round(params.angleDeg))),
+    color: meta.color,
+    gridSize: Math.max(1, Number.isFinite(params.gridSize) ? params.gridSize : 70),
+    startTime: nowMs,
+    durationMs: 750
+  };
+}
+
+export function evaluateConeState(event: ConeAttackEvent, nowMs: number): ConeAnimState {
+  const elapsed = Math.max(0, nowMs - event.startTime);
+  if (elapsed >= event.durationMs) {
+    return { phase: 'done', progress: 1 };
+  }
+  return {
+    phase: 'expanding',
+    progress: Math.max(0, Math.min(1, elapsed / event.durationMs))
+  };
+}
 
 export interface ThrowAnimState {
   phase: 'flying' | 'impact' | 'done';

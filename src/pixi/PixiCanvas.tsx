@@ -24,7 +24,14 @@ import {
 } from '../modules/party/playerCharactersService';
 import { FastActionBar } from '../ui/master/components/FastActionBar';
 import { ThrowImpactBar } from '../ui/master/components/ThrowImpactBar';
-import { launchThrowAttack } from '../modules/effects/effectAttackDispatcher';
+import { launchConeAttack, launchThrowAttack } from '../modules/effects/effectAttackDispatcher';
+import { getConePresetMeta } from '../modules/effects/effectAttackEvents';
+import {
+  createEffectZoneEntity,
+  findTokensInsideEffectZone,
+  normalizeDegrees,
+  roundZoneSquares
+} from '../modules/effects/effectZones';
 import {
   selectEntitiesInMarquee,
   computeGroupDragPositions,
@@ -387,6 +394,11 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
   }, [game.grid.size, setActiveTool]);
 
   const throwOriginRef = useRef<Point2D | null>(null);
+  const coneDragRef = useRef<{
+    origin: Point2D;
+    directionDeg: number;
+    lengthSquares: number;
+  } | null>(null);
   const throwImpactPrompt = useUIStore((s) => s.throwImpactPrompt);
   const setThrowImpactPrompt = useUIStore((s) => s.setThrowImpactPrompt);
 
@@ -409,6 +421,10 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
     if (activeTool !== 'throwAttack') {
       throwOriginRef.current = null;
       rendererRef.current?.updateThrowPreview(null, null);
+    }
+    if (activeTool !== 'coneAttack') {
+      coneDragRef.current = null;
+      rendererRef.current?.updateConePreview(null);
     }
   }, [activeTool]);
 
@@ -655,6 +671,11 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
           throwOriginRef.current = null;
           rendererRef.current?.updateThrowPreview(null, null);
           setActiveTool('select');
+        } else if (activeTool === 'coneAttack') {
+          e.preventDefault();
+          coneDragRef.current = null;
+          rendererRef.current?.updateConePreview(null);
+          setActiveTool('select');
         } else if (interactionState.current.isMarqueeSelecting) {
           e.preventDefault();
           interactionState.current.isMarqueeSelecting = false;
@@ -821,6 +842,45 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
     }
 
     if (e.button !== 0) return; // Solo clic izquierdo para el resto de acciones
+
+    // Herramienta Cono: origen = ficha seleccionada o clic; arrastrar fija dirección y largo (paso 0,5)
+    if (activeTool === 'coneAttack') {
+      const gridSize = game.grid.size || 70;
+      const ui = useUIStore.getState();
+      const selectedTok =
+        selectedEntityIds.length === 1
+          ? game.entities.find((ent) => ent.id === selectedEntityIds[0] && ent.type === 'token')
+          : undefined;
+      const origin = selectedTok ? { x: selectedTok.x, y: selectedTok.y } : { x: worldPos.x, y: worldPos.y };
+      const dx = worldPos.x - origin.x;
+      const dy = worldPos.y - origin.y;
+      const dist = Math.hypot(dx, dy);
+      const directionDeg = dist > 4 ? normalizeDegrees((Math.atan2(dy, dx) * 180) / Math.PI) : 0;
+      const lengthSquares = dist > 10 ? roundZoneSquares(dist / gridSize) : ui.coneLengthSquares;
+      coneDragRef.current = { origin, directionDeg, lengthSquares };
+
+      const presetMeta = getConePresetMeta(ui.conePreset);
+      const previewZone = createEffectZoneEntity({
+        shape: 'cone',
+        x: origin.x,
+        y: origin.y,
+        lengthSquares,
+        angleDeg: ui.coneAngleDeg,
+        directionDeg,
+        color: presetMeta.color
+      });
+      const affected = findTokensInsideEffectZone(previewZone, game.entities, gridSize);
+      rendererRef.current?.updateConePreview({
+        origin,
+        directionDeg,
+        lengthSquares,
+        angleDeg: ui.coneAngleDeg,
+        color: presetMeta.color,
+        gridSize,
+        highlightedTokens: affected.map((t) => ({ x: t.x, y: t.y }))
+      });
+      return;
+    }
 
     // Herramienta Lanzamiento: origen (ficha seleccionada o 1.er clic) -> destino
     if (activeTool === 'throwAttack') {
@@ -1340,6 +1400,41 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
       return;
     }
 
+    // 4d. Previsualización de Cono al arrastrar (dirección, largo en pasos de 0,5 y tokens resaltados)
+    if (activeTool === 'coneAttack' && coneDragRef.current) {
+      const gridSize = game.grid.size || 70;
+      const ui = useUIStore.getState();
+      const origin = coneDragRef.current.origin;
+      const dx = worldPos.x - origin.x;
+      const dy = worldPos.y - origin.y;
+      const dist = Math.hypot(dx, dy);
+      const directionDeg = dist > 4 ? normalizeDegrees((Math.atan2(dy, dx) * 180) / Math.PI) : coneDragRef.current.directionDeg;
+      const lengthSquares = dist > 10 ? roundZoneSquares(dist / gridSize) : ui.coneLengthSquares;
+      coneDragRef.current = { origin, directionDeg, lengthSquares };
+
+      const presetMeta = getConePresetMeta(ui.conePreset);
+      const previewZone = createEffectZoneEntity({
+        shape: 'cone',
+        x: origin.x,
+        y: origin.y,
+        lengthSquares,
+        angleDeg: ui.coneAngleDeg,
+        directionDeg,
+        color: presetMeta.color
+      });
+      const affected = findTokensInsideEffectZone(previewZone, game.entities, gridSize);
+      rendererRef.current?.updateConePreview({
+        origin,
+        directionDeg,
+        lengthSquares,
+        angleDeg: ui.coneAngleDeg,
+        color: presetMeta.color,
+        gridSize,
+        highlightedTokens: affected.map((t) => ({ x: t.x, y: t.y }))
+      });
+      return;
+    }
+
     // 5. Rectángulo de revelado/ocultación de niebla
     if ((activeTool === 'fogReveal' || activeTool === 'fogHide') && fogDragRect) {
       setFogDragRect((prev) => (prev ? { ...prev, current: worldPos } : null));
@@ -1778,6 +1873,53 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
+    if (activeTool === 'coneAttack' && coneDragRef.current) {
+      const drag = coneDragRef.current;
+      coneDragRef.current = null;
+      rendererRef.current?.updateConePreview(null);
+      const gridSize = game.grid.size || 70;
+      const ui = useUIStore.getState();
+      const presetMeta = getConePresetMeta(ui.conePreset);
+
+      const ev = launchConeAttack({
+        origin: drag.origin,
+        directionDeg: drag.directionDeg,
+        lengthSquares: drag.lengthSquares,
+        angleDeg: ui.coneAngleDeg,
+        preset: ui.conePreset,
+        gridSize
+      });
+
+      let createdZoneId: string | null = null;
+      if (ui.coneLeaveZone) {
+        const zoneEnt = createEffectZoneEntity({
+          shape: 'cone',
+          x: drag.origin.x,
+          y: drag.origin.y,
+          lengthSquares: drag.lengthSquares,
+          angleDeg: ui.coneAngleDeg,
+          directionDeg: drag.directionDeg,
+          color: presetMeta.color,
+          label: presetMeta.label,
+          visibleToPlayers: true,
+          suggestedStatus: presetMeta.suggestedStatus
+        });
+        useGameStore.getState().addEntity(zoneEnt);
+        createdZoneId = zoneEnt.id;
+      }
+
+      setActiveTool('select');
+      if (createdZoneId) {
+        const zId = createdZoneId;
+        window.setTimeout(() => {
+          const uiNow = useUIStore.getState();
+          uiNow.selectEntity(zId);
+          uiNow.setActiveSidebarTab('properties');
+        }, ev.durationMs);
+      }
+      return;
+    }
+
     setIsDragging(false);
     try {
       if (capturedPointerRef.current) {
