@@ -73,7 +73,7 @@ export class GizmoLayer extends Container {
     const radiusPx = Math.max(0.5, rangeSquares) * this.gridSize;
     const circumference = 2 * Math.PI * radiusPx;
     const dashCount = Math.max(18, Math.round(circumference / 16));
-    const strokeW = Math.max(1.2, 1.8 / Math.max(0.25, this.currentZoom));
+    const strokeW = Math.max(1.2, 1.8 / Math.max(0.25, this.cameraZoom));
 
     for (let d = 0; d < dashCount; d++) {
       const a0 = (d / dashCount) * Math.PI * 2;

@@ -315,7 +315,10 @@ export class PixiRenderer {
       this.worldContainer.addChild(this.deathCinematicsLayer);
 
       // 6c2. Capa de «Bola de nieve rodando» (efímera: por encima de fichas y por debajo de niebla y tejados)
-      this.snowballLayer = new SnowballLayer(this.isMaster);
+      const effectAttackSoundHandler = (soundId: string) => {
+        sfxManager.playLocal(soundId).catch(() => {});
+      };
+      this.snowballLayer = new SnowballLayer(this.isMaster, effectAttackSoundHandler);
       this.snowballLayer.label = 'SnowballLayer';
       this.worldContainer.addChild(this.snowballLayer);
       this.unsubSnowball = snowballBus.subscribe((event) => {
@@ -323,9 +326,6 @@ export class PixiRenderer {
         this.snowballLayer.trigger(event);
       });
 
-      const effectAttackSoundHandler = (soundId: string) => {
-        sfxManager.playLocal(soundId).catch(() => {});
-      };
       this.effectAttacksLayer = new EffectAttacksLayer(this.isMaster, effectAttackSoundHandler);
       this.effectAttacksLayer.label = 'EffectAttacksLayer';
       this.worldContainer.addChild(this.effectAttacksLayer);

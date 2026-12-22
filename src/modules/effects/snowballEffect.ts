@@ -11,6 +11,12 @@ export const SNOWBALL_END_DIAMETER_CELLS = 1.5;
 export const SNOWBALL_MAX_ACCEL_BONUS = 0.3;
 export const SNOWBALL_BURST_DURATION_SEC = 0.5;
 
+/** Sonidos de la bola de nieve (fácil de cambiar por otros IDs builtin o custom). */
+export const SNOWBALL_SFX = {
+  launch: 'builtin:fallo-aire-1',
+  impact: 'builtin:golpe-seco-2'
+} as const;
+
 export interface SnowballEvent {
   id: string;
   path: Point2D[];

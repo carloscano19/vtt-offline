@@ -5,6 +5,7 @@ import {
   computePolylineMetrics,
   evaluateSnowballAt,
   isSnowballVisibleToViewer,
+  SNOWBALL_SFX,
   type PolylineMetrics,
   type SnowballEvent,
   type SnowballSample
@@ -126,15 +127,19 @@ function getSnowballTexture(): Texture | null {
  */
 export class SnowballLayer extends Container {
   private isMaster: boolean;
+  private onPlaySound?: (soundId: string) => void;
+  private playedLaunchIds = new Set<string>();
+  private playedImpactIds = new Set<string>();
   private activeSnowballs: ActiveSnowball[] = [];
   private particlesContainer: Container;
   private snowballsContainer: Container;
   private draftGraphics: Graphics;
   private particlePool: SnowParticle[] = [];
 
-  constructor(isMaster: boolean) {
+  constructor(isMaster: boolean, onPlaySound?: (soundId: string) => void) {
     super();
     this.isMaster = isMaster;
+    this.onPlaySound = onPlaySound;
     this.label = 'SnowballLayer';
 
     this.particlesContainer = new Container();
@@ -220,6 +225,18 @@ export class SnowballLayer extends Container {
       burstSpawned: false,
       lastSample: null
     });
+
+    this.playSoundOnce(this.playedLaunchIds, event.id, SNOWBALL_SFX.launch);
+  }
+
+  private playSoundOnce(registry: Set<string>, eventId: string, soundId: string): void {
+    if (!this.onPlaySound || !soundId || registry.has(eventId)) return;
+    registry.add(eventId);
+    try {
+      this.onPlaySound(soundId);
+    } catch {
+      // Nunca romper la animación si el sonido falta o falla
+    }
   }
 
   /**
@@ -387,6 +404,7 @@ export class SnowballLayer extends Container {
       } else if (sample.phase === 'burst') {
         if (!sb.burstSpawned) {
           sb.burstSpawned = true;
+          this.playSoundOnce(this.playedImpactIds, sb.event.id, SNOWBALL_SFX.impact);
           if (visibleToViewer) {
             this.spawnBurst(sample.x, sample.y, sample.radiusPx);
           }
