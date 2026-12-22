@@ -1,14 +1,22 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  createEntityFromThrowImpactPreset,
   effectAttackBus,
   evaluateThrowState,
+  THROW_IMPACT_PRESETS,
   THROW_IMPACT_SFX_BY_PROJECTILE,
   THROW_LAUNCH_SFX_ID,
   type EffectAttackEvent
 } from '../src/modules/effects/effectAttackEvents';
 import { launchThrowAttack } from '../src/modules/effects/effectAttackDispatcher';
-import { createEffectZoneEntity } from '../src/modules/effects/effectZones';
+import {
+  computeEffectScaleForZoneRadius,
+  createEffectZoneEntity
+} from '../src/modules/effects/effectZones';
 import { EffectAttacksLayer } from '../src/pixi/layers/EffectAttacksLayer';
+import { ThrowImpactBar } from '../src/ui/master/components/ThrowImpactBar';
 import { syncChannel } from '../src/modules/sync/syncChannel';
 import { useGameStore } from '../src/stores/useGameStore';
 import { normalizeGameState } from '../src/modules/persistence/normalizer';
@@ -120,5 +128,53 @@ describe('Cambio 2: Herramienta «Lanzamiento» (proyectil en arco, sincronizaci
 
     // Ningún sonido ni animación se persiste en GameState
     expect(useGameStore.getState().game.entities).toHaveLength(0);
+  });
+
+  it('5. Barra de impacto: Humo somnífero, Petardo, Cepo de cuerda y Solo marcar zona crean las entidades correctas', () => {
+    expect(THROW_IMPACT_PRESETS.map((p) => p.name)).toEqual([
+      'Humo somnífero',
+      'Petardo',
+      'Cepo de cuerda'
+    ]);
+
+    // Humo somnífero: efecto niebla verdoso, alcance 2, escala ajustada y estado Dormido
+    const smoke = createEntityFromThrowImpactPreset('sleep_smoke', 400, 300, 100);
+    expect(smoke.type).toBe('effect');
+    expect(smoke.name).toBe('Humo somnífero');
+    expect(smoke.effect?.preset).toBe('fog_low');
+    expect(smoke.effect?.rangeSquares).toBe(2);
+    expect(smoke.effect?.suggestedStatus).toBe('Dormido');
+    expect(smoke.scaleX).toBeCloseTo(computeEffectScaleForZoneRadius(smoke, 2, 100), 3);
+
+    // Petardo: fuego pequeño, alcance 1, escala ajustada
+    const cracker = createEntityFromThrowImpactPreset('firecracker', 400, 300, 100);
+    expect(cracker.type).toBe('effect');
+    expect(cracker.name).toBe('Petardo');
+    expect(cracker.effect?.preset).toBe('fire_small');
+    expect(cracker.effect?.rangeSquares).toBe(1);
+    expect(cracker.scaleX).toBeCloseTo(computeEffectScaleForZoneRadius(cracker, 1, 100), 3);
+
+    // Cepo de cuerda: zona circular 1 casilla, etiqueta Cepo de cuerda y estado sugerido Restringido
+    const snare = createEntityFromThrowImpactPreset('rope_snare', 400, 300, 100);
+    expect(snare.type).toBe('zone');
+    expect(snare.zone?.shape).toBe('circle');
+    expect(snare.zone?.radiusSquares).toBe(1);
+    expect(snare.zone?.label).toBe('Cepo de cuerda');
+    expect(snare.zone?.suggestedStatus).toBe('Restringido');
+
+    // ThrowImpactBar muestra los 4 botones
+    const html = renderToStaticMarkup(
+      React.createElement(ThrowImpactBar, {
+        worldX: 400,
+        worldY: 300,
+        screenX: 250,
+        screenY: 200,
+        onClose: () => {}
+      })
+    );
+    expect(html).toContain('Humo somnífero');
+    expect(html).toContain('Petardo');
+    expect(html).toContain('Cepo de cuerda');
+    expect(html).toContain('Solo marcar zona');
   });
 });

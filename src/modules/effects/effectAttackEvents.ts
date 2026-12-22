@@ -3,7 +3,11 @@
  * de ataques con efecto («Lanzamiento» y «Cono»). Nunca se guardan en GameState.
  */
 
-import type { Point2D } from '../../types/entity';
+import type { EffectPresetId, Entity, Point2D } from '../../types/entity';
+import {
+  computeEffectScaleForZoneRadius,
+  createEffectZoneEntity
+} from './effectZones';
 
 export type ThrowProjectileType = 'box' | 'ball' | 'flask';
 
@@ -26,6 +30,111 @@ export const THROW_IMPACT_SFX_BY_PROJECTILE: Record<ThrowProjectileType, readonl
   ball: ['builtin:golpe-seco-2'],
   flask: ['builtin:fuego-magico']
 };
+
+export type ThrowImpactPresetId = 'sleep_smoke' | 'firecracker' | 'rope_snare';
+
+export interface ThrowImpactPresetMeta {
+  id: ThrowImpactPresetId;
+  name: string;
+  kind: 'effect' | 'zone';
+  preset?: EffectPresetId;
+  color: string;
+  rangeSquares: number;
+  suggestedStatus?: string;
+}
+
+/**
+ * Opciones de contenido al impactar un «Lanzamiento» (fáciles de editar).
+ * - Humo somnífero: niebla verdosa (radio 2 casillas, estado sugerido Dormido).
+ * - Petardo: explosión corta de fuego (radio 1 casilla, abre Afectados con campo de daño).
+ * - Cepo de cuerda: zona circular pequeña (radio 1 casilla, estado sugerido Restringido).
+ */
+export const THROW_IMPACT_PRESETS: readonly ThrowImpactPresetMeta[] = [
+  {
+    id: 'sleep_smoke',
+    name: 'Humo somnífero',
+    kind: 'effect',
+    preset: 'fog_low',
+    color: '#6ee7b7',
+    rangeSquares: 2,
+    suggestedStatus: 'Dormido'
+  },
+  {
+    id: 'firecracker',
+    name: 'Petardo',
+    kind: 'effect',
+    preset: 'fire_small',
+    color: '#fb923c',
+    rangeSquares: 1
+  },
+  {
+    id: 'rope_snare',
+    name: 'Cepo de cuerda',
+    kind: 'zone',
+    color: '#d97706',
+    rangeSquares: 1,
+    suggestedStatus: 'Restringido'
+  }
+];
+
+export function getThrowImpactPresetMeta(id: ThrowImpactPresetId): ThrowImpactPresetMeta {
+  return THROW_IMPACT_PRESETS.find((p) => p.id === id) ?? THROW_IMPACT_PRESETS[0];
+}
+
+/**
+ * Crea la entidad correspondiente (efecto procedural o zona circular) en el punto de impacto
+ * de un «Lanzamiento», con su alcance, escala ajustada y estado sugerido.
+ */
+export function createEntityFromThrowImpactPreset(
+  presetId: ThrowImpactPresetId,
+  worldX: number,
+  worldY: number,
+  gridSize: number
+): Entity {
+  const meta = getThrowImpactPresetMeta(presetId);
+  if (meta.kind === 'zone') {
+    return createEffectZoneEntity({
+      shape: 'circle',
+      x: worldX,
+      y: worldY,
+      radiusSquares: meta.rangeSquares,
+      color: meta.color,
+      label: meta.name,
+      visibleToPlayers: true,
+      suggestedStatus: meta.suggestedStatus
+    });
+  }
+
+  const preset: EffectPresetId = meta.preset ?? 'fog_low';
+  const baseEffect: Entity = {
+    id: `effect_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    type: 'effect',
+    name: meta.name,
+    x: worldX,
+    y: worldY,
+    rotation: 0,
+    scaleX: 1,
+    scaleY: 1,
+    zIndex: 25,
+    visibleToPlayers: true,
+    locked: false,
+    effect: {
+      preset,
+      category: preset === 'fog_low' ? 'smoke' : 'fire',
+      color: meta.color,
+      intensity: 90,
+      speed: 1,
+      emitsLight: preset === 'fire_small',
+      baseLightRadius: preset === 'fire_small' ? 2 : 0,
+      rangeSquares: meta.rangeSquares,
+      ...(meta.suggestedStatus ? { suggestedStatus: meta.suggestedStatus } : {})
+    }
+  };
+  const scale = computeEffectScaleForZoneRadius(baseEffect, meta.rangeSquares, gridSize);
+  baseEffect.scaleX = scale;
+  baseEffect.scaleY = scale;
+  return baseEffect;
+}
 
 export interface ThrowAttackEvent {
   id: string;

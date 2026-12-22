@@ -48,10 +48,10 @@ export const EffectRangeAffectedControl: React.FC<EffectRangeAffectedControlProp
     [effectEntity, entities, gridSize]
   );
 
-  const [affectedOpen, setAffectedOpen] = useState(false);
+  const [affectedOpen, setAffectedOpen] = useState(() => Boolean(effect?.rangeSquares));
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
   const [selectedStatus, setSelectedStatus] = useState<string>(() =>
-    getSuggestedStatusForEffectPreset(effect?.preset)
+    effect?.suggestedStatus || getSuggestedStatusForEffectPreset(effect?.preset)
   );
   const [damageInput, setDamageInput] = useState('');
 
@@ -60,8 +60,11 @@ export const EffectRangeAffectedControl: React.FC<EffectRangeAffectedControlProp
   }, [effectEntity.id, affectedTokens.map((t) => t.id).join(',')]);
 
   useEffect(() => {
-    setSelectedStatus(getSuggestedStatusForEffectPreset(effect?.preset));
-  }, [effectEntity.id, effect?.preset]);
+    setSelectedStatus(effect?.suggestedStatus || getSuggestedStatusForEffectPreset(effect?.preset));
+    if (effect?.rangeSquares) {
+      setAffectedOpen(true);
+    }
+  }, [effectEntity.id, effect?.preset, effect?.suggestedStatus, effect?.rangeSquares]);
 
   if (!effect) return null;
 
