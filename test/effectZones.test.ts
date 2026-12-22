@@ -11,6 +11,7 @@ import {
   isPointInsideEffectZone
 } from '../src/modules/effects/effectZones';
 import { EffectZonesLayer } from '../src/pixi/layers/EffectZonesLayer';
+import { GizmoLayer } from '../src/pixi/layers/GizmoLayer';
 import { findEntityAtPosition, TYPE_PRIORITY } from '../src/pixi/utils/hitTesting';
 import { normalizeEntity, normalizeGameState } from '../src/modules/persistence/normalizer';
 import { useGameStore } from '../src/stores/useGameStore';
@@ -433,5 +434,53 @@ describe('Cambio 1: Zona de efecto (círculo y cono) y detección de afectados',
     store.updateEntity(procEff.id, { scaleX: scale4, scaleY: scale4 }, true);
     const currProc = useGameStore.getState().game.entities.find((e) => e.id === procEff.id)!;
     expect(currProc.effect?.rangeSquares).toBe(4);
+  });
+
+  it('9. Aro de alcance en GizmoLayer: con escala 0,17 y rangeSquares 5 está centrado en (x, y) y mide 5 * gridSize', () => {
+    const eff: Entity = {
+      id: 'eff_ring_test',
+      type: 'effect',
+      name: 'Fuego escalado',
+      x: 640,
+      y: 420,
+      rotation: 0.7,
+      scaleX: 0.17,
+      scaleY: 0.17,
+      zIndex: 25,
+      visibleToPlayers: true,
+      effect: {
+        preset: 'fire_large',
+        color: '#ff7700',
+        intensity: 80,
+        speed: 1,
+        emitsLight: false,
+        baseLightRadius: 0,
+        rangeSquares: 5
+      }
+    };
+
+    const gizmo = new GizmoLayer(true);
+    gizmo.update([eff], [eff], 1, GRID);
+
+    // coneGfx (primer hijo) está en coordenadas del mundo sin la transformación del efecto
+    const coneGfx = gizmo.children[0] as any;
+    expect(coneGfx.x).toBe(0);
+    expect(coneGfx.y).toBe(0);
+    expect(coneGfx.scale.x).toBe(1);
+    expect(coneGfx.scale.y).toBe(1);
+
+    const bounds = coneGfx.getLocalBounds();
+    const expectedRadius = 5 * GRID; // 500 px
+    const centerX = (bounds.minX + bounds.maxX) / 2;
+    const centerY = (bounds.minY + bounds.maxY) / 2;
+    const measuredRadiusX = (bounds.maxX - bounds.minX) / 2;
+    const measuredRadiusY = (bounds.maxY - bounds.minY) / 2;
+
+    expect(centerX).toBeCloseTo(eff.x, 0);
+    expect(centerY).toBeCloseTo(eff.y, 0);
+    expect(measuredRadiusX).toBeGreaterThan(expectedRadius - 5);
+    expect(measuredRadiusX).toBeLessThan(expectedRadius + 5);
+    expect(measuredRadiusY).toBeGreaterThan(expectedRadius - 5);
+    expect(measuredRadiusY).toBeLessThan(expectedRadius + 5);
   });
 });

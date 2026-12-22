@@ -57,6 +57,11 @@ export class GizmoLayer extends Container {
     // Previsualización de cono para visión o luz direccional
     this.drawConePreview(entity);
 
+    // Aro fino discontinuo de alcance del efecto (en coneGfx, coordenadas de mundo sin escala de entidad)
+    if (entity.type === 'effect' && entity.effect?.rangeSquares && entity.effect.rangeSquares > 0) {
+      this.drawEffectRangeRing(entity, entity.effect.rangeSquares);
+    }
+
     if (entity.locked) {
       // Si está bloqueada, dibujar borde sutil rojo sin controles de transformación
       this.drawLockedOutline(entity);
@@ -64,9 +69,6 @@ export class GizmoLayer extends Container {
     }
 
     this.drawTransformGizmo(entity);
-    if (entity.type === 'effect' && entity.effect?.rangeSquares && entity.effect.rangeSquares > 0) {
-      this.drawEffectRangeRing(entity, entity.effect.rangeSquares);
-    }
   }
 
   private drawEffectRangeRing(entity: Entity, rangeSquares: number) {
@@ -78,16 +80,16 @@ export class GizmoLayer extends Container {
     for (let d = 0; d < dashCount; d++) {
       const a0 = (d / dashCount) * Math.PI * 2;
       const a1 = ((d + 0.55) / dashCount) * Math.PI * 2;
-      this.graphics.moveTo(
+      this.coneGfx.moveTo(
         entity.x + Math.cos(a0) * radiusPx,
         entity.y + Math.sin(a0) * radiusPx
       );
-      this.graphics.lineTo(
+      this.coneGfx.lineTo(
         entity.x + Math.cos(a1) * radiusPx,
         entity.y + Math.sin(a1) * radiusPx
       );
     }
-    this.graphics.stroke({ width: strokeW, color: 0xfef08a, alpha: 0.85 });
+    this.coneGfx.stroke({ width: strokeW, color: 0xfef08a, alpha: 0.85 });
   }
 
   private drawConePreview(entity: Entity) {
