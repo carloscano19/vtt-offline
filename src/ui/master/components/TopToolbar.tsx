@@ -167,6 +167,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
   const resetFogExploration = useGameStore((s) => s.resetFogExploration);
   const revealAllMapSnapshot = useGameStore((s) => s.revealAllMapSnapshot);
   const revealAllMap = useGameStore((s) => s.revealAllMap);
+  const setPlayersScreenBlackout = useGameStore((s) => s.setPlayersScreenBlackout);
+  const playersScreenBlackout = Boolean(game.playersScreenBlackout);
   const undoRevealAllMap = useGameStore((s) => s.undoRevealAllMap);
   const setAmbientConfig = useGameStore((s) => s.setAmbientConfig);
   const setWeatherConfig = useGameStore((s) => s.setWeatherConfig);
@@ -942,6 +944,37 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
                 </span>
               </button>
 
+              {/* Ocultar todo / Volver a mostrar (cubierta negra temporal para jugadores/TV/remotos) */}
+              {playersScreenBlackout ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPlayersScreenBlackout(false);
+                    addToast('Pantalla de jugadores restaurada', 'info', 2000);
+                    setShowFogMenu(false);
+                  }}
+                  className="w-full p-2 rounded flex items-center justify-center gap-2 border bg-amber-600/25 hover:bg-amber-600/40 border-amber-500 text-amber-200 font-semibold transition-all cursor-pointer"
+                  title="Quita la cubierta negra y vuelve a mostrar el tablero a los jugadores"
+                >
+                  <Eye className="w-4 h-4 text-amber-300" />
+                  <span>Volver a mostrar</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPlayersScreenBlackout(true);
+                    addToast('Pantalla de jugadores oculta en negro (el máster sigue viendo el mapa)', 'info', 2600);
+                    setShowFogMenu(false);
+                  }}
+                  className="w-full p-2 rounded flex items-center justify-center gap-2 border bg-slate-950 hover:bg-slate-800 border-rose-700/70 text-rose-200 font-semibold transition-all cursor-pointer"
+                  title="Pone en negro la pantalla de jugadores, TV y remotos sin tocar la niebla ni los tejados"
+                >
+                  <EyeOff className="w-4 h-4 text-rose-400" />
+                  <span>Ocultar todo</span>
+                </button>
+              )}
+
               {/* Revelar todo el mapa / Deshacer revelado */}
               {revealAllMapSnapshot ? (
                 <button
@@ -986,6 +1019,22 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
             </div>
           )}
         </div>
+
+        {/* Indicador rojo visible en la barra superior mientras la pantalla de jugadores está oculta */}
+        {playersScreenBlackout && (
+          <button
+            type="button"
+            onClick={() => {
+              setPlayersScreenBlackout(false);
+              addToast('Pantalla de jugadores restaurada', 'info', 2000);
+            }}
+            className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 border border-rose-400 text-white text-[11px] font-bold tracking-wider uppercase flex items-center gap-1.5 shadow-md shadow-rose-950/60 animate-pulse cursor-pointer shrink-0"
+            title="La pantalla de jugadores/TV/remotos está en negro. Haz clic para volver a mostrar."
+          >
+            <EyeOff className="w-3.5 h-3.5" />
+            <span>PANTALLA OCULTA</span>
+          </button>
+        )}
 
         {/* 2. Menú desplegable "Ambiente" (Luz global y Clima) */}
         <div className="relative" ref={ambientMenuRef}>

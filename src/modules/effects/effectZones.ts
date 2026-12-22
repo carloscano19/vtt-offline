@@ -4,7 +4,6 @@
  */
 
 import type {
-  EffectPresetId,
   EffectZoneConfig,
   EffectZoneShape,
   Entity
@@ -13,7 +12,7 @@ import type {
 export const FEET_PER_SQUARE = 5;
 export const DEFAULT_ZONE_COLOR = '#38bdf8';
 
-const EFFECT_PRESET_BASE_RADIUS_PX: Partial<Record<EffectPresetId, number>> = {
+const EFFECT_PRESET_BASE_RADIUS_PX: Record<string, number> = {
   fog_low: 45,
   smoke_dense: 42,
   smoke_light: 26,
@@ -81,7 +80,9 @@ export function formatZoneMeasure(zone: Pick<EffectZoneConfig, 'shape' | 'radius
 /**
  * Devuelve el radio visual base (en píxeles locales a escala 1) de un efecto.
  */
-export function getEffectVisualBaseRadiusPx(effectEntity: Pick<Entity, 'effect' | 'assetId' | 'width' | 'height'>): number {
+export function getEffectVisualBaseRadiusPx(
+  effectEntity: Pick<Entity, 'effect' | 'assetId'> & { width?: number; height?: number }
+): number {
   if (effectEntity.assetId) {
     const dim = Math.max(effectEntity.width || 0, effectEntity.height || 0);
     if (dim > 0) return dim / 2;
@@ -99,7 +100,7 @@ export function getEffectVisualBaseRadiusPx(effectEntity: Pick<Entity, 'effect' 
  * para cubrir visualmente un radio de `radiusSquares` casillas.
  */
 export function computeEffectScaleForZoneRadius(
-  effectEntity: Pick<Entity, 'effect' | 'assetId' | 'width' | 'height'>,
+  effectEntity: Pick<Entity, 'effect' | 'assetId'> & { width?: number; height?: number },
   radiusSquares: number,
   gridSize: number
 ): number {
@@ -114,7 +115,10 @@ export function computeEffectScaleForZoneRadius(
  * Calcula el radio en casillas (paso 0,5) de la zona enganchada a partir de la escala actual del efecto.
  */
 export function computeZoneRadiusFromEffectScale(
-  effectEntity: Pick<Entity, 'effect' | 'assetId' | 'width' | 'height' | 'scaleX' | 'scaleY'>,
+  effectEntity: Pick<Entity, 'effect' | 'assetId' | 'scaleX' | 'scaleY'> & {
+    width?: number;
+    height?: number;
+  },
   gridSize: number
 ): number {
   const safeGrid = Math.max(1, Number.isFinite(gridSize) ? gridSize : 70);

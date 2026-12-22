@@ -313,6 +313,7 @@ interface GameStoreState {
   setRoofPlayerVisibility: (mapId: string, roofId: string, mode: RoofPlayerVisibilityMode) => void;
   revealAllMap: () => void;
   undoRevealAllMap: () => void;
+  setPlayersScreenBlackout: (hidden: boolean) => void;
 
   // Puertas
   toggleDoor: (doorEntityId: string) => void;
@@ -1385,6 +1386,20 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         entities,
         updatedAt: Date.now()
       };
+      syncChannel.sendState(updatedGame, true);
+      return { game: updatedGame };
+    });
+  },
+
+  setPlayersScreenBlackout: (hidden: boolean) => {
+    set((state) => {
+      const nextFlag = Boolean(hidden);
+      const updatedGame: GameState = nextFlag
+        ? { ...state.game, playersScreenBlackout: true }
+        : (() => {
+            const { playersScreenBlackout: _removed, ...rest } = state.game;
+            return rest as GameState;
+          })();
       syncChannel.sendState(updatedGame, true);
       return { game: updatedGame };
     });

@@ -18,6 +18,7 @@ import { PartyStatusHud } from './PartyStatusHud';
 import { Maximize2, Minimize2, Tv } from 'lucide-react';
 
 export const PlayersApp: React.FC = () => {
+  const playersScreenBlackout = useGameStore((s) => Boolean(s.game.playersScreenBlackout));
   const setGame = useGameStore((s) => s.setGame);
   const setPlayerCamera = useGameStore((s) => s.setPlayerCamera);
 
@@ -281,6 +282,17 @@ export const PlayersApp: React.FC = () => {
           <span>{turnNotice}</span>
         </div>
       )}
+
+      {/* Cubierta negra temporal ("Ocultar todo" del máster) con transición suave de 0,2 s */}
+      <div
+        data-testid="players-blackout-curtain"
+        aria-hidden={!playersScreenBlackout}
+        className={`fixed inset-0 bg-black z-[90] transition-opacity duration-200 ${
+          playersScreenBlackout
+            ? 'opacity-100 pointer-events-auto'
+            : 'opacity-0 pointer-events-none'
+        }`}
+      />
     </div>
   );
 };

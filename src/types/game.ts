@@ -188,6 +188,8 @@ export interface GameState {
   showPartyStatusToPlayers?: boolean;
   /** Modo global de tejados para jugadores: automático / ocultar todos / mostrar siempre (default 'auto'). */
   playerRoofsMode?: PlayerRoofsMode;
+  /** Cubierta negra temporal en la pantalla de jugadores/TV/remotos (efímero: nunca se persiste al guardar). */
+  playersScreenBlackout?: boolean;
   /** Activar animaciones visuales en bucle sobre tokens con estados (default true). */
   statusAnimationsEnabled?: boolean;
   /** Intensidad de partículas de las animaciones de estado (default 'medium'). */

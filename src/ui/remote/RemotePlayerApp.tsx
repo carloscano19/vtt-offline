@@ -36,6 +36,7 @@ export const RemotePlayerApp: React.FC<RemotePlayerAppProps> = ({ roomCode, init
   const entities = useGameStore((s) => s.game.entities);
   const music = useGameStore((s) => s.game.music);
   const remotePlayersFrozen = useGameStore((s) => s.game.remotePlayersFrozen);
+  const playersScreenBlackout = useGameStore((s) => Boolean(s.game.playersScreenBlackout));
 
   // Resolver secreto personal (de la URL ?p=... o de localStorage si coincide con la sala)
   const [personalSecret, setPersonalSecret] = useState<string | null>(() => {
@@ -680,6 +681,17 @@ export const RemotePlayerApp: React.FC<RemotePlayerAppProps> = ({ roomCode, init
           onCloseDrawer={() => setShowPmDrawer(false)}
         />
       )}
+
+      {/* Cubierta negra temporal ("Ocultar todo" del máster) con transición suave de 0,2 s */}
+      <div
+        data-testid="remote-blackout-curtain"
+        aria-hidden={!playersScreenBlackout}
+        className={`fixed inset-0 bg-black z-[90] transition-opacity duration-200 ${
+          playersScreenBlackout
+            ? 'opacity-100 pointer-events-auto'
+            : 'opacity-0 pointer-events-none'
+        }`}
+      />
     </div>
   );
 };

@@ -26,6 +26,7 @@ const PREVIEW_LABEL_STYLE = new TextStyle({
 export class EffectAttacksLayer extends Container {
   private isMaster: boolean;
   private activeEvents: EffectAttackEvent[] = [];
+  private hasDrawnAnim = false;
   private animGfx: Graphics;
   private previewGfx: Graphics;
   private previewLabel: Text;
@@ -50,6 +51,7 @@ export class EffectAttacksLayer extends Container {
 
   public clearAll(): void {
     this.activeEvents = [];
+    this.hasDrawnAnim = false;
     this.animGfx.clear();
     this.clearPreview();
   }
@@ -166,14 +168,16 @@ export class EffectAttacksLayer extends Container {
 
   public tick(nowMs: number = Date.now()): void {
     if (this.activeEvents.length === 0) {
-      if (this.animGfx.boundsArea > 0) {
+      if (this.hasDrawnAnim) {
         this.animGfx.clear();
+        this.hasDrawnAnim = false;
       }
       return;
     }
 
     const gfx = this.animGfx;
     gfx.clear();
+    this.hasDrawnAnim = true;
 
     const remaining: EffectAttackEvent[] = [];
     for (let i = 0; i < this.activeEvents.length; i++) {
@@ -235,7 +239,7 @@ export class EffectAttacksLayer extends Container {
     // Ráfagas direccionales según preset
     const rayCount = ev.preset === 'frost_shout' ? 7 : ev.preset === 'fire_breath' ? 9 : 5;
     for (let k = 0; k < rayCount; k++) {
-      const frac = rayCount === 1 ? 0.5 : k / (rayCount - 1);
+      const frac = k / (rayCount - 1);
       const a = startRad + (endRad - startRad) * frac;
       const r0 = maxLen * Math.max(0, p - 0.3);
       const r1 = maxLen * Math.min(1, p * 1.2);

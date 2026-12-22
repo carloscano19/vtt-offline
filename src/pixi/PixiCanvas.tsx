@@ -2900,7 +2900,7 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
         const rect = containerRef.current?.getBoundingClientRect();
         const cw = rect?.width || window.innerWidth;
         const ch = rect?.height || window.innerHeight;
-        const screenPt = worldToScreen(throwImpactPrompt, camera, cw, ch);
+        const screenPt = worldToScreen(throwImpactPrompt, game.masterCamera, cw, ch);
         return (
           <ThrowImpactBar
             worldX={throwImpactPrompt.x}

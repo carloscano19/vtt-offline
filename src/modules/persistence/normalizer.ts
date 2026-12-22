@@ -35,6 +35,7 @@ export function stripEphemeralGameState(state: GameState): GameState {
     spotlight: _spotlight,
     deathAnimations: _deathAnimations,
     partyStatus: _partyStatus,
+    playersScreenBlackout: _playersScreenBlackout,
     ...persisted
   } = state;
   return persisted;
@@ -712,6 +713,7 @@ export function normalizeGameState(game: GameState): GameState {
       remotePlayersFrozen: Boolean(game.remotePlayersFrozen ?? false),
       onlineRoomOpen: Boolean(game.onlineRoomOpen ?? false),
       spotlight: normalizeSpotlight(game.spotlight),
-      deathAnimations: normalizeDeathAnimations(game.deathAnimations)
+      deathAnimations: normalizeDeathAnimations(game.deathAnimations),
+      ...(game.playersScreenBlackout ? { playersScreenBlackout: true } : {})
     };
 }
