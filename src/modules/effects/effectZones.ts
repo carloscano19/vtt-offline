@@ -187,6 +187,78 @@ export function findTokensInsideEffectZone(
   return affected;
 }
 
+/**
+ * Devuelve el alcance efectivo (en casillas) de una entidad `type === 'effect'`.
+ * Si `effect.rangeSquares` está definido lo usa; si no, lo deduce de su escala visual actual.
+ */
+export function getEffectRangeSquares(
+  effectEntity: Pick<Entity, 'effect' | 'assetId' | 'scaleX' | 'scaleY'> & {
+    width?: number;
+    height?: number;
+  },
+  gridSize: number
+): number {
+  const configured = effectEntity.effect?.rangeSquares;
+  if (typeof configured === 'number' && Number.isFinite(configured) && configured > 0) {
+    return roundZoneSquares(configured);
+  }
+  return computeZoneRadiusFromEffectScale(effectEntity, gridSize);
+}
+
+/**
+ * Devuelve todos los tokens cuyo centro cae dentro del alcance circular de un efecto (`effect.rangeSquares`).
+ */
+export function findTokensInsideEffectRange(
+  effectEntity: Pick<Entity, 'x' | 'y' | 'effect' | 'assetId' | 'scaleX' | 'scaleY'> & {
+    width?: number;
+    height?: number;
+  },
+  entities: readonly Entity[],
+  gridSize: number
+): Entity[] {
+  const safeGrid = Math.max(1, Number.isFinite(gridSize) ? gridSize : 70);
+  const rangeSq = getEffectRangeSquares(effectEntity, safeGrid);
+  const radiusPx = Math.max(0.5, rangeSq) * safeGrid;
+  const maxDistSq = (radiusPx + 0.5) * (radiusPx + 0.5);
+
+  const affected: Entity[] = [];
+  for (let i = 0; i < entities.length; i++) {
+    const ent = entities[i];
+    if (ent.type !== 'token') continue;
+    const dx = ent.x - effectEntity.x;
+    const dy = ent.y - effectEntity.y;
+    if (dx * dx + dy * dy <= maxDistSq) {
+      affected.push(ent);
+    }
+  }
+  return affected;
+}
+
+/**
+ * Estado sugerido por defecto según el preset de un efecto para el panel «Afectados».
+ */
+export function getSuggestedStatusForEffectPreset(preset?: string): string {
+  switch (preset) {
+    case 'fire_small':
+    case 'fire_large':
+    case 'fire_magic':
+    case 'campfire':
+    case 'torch':
+    case 'brazier':
+      return 'Quemado';
+    case 'ice_zone':
+      return 'Congelado';
+    case 'fog_low':
+    case 'smoke_light':
+    case 'smoke_dense':
+      return 'Cegado';
+    case 'lightning':
+      return 'Aturdido';
+    default:
+      return 'Dormido';
+  }
+}
+
 export interface CreateEffectZoneParams {
   id?: string;
   shape: EffectZoneShape;
@@ -304,7 +376,7 @@ export function syncLinkedEffectAndZones(
     });
   }
 
-  // Caso 2: Se modificó un efecto que tiene alguna zona enganchada
+  // Caso 2: Se modificó un efecto (actualizar rangeSquares propio si se escaló manualmente y zonas legacy enganchadas)
   if (target.type === 'effect') {
     const moved = partial.x !== undefined || partial.y !== undefined;
     const resized = partial.scaleX !== undefined || partial.scaleY !== undefined;
@@ -312,6 +384,21 @@ export function syncLinkedEffectAndZones(
 
     let changedAny = false;
     const nextEntities = entities.map((e) => {
+      if (
+        e.id === target.id &&
+        resized &&
+        partial.effect?.rangeSquares === undefined &&
+        e.effect?.rangeSquares !== undefined
+      ) {
+        changedAny = true;
+        return {
+          ...e,
+          effect: {
+            ...e.effect,
+            rangeSquares: computeZoneRadiusFromEffectScale(target, gridSize)
+          }
+        };
+      }
       if (e.type !== 'zone' || e.zone?.attachedEffectId !== target.id) return e;
       changedAny = true;
       const updated: Entity = {

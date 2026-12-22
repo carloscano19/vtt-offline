@@ -670,6 +670,12 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     set((state) => {
       if (ids.length === 0) return state;
       const idSet = new Set(ids);
+      // Al borrar un efecto, borrar también cualquier zona legacy enganchada a él
+      for (const ent of state.game.entities) {
+        if (ent.type === 'zone' && ent.zone?.attachedEffectId && idSet.has(ent.zone.attachedEffectId)) {
+          idSet.add(ent.id);
+        }
+      }
       const past = [...state.past, createHistorySnapshot(state.game)];
       const entities = state.game.entities.filter((ent) => !idSet.has(ent.id));
 

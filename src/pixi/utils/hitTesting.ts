@@ -4,12 +4,12 @@ import { isPointInsideEffectZone } from '../../modules/effects/effectZones';
 
 export const TYPE_PRIORITY: Record<string, number> = {
   light: 350,
+  zone: 330,
   effect: 320,
   token: 300,
   object: 200,
   door: 180,
   wall: 150,
-  zone: 120,
   map: 100
 };
 

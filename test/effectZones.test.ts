@@ -3,12 +3,14 @@ import {
   computeEffectScaleForZoneRadius,
   computeZoneRadiusFromEffectScale,
   createEffectZoneEntity,
+  findTokensInsideEffectRange,
   findTokensInsideEffectZone,
   formatZoneMeasure,
   getEffectVisualBaseRadiusPx,
   isPointInsideEffectZone
 } from '../src/modules/effects/effectZones';
 import { EffectZonesLayer } from '../src/pixi/layers/EffectZonesLayer';
+import { findEntityAtPosition, TYPE_PRIORITY } from '../src/pixi/utils/hitTesting';
 import { normalizeEntity, normalizeGameState } from '../src/modules/persistence/normalizer';
 import { useGameStore } from '../src/stores/useGameStore';
 import type { Entity } from '../src/types/entity';
@@ -246,5 +248,114 @@ describe('Cambio 1: Zona de efecto (círculo y cono) y detección de afectados',
     expect(loaded.zone?.color).toBe('#f97316');
     expect(loaded.zone?.label).toBe('Aliento de fuego');
     expect(loaded.zone?.suggestedStatus).toBe('Quemado');
+  });
+
+  it('6. Alcance directo en efecto (rangeSquares): poner alcance 3 ajusta escala, Afectados usa ese alcance y partidas antiguas cargan bien', () => {
+    // Partida antigua sin rangeSquares carga sin errores
+    const legacyEffect: Entity = {
+      id: 'eff_legacy_fog',
+      type: 'effect',
+      name: 'Niebla antigua',
+      x: 500,
+      y: 500,
+      rotation: 0,
+      scaleX: 2,
+      scaleY: 2,
+      zIndex: 25,
+      visibleToPlayers: true,
+      effect: {
+        preset: 'fog_low',
+        color: '#cbd5e1',
+        intensity: 80,
+        speed: 1,
+        emitsLight: false,
+        baseLightRadius: 0
+      }
+    };
+    const loadedLegacy = normalizeGameState({
+      id: 'g_legacy',
+      name: 'Partida antigua',
+      entities: [legacyEffect]
+    });
+    expect(loadedLegacy.entities[0].effect?.rangeSquares).toBeUndefined();
+
+    // Poner alcance 3 casillas en el efecto ajusta la escala y guarda rangeSquares
+    const store = useGameStore.getState();
+    store.addEntity(legacyEffect);
+    const expectedScale = computeEffectScaleForZoneRadius(legacyEffect, 3, GRID);
+    store.updateEntity(
+      legacyEffect.id,
+      {
+        scaleX: expectedScale,
+        scaleY: expectedScale,
+        effect: { ...legacyEffect.effect!, rangeSquares: 3 }
+      },
+      true
+    );
+
+    const updatedEff = useGameStore.getState().game.entities.find((e) => e.id === legacyEffect.id)!;
+    expect(updatedEff.effect?.rangeSquares).toBe(3);
+    expect(updatedEff.scaleX).toBeCloseTo(300 / getEffectVisualBaseRadiusPx(legacyEffect), 3);
+
+    // Afectados usa ese alcance (3 casillas = 300 px)
+    const tokInside = makeToken('tok_in', 750, 500); // dist 250 <= 300
+    const tokOutside = makeToken('tok_out', 850, 500); // dist 350 > 300
+    const affected = findTokensInsideEffectRange(updatedEff, [updatedEff, tokInside, tokOutside], GRID);
+    expect(affected.map((t) => t.id)).toEqual(['tok_in']);
+  });
+
+  it('7. Borrar un efecto elimina sus zonas legacy enganchadas y en hit-testing la zona tiene prioridad sobre efectos', () => {
+    const eff: Entity = {
+      id: 'eff_del',
+      type: 'effect',
+      name: 'Humo',
+      x: 300,
+      y: 300,
+      rotation: 0,
+      scaleX: 2,
+      scaleY: 2,
+      zIndex: 25,
+      visibleToPlayers: true,
+      effect: {
+        preset: 'smoke_dense',
+        color: '#334155',
+        intensity: 80,
+        speed: 1,
+        emitsLight: false,
+        baseLightRadius: 0
+      }
+    };
+    const attachedZone = createEffectZoneEntity({
+      id: 'zone_attached_del',
+      shape: 'circle',
+      x: 300,
+      y: 300,
+      radiusSquares: 2,
+      attachedEffectId: eff.id
+    });
+    const looseZone = createEffectZoneEntity({
+      id: 'zone_loose',
+      shape: 'circle',
+      x: 300,
+      y: 300,
+      radiusSquares: 2
+    });
+
+    // Hit-testing: zona suelta tiene prioridad sobre efectos para poder seleccionarla y borrarla
+    expect(TYPE_PRIORITY.zone).toBeGreaterThan(TYPE_PRIORITY.effect);
+    const hit = findEntityAtPosition([eff, looseZone], { x: 300, y: 300 }, 1);
+    expect(hit?.id).toBe('zone_loose');
+
+    // Borrar el efecto borra también su zona enganchada, pero mantiene la zona suelta
+    const store = useGameStore.getState();
+    store.addEntity(eff);
+    store.addEntity(attachedZone);
+    store.addEntity(looseZone);
+    store.removeEntities([eff.id]);
+
+    const remainingIds = useGameStore.getState().game.entities.map((e) => e.id);
+    expect(remainingIds).not.toContain(eff.id);
+    expect(remainingIds).not.toContain(attachedZone.id);
+    expect(remainingIds).toContain(looseZone.id);
   });
 });

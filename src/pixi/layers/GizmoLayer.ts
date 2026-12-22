@@ -64,6 +64,30 @@ export class GizmoLayer extends Container {
     }
 
     this.drawTransformGizmo(entity);
+    if (entity.type === 'effect' && entity.effect?.rangeSquares && entity.effect.rangeSquares > 0) {
+      this.drawEffectRangeRing(entity, entity.effect.rangeSquares);
+    }
+  }
+
+  private drawEffectRangeRing(entity: Entity, rangeSquares: number) {
+    const radiusPx = Math.max(0.5, rangeSquares) * this.gridSize;
+    const circumference = 2 * Math.PI * radiusPx;
+    const dashCount = Math.max(18, Math.round(circumference / 16));
+    const strokeW = Math.max(1.2, 1.8 / Math.max(0.25, this.currentZoom));
+
+    for (let d = 0; d < dashCount; d++) {
+      const a0 = (d / dashCount) * Math.PI * 2;
+      const a1 = ((d + 0.55) / dashCount) * Math.PI * 2;
+      this.graphics.moveTo(
+        entity.x + Math.cos(a0) * radiusPx,
+        entity.y + Math.sin(a0) * radiusPx
+      );
+      this.graphics.lineTo(
+        entity.x + Math.cos(a1) * radiusPx,
+        entity.y + Math.sin(a1) * radiusPx
+      );
+    }
+    this.graphics.stroke({ width: strokeW, color: 0xfef08a, alpha: 0.85 });
   }
 
   private drawConePreview(entity: Entity) {

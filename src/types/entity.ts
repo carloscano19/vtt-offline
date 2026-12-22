@@ -430,6 +430,8 @@ export interface EffectConfig {
   trapMaterial?: 'wood' | 'stone'; // Para cruz giratoria (madera o piedra)
   trapGridSize?: number;   // Tamaño en casillas para trampa (default 3x3 para cruz)
   crossSpeed?: number;     // Segundos por vuelta para rotación continua (default 6)
+  /** Alcance visual y de área de efecto en casillas (paso 0,5; opcional, retrocompatible). */
+  rangeSquares?: number;
   crossDirection?: 'cw' | 'ccw'; // Sentido de rotación continua (default 'cw')
   crossPaused?: boolean;   // Si la rotación continua está en pausa (default false)
   crossStartTime?: number; // Marca de tiempo compartida para sincronización

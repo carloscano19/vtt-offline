@@ -77,6 +77,7 @@ export class EffectZonesLayer extends Container {
       rt.container.zIndex = entity.zIndex ?? 5;
       rt.container.alpha = !evaluatePlayerVisibility && !entity.visibleToPlayers ? 0.42 : 1.0;
 
+      const isLegacyAttached = Boolean(zone.attachedEffectId);
       const dirDeg = normalizeDegrees(zone.directionDeg);
       const sig = [
         zone.shape,
@@ -85,7 +86,8 @@ export class EffectZonesLayer extends Container {
         zone.angleDeg,
         dirDeg,
         zone.color,
-        zone.label || '',
+        isLegacyAttached ? '' : zone.label || '',
+        isLegacyAttached ? 1 : 0,
         safeGrid,
         isSelected ? 1 : 0
       ].join('|');
@@ -99,6 +101,20 @@ export class EffectZonesLayer extends Container {
 
       if (zone.shape === 'circle') {
         const radiusPx = Math.max(0.5, zone.radiusSquares) * safeGrid;
+        if (isLegacyAttached) {
+          // Zonas enganchadas legacy: solo aro fino discontinuo (sin relleno azul ni letrero)
+          const circumference = 2 * Math.PI * radiusPx;
+          const dashCount = Math.max(16, Math.round(circumference / 16));
+          for (let d = 0; d < dashCount; d++) {
+            const a0 = (d / dashCount) * Math.PI * 2;
+            const a1 = ((d + 0.55) / dashCount) * Math.PI * 2;
+            gfx.moveTo(Math.cos(a0) * radiusPx, Math.sin(a0) * radiusPx);
+            gfx.lineTo(Math.cos(a1) * radiusPx, Math.sin(a1) * radiusPx);
+          }
+          gfx.stroke({ width: 1.5, color: colorNum, alpha: 0.75 });
+          rt.labelText.visible = false;
+          continue;
+        }
         gfx.circle(0, 0, radiusPx);
         gfx.fill({ color: colorNum, alpha: isSelected ? 0.28 : 0.22 });
         gfx.stroke({
