@@ -188,8 +188,18 @@ export function findTokensInsideEffectZone(
 }
 
 /**
+ * Devuelve `true` si el efecto proviene de un archivo importado (imagen/vídeo/GIF en Biblioteca).
+ */
+export function isImportedEffect(effectEntity: Pick<Entity, 'assetId'>): boolean {
+  return Boolean(effectEntity.assetId);
+}
+
+/**
  * Devuelve el alcance efectivo (en casillas) de una entidad `type === 'effect'`.
- * Si `effect.rangeSquares` está definido lo usa; si no, lo deduce de su escala visual actual.
+ * - Si `effect.rangeSquares` está definido lo usa.
+ * - Si es un efecto importado (`assetId`) sin `rangeSquares`, devuelve `2` por defecto
+ *   (no deduce el alcance desde el tamaño de la imagen).
+ * - Si es procedural, lo deduce de su escala visual actual.
  */
 export function getEffectRangeSquares(
   effectEntity: Pick<Entity, 'effect' | 'assetId' | 'scaleX' | 'scaleY'> & {
@@ -201,6 +211,9 @@ export function getEffectRangeSquares(
   const configured = effectEntity.effect?.rangeSquares;
   if (typeof configured === 'number' && Number.isFinite(configured) && configured > 0) {
     return roundZoneSquares(configured);
+  }
+  if (isImportedEffect(effectEntity)) {
+    return 2;
   }
   return computeZoneRadiusFromEffectScale(effectEntity, gridSize);
 }
@@ -387,6 +400,7 @@ export function syncLinkedEffectAndZones(
       if (
         e.id === target.id &&
         resized &&
+        !isImportedEffect(target) &&
         partial.effect?.rangeSquares === undefined &&
         e.effect?.rangeSquares !== undefined
       ) {

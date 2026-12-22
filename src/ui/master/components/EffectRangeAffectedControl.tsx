@@ -10,6 +10,7 @@ import {
   formatSquaresEs,
   getEffectRangeSquares,
   getSuggestedStatusForEffectPreset,
+  isImportedEffect,
   roundZoneSquares
 } from '../../../modules/effects/effectZones';
 import { resolveTokenDisplayName } from '../../../utils/tokenName';
@@ -64,8 +65,23 @@ export const EffectRangeAffectedControl: React.FC<EffectRangeAffectedControlProp
 
   if (!effect) return null;
 
+  const imported = isImportedEffect(effectEntity);
+
   const handleRangeChange = (rawVal: number) => {
     const nextRange = roundZoneSquares(rawVal);
+    if (imported) {
+      updateEntity(
+        effectEntity.id,
+        {
+          effect: {
+            ...effect,
+            rangeSquares: nextRange
+          }
+        },
+        true
+      );
+      return;
+    }
     const nextScale = computeEffectScaleForZoneRadius(effectEntity, nextRange, gridSize);
     updateEntity(
       effectEntity.id,
@@ -164,6 +180,11 @@ export const EffectRangeAffectedControl: React.FC<EffectRangeAffectedControlProp
             className="w-16 bg-slate-950 border border-slate-700 rounded px-1.5 py-1 text-xs font-mono text-white text-center"
           />
         </div>
+        {imported && (
+          <p className="text-[10px] text-slate-400 mt-1 leading-snug">
+            El alcance no cambia el tamaño del efecto; ajústalo con Tamaño en el tablero.
+          </p>
+        )}
       </div>
 
       {/* Botón desplegable «Afectados» */}

@@ -6,6 +6,7 @@ import {
   findTokensInsideEffectRange,
   findTokensInsideEffectZone,
   formatZoneMeasure,
+  getEffectRangeSquares,
   getEffectVisualBaseRadiusPx,
   isPointInsideEffectZone
 } from '../src/modules/effects/effectZones';
@@ -357,5 +358,80 @@ describe('Cambio 1: Zona de efecto (círculo y cono) y detección de afectados',
     expect(remainingIds).not.toContain(eff.id);
     expect(remainingIds).not.toContain(attachedZone.id);
     expect(remainingIds).toContain(looseZone.id);
+  });
+
+  it('8. Efecto importado (assetId): alcance por defecto 2, no cambia escala y escalar a mano no recalcula rangeSquares; procedural sí', () => {
+    const importedEff: Entity = {
+      id: 'eff_imported',
+      type: 'effect',
+      name: 'Fuego importado',
+      assetId: 'asset_fire_jb2a',
+      x: 400,
+      y: 400,
+      rotation: 0,
+      scaleX: 1.2,
+      scaleY: 1.2,
+      zIndex: 25,
+      visibleToPlayers: true,
+      effect: {
+        preset: 'fire_small',
+        color: '#ffffff',
+        intensity: 100,
+        speed: 1,
+        emitsLight: false,
+        baseLightRadius: 0
+      }
+    };
+
+    // Por defecto devuelve 2 casillas sin deducir de la escala
+    expect(getEffectRangeSquares(importedEff, GRID)).toBe(2);
+
+    const store = useGameStore.getState();
+    store.addEntity(importedEff);
+
+    // Cambiar rangeSquares a 3 en un efecto importado NO toca scaleX/scaleY
+    store.updateEntity(
+      importedEff.id,
+      { effect: { ...importedEff.effect!, rangeSquares: 3 } },
+      true
+    );
+    let curr = useGameStore.getState().game.entities.find((e) => e.id === importedEff.id)!;
+    expect(curr.effect?.rangeSquares).toBe(3);
+    expect(curr.scaleX).toBe(1.2);
+    expect(curr.scaleY).toBe(1.2);
+
+    // Escalar manualmente el efecto importado NO recalcula rangeSquares
+    store.updateEntity(importedEff.id, { scaleX: 2.8, scaleY: 2.8 }, true);
+    curr = useGameStore.getState().game.entities.find((e) => e.id === importedEff.id)!;
+    expect(curr.scaleX).toBe(2.8);
+    expect(curr.effect?.rangeSquares).toBe(3);
+
+    // En cambio, un efecto procedural SÍ actualiza rangeSquares al escalarse manualmente
+    const procEff: Entity = {
+      id: 'eff_proc',
+      type: 'effect',
+      name: 'Niebla procedural',
+      x: 200,
+      y: 200,
+      rotation: 0,
+      scaleX: 2,
+      scaleY: 2,
+      zIndex: 25,
+      visibleToPlayers: true,
+      effect: {
+        preset: 'fog_low',
+        color: '#cbd5e1',
+        intensity: 80,
+        speed: 1,
+        emitsLight: false,
+        baseLightRadius: 0,
+        rangeSquares: 2
+      }
+    };
+    store.addEntity(procEff);
+    const scale4 = computeEffectScaleForZoneRadius(procEff, 4, GRID);
+    store.updateEntity(procEff.id, { scaleX: scale4, scaleY: scale4 }, true);
+    const currProc = useGameStore.getState().game.entities.find((e) => e.id === procEff.id)!;
+    expect(currProc.effect?.rangeSquares).toBe(4);
   });
 });
