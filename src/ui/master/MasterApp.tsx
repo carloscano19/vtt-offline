@@ -53,6 +53,7 @@ export const MasterApp: React.FC = () => {
   const showCreditsModal = useUIStore((s) => s.showCreditsModal);
   const setShowCreditsModal = useUIStore((s) => s.setShowCreditsModal);
   const mapEditorOpen = useUIStore((s) => s.mapEditorOpen);
+  const boardRenderKey = useUIStore((s) => s.boardRenderKey);
 
   const [isGridModalOpen, setIsGridModalOpen] = useState(false);
   const [isRulerModalOpen, setIsRulerModalOpen] = useState(false);
@@ -317,7 +318,7 @@ export const MasterApp: React.FC = () => {
         <DtpCombatSidebar />
         <main className="flex-1 h-full relative min-w-0 overflow-hidden">
           <CanvasErrorBoundary fallbackTitle="Error en el tablero del Máster">
-            <PixiCanvas isMaster={true} />
+            <PixiCanvas key={boardRenderKey} isMaster={true} />
           </CanvasErrorBoundary>
           <MapRoofsControl />
 

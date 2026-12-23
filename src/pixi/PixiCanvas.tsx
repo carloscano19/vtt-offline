@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { PixiRenderer } from './PixiRenderer';
+import { attachBoardWebGLContextListeners } from './utils/webglContextRecovery';
 import { useGameStore } from '../stores/useGameStore';
 import { useUIStore } from '../stores/useUIStore';
 import { screenToWorld, worldToScreen, snapPointToGrid, snapPointToGridOrMidpoint, localToWorld, worldToLocal } from './utils/coordinates';
@@ -286,6 +287,12 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
     canvas.className = 'block w-full h-full touch-none';
     canvasRef.current = canvas;
 
+    const detachWebGLListeners = attachBoardWebGLContextListeners(canvas, isMaster, () => {
+      if (!isCancelled) {
+        useUIStore.getState().bumpBoardRenderKey();
+      }
+    });
+
     const renderer = new PixiRenderer(isMaster);
     rendererRef.current = renderer;
 
@@ -318,6 +325,7 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
 
     return () => {
       isCancelled = true;
+      detachWebGLListeners();
       renderer.destroy();
       if (rendererRef.current === renderer) {
         rendererRef.current = null;

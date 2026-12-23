@@ -142,6 +142,8 @@ interface UIStoreState {
 
   // Editor de mapas local (solo máster)
   mapEditorOpen: boolean;
+  /** Contador local del máster para forzar el remontaje de PixiCanvas tras cerrar el editor o recuperar WebGL. */
+  boardRenderKey: number;
 
   // Efecto efímero «Bola de nieve rodando» (solo memoria local, nunca persistido en partida)
   lastSnowballPath: Point2D[] | null;
@@ -238,6 +240,7 @@ interface UIStoreState {
   setShowPerformancePanel: (show: boolean) => void;
   togglePerformancePanel: () => void;
   setMapEditorOpen: (open: boolean) => void;
+  bumpBoardRenderKey: () => void;
   setLastSnowballPath: (path: Point2D[] | null) => void;
   setSnowballSpeedCellsPerSec: (speed: number) => void;
   setSnowballNoAcceleration: (noAccel: boolean) => void;
@@ -279,6 +282,7 @@ export const useUIStore = create<UIStoreState>((set) => ({
   playerLinkModalTarget: null,
   showPerformancePanel: false,
   mapEditorOpen: false,
+  boardRenderKey: 0,
 
   lastSnowballPath: null,
   snowballSpeedCellsPerSec: SNOWBALL_DEFAULT_SPEED,
@@ -550,7 +554,14 @@ export const useUIStore = create<UIStoreState>((set) => ({
   closePlayerLinkModal: () => set({ playerLinkModalTarget: null }),
   setShowPerformancePanel: (show) => set({ showPerformancePanel: show }),
   togglePerformancePanel: () => set((state) => ({ showPerformancePanel: !state.showPerformancePanel })),
-  setMapEditorOpen: (open) => set({ mapEditorOpen: open }),
+  setMapEditorOpen: (open) =>
+    set((state) => ({
+      mapEditorOpen: open,
+      boardRenderKey:
+        state.mapEditorOpen && !open ? state.boardRenderKey + 1 : state.boardRenderKey
+    })),
+  bumpBoardRenderKey: () =>
+    set((state) => ({ boardRenderKey: state.boardRenderKey + 1 })),
   setMasterRoofViewMode: (mode) => {
     if (typeof window !== 'undefined' && window.localStorage) {
       try {
