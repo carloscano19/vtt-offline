@@ -10,6 +10,10 @@ import {
   Texture,
   TilingSprite
 } from 'pixi.js';
+import {
+  destroyPixiApplicationSafe,
+  destroyTextureSafe
+} from '../../pixi/utils/safeDestroy';
 import { AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Crosshair, Eye, EyeOff, FolderKey, Grid as GridIcon, Home, Layers, Magnet, Moon, MousePointer2, Sparkles, Wand2, X, ZoomIn, ZoomOut } from 'lucide-react';
 import type {
   EditorAssetRef,
@@ -1088,7 +1092,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     if (rt) {
       try {
         rt.sprite.destroy();
-        rt.texture.destroy(true);
+        destroyTextureSafe(rt.texture, true);
       } catch {
         // ignore
       }
@@ -1210,11 +1214,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
   const disposeSlotGrids = useCallback(() => {
     for (const grid of slotGridsRef.current.values()) {
       for (const ch of grid.chunks) {
-        try {
-          ch.texture.destroy(true);
-        } catch {
-          // ignore
-        }
+        destroyTextureSafe(ch.texture, true);
       }
       grid.container.destroy({ children: true });
     }
@@ -1222,11 +1222,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
     for (const grid of floorBrushGridsRef.current.values()) {
       for (const ch of grid.chunks) {
-        try {
-          ch.texture.destroy(true);
-        } catch {
-          // ignore
-        }
+        destroyTextureSafe(ch.texture, true);
       }
       grid.container.destroy({ children: true });
     }
@@ -1238,7 +1234,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     if (rt) {
       try {
         rt.sprite.destroy();
-        rt.texture.destroy(true);
+        destroyTextureSafe(rt.texture, true);
       } catch {
         // ignore
       }
@@ -1248,7 +1244,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     if (rtAbove) {
       try {
         rtAbove.sprite.destroy();
-        rtAbove.texture.destroy(true);
+        destroyTextureSafe(rtAbove.texture, true);
       } catch {
         // ignore
       }
@@ -1264,7 +1260,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       }
       try {
         rt.sprite.destroy();
-        rt.texture.destroy(true);
+        destroyTextureSafe(rt.texture, true);
       } catch {
         // ignore
       }
@@ -1408,9 +1404,9 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
     if (rt) {
       try {
         rt.darkSprite.destroy();
-        rt.darkTexture.destroy(true);
+        destroyTextureSafe(rt.darkTexture, true);
         rt.glowSprite.destroy();
-        rt.glowTexture.destroy(true);
+        destroyTextureSafe(rt.glowTexture, true);
       } catch {
         // ignore
       }
@@ -1625,7 +1621,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         if (rt) {
           try {
             rt.sprite.destroy();
-            rt.texture.destroy(true);
+            destroyTextureSafe(rt.texture, true);
           } catch {
             // ignore
           }
@@ -2929,11 +2925,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       })
       .then(() => {
         if (destroyed) {
-          try {
-            app.destroy(true);
-          } catch {
-            // ignore
-          }
+          destroyPixiApplicationSafe(app, true);
           return;
         }
 
@@ -3150,19 +3142,11 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
       disposeVoidGridMaskRuntime();
       disposeLightingRuntime();
       for (const t of patternTempTexturesRef.current) {
-        try {
-          t.destroy(true);
-        } catch {
-          // ignore
-        }
+        destroyTextureSafe(t, true);
       }
       patternTempTexturesRef.current = [];
       if (appRef.current) {
-        try {
-          appRef.current.destroy(true);
-        } catch {
-          // ignore
-        }
+        destroyPixiApplicationSafe(appRef.current, true);
         appRef.current = null;
       }
       setPixiReady(false);
@@ -3472,7 +3456,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
         },
         createSprite: (texture) => new Sprite(texture),
         destroyTexture: (texture) => {
-          texture.destroy(true);
+          destroyTextureSafe(texture, true);
         },
         onDecodedSource: (imgSpec, drawSource) => {
           if (!drawSource || typeof document === 'undefined') return;
@@ -3761,11 +3745,7 @@ export const MapEditorCanvas: React.FC<MapEditorCanvasProps> = ({
 
       layer.removeChildren().forEach((child) => child.destroy({ children: true }));
       for (const t of patternTempTexturesRef.current) {
-        try {
-          t.destroy(true);
-        } catch {
-          // ignore
-        }
+        destroyTextureSafe(t, true);
       }
       patternTempTexturesRef.current = [];
 

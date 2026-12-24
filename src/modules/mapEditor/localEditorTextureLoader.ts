@@ -6,6 +6,7 @@
  */
 
 import { Texture } from 'pixi.js';
+import { destroyTextureSafe } from '../../pixi/utils/safeDestroy';
 import type { EditorAssetRef } from '../../types/mapEditor';
 import type { EditorDirectoryHandleLike } from './localAssetIndexer';
 import { localThumbnailService } from './localThumbnailService';
@@ -153,11 +154,7 @@ class LocalEditorTextureLoader {
 
   private disposeEntry(entry?: CachedTextureEntry): void {
     if (!entry) return;
-    try {
-      entry.texture.destroy(true);
-    } catch {
-      // ignore
-    }
+    destroyTextureSafe(entry.texture, true);
     try {
       entry.bitmap?.close();
     } catch {

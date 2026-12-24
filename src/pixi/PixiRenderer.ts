@@ -188,7 +188,7 @@ export class PixiRenderer {
       if (this.isDestroyed) {
         try {
           if (this.app.renderer) {
-            this.app.destroy({ removeView: false }, { children: true });
+            this.app.destroy({ removeView: false, releaseGlobalResources: false }, { children: true });
           }
         } catch (e) {
           console.warn('[PixiRenderer] Limpieza tras destrucción temprana:', e);
@@ -1162,7 +1162,7 @@ export class PixiRenderer {
 
     if (this.app && this.app.renderer) {
       try {
-        this.app.destroy({ removeView: false }, { children: true });
+        this.app.destroy({ removeView: false, releaseGlobalResources: false }, { children: true });
       } catch (err) {
         console.warn('[PixiRenderer] Error durante destroy:', err);
       }
