@@ -236,14 +236,28 @@ describe('Filtro por tipo en Biblioteca y deduplicación local/nube', () => {
     expect(collapsedHtml).toContain('Audio');
     expect(collapsedHtml).not.toContain('av47_map_entradakulkatar');
 
-    // Con un filtro de tipo activo (Mapas) aunque esté plegada -> muestra directamente los mapas
-    const mapsOnlyHtml = renderToStaticMarkup(
+    // Con filtro de tipo Mapas sin búsqueda: respeta anti-spoilers de mapas hasta pulsar "Mostrar mapas"
+    const mapsHiddenHtml = renderToStaticMarkup(
       React.createElement(LibraryTab, {
         initialAssets: sampleAssets,
         initialOtherSavedGames: [],
         initialExpanded: false,
         initialSearchQuery: '',
         initialTypeFilter: 'map'
+      })
+    );
+    expect(mapsHiddenHtml).toContain('Mapas ocultos para evitar spoilers (2)');
+    expect(mapsHiddenHtml).not.toContain('av47_map_entradakulkatar');
+
+    // Con filtro Mapas y mapas revelados en la sesión -> muestra solo los mapas
+    const mapsOnlyHtml = renderToStaticMarkup(
+      React.createElement(LibraryTab, {
+        initialAssets: sampleAssets,
+        initialOtherSavedGames: [],
+        initialExpanded: false,
+        initialSearchQuery: '',
+        initialTypeFilter: 'map',
+        initialMapsRevealed: true
       })
     );
     expect(mapsOnlyHtml).toContain('av47_map_entradakulkatar');

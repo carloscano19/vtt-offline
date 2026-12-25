@@ -796,14 +796,15 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
         const isSearchOnlyPreview = baseVisibility.isSearchOnlyPreview && !hasActiveTypeFilter;
         const q = searchQuery.trim().toLowerCase();
         const matchedAssets = filterLibraryAssets(assets, typeFilter, searchQuery);
-        // En vista "Todo" sin búsqueda activa, ocultar los mapas por defecto (anti-spoilers)
+        // En vistas "Todo" y "Mapas" sin búsqueda activa, ocultar los mapas por defecto (anti-spoilers)
         // para no revelar mapas futuros ni crear URLs de miniatura hasta que se pidan explícitamente.
-        const shouldHideMapsInAllView =
-          typeFilter === 'all' && q.length === 0 && !areLibraryMapsRevealed;
-        const hiddenMapsCount = shouldHideMapsInAllView
+        const isMapCapableFilter = typeFilter === 'all' || typeFilter === 'map';
+        const shouldHideMaps =
+          isMapCapableFilter && q.length === 0 && !areLibraryMapsRevealed;
+        const hiddenMapsCount = shouldHideMaps
           ? matchedAssets.filter((a) => getAssetCleanupCategory(a.type, a.mimeType) === 'map').length
           : 0;
-        const visibleAssets = shouldHideMapsInAllView
+        const visibleAssets = shouldHideMaps
           ? matchedAssets.filter((a) => getAssetCleanupCategory(a.type, a.mimeType) !== 'map')
           : matchedAssets;
 
@@ -881,8 +882,8 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
                 </button>
               </div>
             )}
-            {!shouldHideMapsInAllView &&
-              typeFilter === 'all' &&
+            {!shouldHideMaps &&
+              isMapCapableFilter &&
               q.length === 0 &&
               typeCounts.map > 0 && (
                 <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-800/60 border border-slate-700/70 text-[10px] text-slate-300">

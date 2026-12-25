@@ -217,35 +217,66 @@ describe('Anti-spoiler del panel del máster (Biblioteca, Bestiario y listas de 
     expect(searchMapHtml).not.toContain('Torre Secreta');
     expect(searchMapHtml).not.toContain('Mapas ocultos para evitar spoilers');
 
-    // Con filtro de tipo "Mapas": aparecen los mapas
-    const mapFilterHtml = renderToStaticMarkup(
+    // Con filtro de tipo "Mapas" y SIN búsqueda: también oculta los mapas por defecto y no crea objectURL
+    createObjectUrlSpy.mockClear();
+    const mapFilterHiddenHtml = renderToStaticMarkup(
       React.createElement(LibraryTab, {
         initialAssets: assets,
         initialTypeFilter: 'map'
       })
     );
-    expect(mapFilterHtml).toContain('Cripta del Lich');
-    expect(mapFilterHtml).toContain('Torre Secreta');
-    expect(mapFilterHtml).not.toContain('Goblin Explorador');
-    expect(mapFilterHtml).not.toContain('Mapas ocultos para evitar spoilers');
+    expect(mapFilterHiddenHtml).not.toContain('Cripta del Lich');
+    expect(mapFilterHiddenHtml).not.toContain('Torre Secreta');
+    expect(mapFilterHiddenHtml).not.toContain('Goblin Explorador');
+    expect(mapFilterHiddenHtml).toContain('Mapas ocultos para evitar spoilers (2)');
+    expect(mapFilterHiddenHtml).toContain('Mostrar mapas');
+    expect(createObjectUrlSpy).not.toHaveBeenCalled();
 
-    // Al pulsar "Mostrar mapas" en esta sesión (library-maps = true): aparecen todos en vista "Todo"
-    saveMasterSectionExpanded('library-maps', true);
-    const revealedHtml = renderToStaticMarkup(
-      React.createElement(LibraryTab, { initialAssets: assets })
+    // Con filtro "Mapas" + búsqueda ("Torre"): el mapa coincidente SÍ aparece
+    createObjectUrlSpy.mockClear();
+    const mapFilterSearchHtml = renderToStaticMarkup(
+      React.createElement(LibraryTab, {
+        initialAssets: assets,
+        initialTypeFilter: 'map',
+        initialSearchQuery: 'Torre'
+      })
     );
-    expect(revealedHtml).toContain('Goblin Explorador');
-    expect(revealedHtml).toContain('Cripta del Lich');
-    expect(revealedHtml).toContain('Torre Secreta');
+    expect(mapFilterSearchHtml).toContain('Torre Secreta');
+    expect(mapFilterSearchHtml).not.toContain('Cripta del Lich');
+    expect(mapFilterSearchHtml).not.toContain('Mapas ocultos para evitar spoilers');
 
-    // Tras recargar la página (resetNonPersistentSpoilerPrefs), la biblioteca sigue desplegada
-    // pero los mapas vuelven a estar ocultos
+    // Al pulsar "Mostrar mapas" en esta sesión (library-maps = true): aparecen en "Todo" Y en "Mapas",
+    // con botón "Ocultar mapas" arriba de la lista en ambas vistas
+    saveMasterSectionExpanded('library-maps', true);
+    const revealedAllHtml = renderToStaticMarkup(
+      React.createElement(LibraryTab, { initialAssets: assets, initialTypeFilter: 'all' })
+    );
+    expect(revealedAllHtml).toContain('Goblin Explorador');
+    expect(revealedAllHtml).toContain('Cripta del Lich');
+    expect(revealedAllHtml).toContain('Torre Secreta');
+    expect(revealedAllHtml).toContain('Ocultar mapas');
+
+    const revealedMapsHtml = renderToStaticMarkup(
+      React.createElement(LibraryTab, { initialAssets: assets, initialTypeFilter: 'map' })
+    );
+    expect(revealedMapsHtml).toContain('Cripta del Lich');
+    expect(revealedMapsHtml).toContain('Torre Secreta');
+    expect(revealedMapsHtml).not.toContain('Goblin Explorador');
+    expect(revealedMapsHtml).toContain('Ocultar mapas');
+
+    // Tras recargar la página (resetNonPersistentSpoilerPrefs), vuelven a estar ocultos en "Todo" y en "Mapas"
     resetNonPersistentSpoilerPrefs();
     const afterReloadHtml = renderToStaticMarkup(
-      React.createElement(LibraryTab, { initialAssets: assets })
+      React.createElement(LibraryTab, { initialAssets: assets, initialTypeFilter: 'all' })
     );
     expect(afterReloadHtml).toContain('Goblin Explorador');
     expect(afterReloadHtml).not.toContain('Cripta del Lich');
     expect(afterReloadHtml).toContain('Mapas ocultos para evitar spoilers (2)');
+
+    const afterReloadMapsHtml = renderToStaticMarkup(
+      React.createElement(LibraryTab, { initialAssets: assets, initialTypeFilter: 'map' })
+    );
+    expect(afterReloadMapsHtml).not.toContain('Cripta del Lich');
+    expect(afterReloadMapsHtml).toContain('Mapas ocultos para evitar spoilers (2)');
   });
 });
