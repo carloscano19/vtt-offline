@@ -17,7 +17,8 @@ import {
   Undo2
 } from 'lucide-react';
 import { useUIStore } from '../../stores/useUIStore';
-import type { EditorAssetRecord } from '../../db/dexie';
+import { useGameStore } from '../../stores/useGameStore';
+import { getAsset, type EditorAssetRecord } from '../../db/dexie';
 import type {
   EditorBaseImage,
   EditorFloorTileCell,
@@ -164,7 +165,16 @@ import { MapSizeModal, MyEditorMapsModal, NewEditorMapModal } from './EditorMaps
 import { GlobalEditorSearchModal } from './GlobalEditorSearchModal';
 import { ExportDd2vttModal } from './ExportDd2vttModal';
 import { importEditorDd2vttToLibrary } from '../../modules/import/mapEditorToLibraryBridge';
-import type { RenderedDd2vttExportResult } from '../../modules/mapEditor/dd2vttExporter';
+import {
+  BOARD_MAP_UPDATED_NOTICE,
+  resolveBoardMapForEditor,
+  syncEditorMapOnReturn
+} from '../../modules/import/boardMapEditorSync';
+import {
+  getDefaultExportPixelsPerGrid,
+  renderEditorMapForDd2vttExport,
+  type RenderedDd2vttExportResult
+} from '../../modules/mapEditor/dd2vttExporter';
 import type { GlobalSearchResultItem } from '../../modules/mapEditor/globalEditorSearch';
 
 /**
@@ -187,6 +197,10 @@ export const MapEditorApp: React.FC = () => {
   const [caveRevision, setCaveRevision] = useState(0);
   const [saveState, setSaveState] = useState<'saved' | 'saving'>('saved');
   const [notice, setNotice] = useState<string | null>(null);
+  const [isReturningToBoard, setIsReturningToBoard] = useState(false);
+  const [returnExportError, setReturnExportError] = useState<string | null>(null);
+  const openedForBoardMapRef = useRef<{ editorMapId: string; boardAssetId: string } | null>(null);
+  const hasEditsSinceOpenRef = useRef(false);
 
   const [newMapModalOpen, setNewMapModalOpen] = useState(false);
   const [myMapsModalOpen, setMyMapsModalOpen] = useState(false);
@@ -523,6 +537,8 @@ export const MapEditorApp: React.FC = () => {
 
   const scheduleAutosave = useCallback(
     (nextDoc: EditorMapRecord) => {
+      hasEditsSinceOpenRef.current = true;
+      setReturnExportError(null);
       setSaveState('saving');
       if (autosaveTimerRef.current) {
         clearTimeout(autosaveTimerRef.current);
@@ -537,12 +553,43 @@ export const MapEditorApp: React.FC = () => {
     [refreshSavedMapsList]
   );
 
-  // Cargar el último mapa abierto o crear uno inicial de 30×20 a 256 px/casilla
+  // Al abrir el editor: si el mapa del tablero viene del editor (__editor_map_id), abrir directamente ese proyecto;
+  // si no, abrir el último proyecto guardado (o crear uno inicial) y avisar si había un mapa externo en el tablero.
   useEffect(() => {
     let cancelled = false;
     (async () => {
       const list = await listEditorMaps();
       if (cancelled) return;
+
+      const boardEntities = useGameStore.getState().game.entities;
+      const selectedIds = useUIStore.getState().selectedEntityIds;
+      const resolution = await resolveBoardMapForEditor({
+        entities: boardEntities,
+        selectedEntityIds: selectedIds,
+        getAssetById: (id) => getAsset(id),
+        savedEditorMaps: list
+      });
+      if (cancelled) return;
+
+      hasEditsSinceOpenRef.current = false;
+      setReturnExportError(null);
+
+      if (resolution.kind === 'editor_project') {
+        const matched = list.find((m) => m.id === resolution.editorMapId);
+        if (matched) {
+          openedForBoardMapRef.current = {
+            editorMapId: matched.id,
+            boardAssetId: resolution.boardAssetId
+          };
+          setSavedMaps(list);
+          setMapDoc(cloneEditorMapDocument(matched));
+          historyRef.current.clear();
+          setHistoryVersion((v) => v + 1);
+          return;
+        }
+      }
+
+      openedForBoardMapRef.current = null;
       if (list.length > 0) {
         setSavedMaps(list);
         setMapDoc(cloneEditorMapDocument(list[0]));
@@ -551,6 +598,9 @@ export const MapEditorApp: React.FC = () => {
         if (cancelled) return;
         setSavedMaps([created]);
         setMapDoc(created);
+      }
+      if (resolution.kind === 'external_map') {
+        setNotice(resolution.notice);
       }
       historyRef.current.clear();
       setHistoryVersion((v) => v + 1);
@@ -804,6 +854,8 @@ export const MapEditorApp: React.FC = () => {
   }) => {
     await flushAutosaveNow();
     const created = await createAndSaveEditorMap(opts);
+    hasEditsSinceOpenRef.current = false;
+    setReturnExportError(null);
     historyRef.current.clear();
     setHistoryVersion((v) => v + 1);
     clearSelections();
@@ -1019,6 +1071,8 @@ export const MapEditorApp: React.FC = () => {
     await flushAutosaveNow();
     const loaded = await getEditorMap(id);
     if (!loaded) return;
+    hasEditsSinceOpenRef.current = false;
+    setReturnExportError(null);
     historyRef.current.clear();
     setHistoryVersion((v) => v + 1);
     clearSelections();
@@ -1042,6 +1096,8 @@ export const MapEditorApp: React.FC = () => {
     await deleteEditorMap(id);
     const remaining = await refreshSavedMapsList();
     if (mapDocRef.current?.id === id) {
+      hasEditsSinceOpenRef.current = false;
+      setReturnExportError(null);
       historyRef.current.clear();
       setHistoryVersion((v) => v + 1);
       clearSelections();
@@ -2330,18 +2386,91 @@ export const MapEditorApp: React.FC = () => {
 
           <button
             type="button"
+            disabled={isReturningToBoard}
             onClick={async () => {
-              await flushAutosaveNow();
-              setMapEditorOpen(false);
+              if (isReturningToBoard) return;
+              const currentDoc = mapDocRef.current;
+              const linkedBoardAssetId =
+                currentDoc && openedForBoardMapRef.current?.editorMapId === currentDoc.id
+                  ? openedForBoardMapRef.current.boardAssetId
+                  : currentDoc?.exportedLibraryAssetId &&
+                      useGameStore
+                        .getState()
+                        .game.entities.some(
+                          (e) =>
+                            e.type === 'map' &&
+                            e.assetId === currentDoc.exportedLibraryAssetId
+                        )
+                    ? currentDoc.exportedLibraryAssetId
+                    : null;
+
+              setIsReturningToBoard(true);
+              setReturnExportError(null);
+              try {
+                const res = await syncEditorMapOnReturn({
+                  mapDoc: currentDoc,
+                  linkedBoardAssetId,
+                  hasEditsSinceOpen: hasEditsSinceOpenRef.current,
+                  flushAutosave: () => flushAutosaveNow(currentDoc),
+                  renderExport: (doc) =>
+                    renderEditorMapForDd2vttExport(doc, {
+                      exportPixelsPerGrid: getDefaultExportPixelsPerGrid(doc),
+                      folderHandles,
+                      layerVisibility,
+                      cropToContent: false
+                    }),
+                  importToLibrary: (args) => importEditorDd2vttToLibrary(args)
+                });
+
+                if (res.status === 'updated') {
+                  hasEditsSinceOpenRef.current = false;
+                  useUIStore
+                    .getState()
+                    .addToast(BOARD_MAP_UPDATED_NOTICE, 'success', 3500);
+                  setMapEditorOpen(false);
+                } else if (res.status === 'no_changes') {
+                  setMapEditorOpen(false);
+                } else {
+                  setReturnExportError(res.message);
+                }
+              } finally {
+                setIsReturningToBoard(false);
+              }
             }}
-            title="Volver al tablero (si hay un indexado activo, continuará en segundo plano)"
-            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-xs font-semibold text-white flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+            title="Volver al tablero (si editaste el mapa del tablero, se actualizará automáticamente)"
+            className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-60 border border-slate-600 text-xs font-semibold text-white flex items-center gap-1 transition-colors cursor-pointer shrink-0"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Volver</span>
+            {isReturningToBoard ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <ArrowLeft className="w-3.5 h-3.5" />
+            )}
+            <span>{isReturningToBoard ? 'Actualizando…' : 'Volver'}</span>
           </button>
         </div>
       </header>
+
+      {/* Aviso de error al sincronizar al volver: el proyecto ya está guardado y el tablero no se tocó */}
+      {returnExportError && (
+        <div
+          role="alert"
+          className="fixed top-14 left-1/2 -translate-x-1/2 z-[80] px-3.5 py-2 rounded-lg bg-rose-950/95 border border-rose-500/70 text-xs text-rose-100 shadow-2xl flex items-center gap-3 max-w-[92vw]"
+        >
+          <span>
+            No se pudo actualizar el mapa en el tablero ({returnExportError}). Tu proyecto está guardado.
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setReturnExportError(null);
+              setMapEditorOpen(false);
+            }}
+            className="px-2 py-1 rounded bg-rose-700 hover:bg-rose-600 text-white font-semibold shrink-0 cursor-pointer"
+          >
+            Volver sin cambios
+          </button>
+        </div>
+      )}
 
       {/* Aviso breve flotante */}
       {notice && (
@@ -2764,6 +2893,9 @@ export const MapEditorApp: React.FC = () => {
             });
             if (res.status === 'conflict') {
               return { status: 'conflict' as const, existingName: res.existingName };
+            }
+            if (res.replaced) {
+              hasEditsSinceOpenRef.current = false;
             }
             if (mapDoc.exportedLibraryAssetId !== res.assetId) {
               setMapDoc((prev) =>

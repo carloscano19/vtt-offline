@@ -291,6 +291,7 @@ export async function importEditorDd2vttToLibrary(params: {
   }
 
   // Si estamos reemplazando un mapa que ya está colocado en el tablero abierto, actualizar su mapData y escala in-place
+  // usando prepareBoardEntitiesForPlacedMap para deduplicar tejados y limpiar copias previas sin tocar tokens/luces/paredes.
   if (isReplace) {
     try {
       const store = useGameStore.getState();
@@ -301,14 +302,45 @@ export async function importEditorDd2vttToLibrary(params: {
         (e) => e.type === 'map' && e.assetId === asset.id
       );
       for (const boardMap of boardMaps) {
-        store.updateEntity(boardMap.id, {
+        const prevRoofsById = new Map(
+          (boardMap.mapData?.roofs || []).map((r) => [r.id, r])
+        );
+        const mergedRoofs = mapDataWithRoofAssets.roofs?.map((r) => {
+          const prev = prevRoofsById.get(r.id);
+          if (!prev) return r;
+          return {
+            ...r,
+            ...(prev.manualHidden !== undefined ? { manualHidden: prev.manualHidden } : {}),
+            ...(prev.playerVisibility !== undefined
+              ? { playerVisibility: prev.playerVisibility }
+              : {})
+          };
+        });
+        const candidateMapEntity: Entity = {
+          ...boardMap,
           name: finalName,
           scaleX: nextScale,
           scaleY: nextScale,
           mapData: {
             ...mapDataWithRoofAssets,
+            ...(mergedRoofs ? { roofs: mergedRoofs } : {}),
             portals: []
           }
+        };
+        const prepared = prepareBoardEntitiesForPlacedMap({
+          existingEntities: store.game.entities.filter((e) => e.id !== boardMap.id),
+          newMapEntity: candidateMapEntity,
+          placedAsset: asset,
+          allAssets: existingAssets
+        });
+        for (const cleaned of prepared.cleanedExistingMapUpdates) {
+          store.updateEntity(cleaned.id, { mapData: cleaned.mapData });
+        }
+        store.updateEntity(boardMap.id, {
+          name: prepared.newMapEntity.name,
+          scaleX: prepared.newMapEntity.scaleX,
+          scaleY: prepared.newMapEntity.scaleY,
+          mapData: prepared.newMapEntity.mapData
         });
       }
     } catch {
