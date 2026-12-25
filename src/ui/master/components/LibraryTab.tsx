@@ -120,6 +120,8 @@ export interface LibraryTabProps {
   initialSearchQuery?: string;
   /** Opcional (útil para tests SSR): filtro por tipo inicial. */
   initialTypeFilter?: LibraryTypeFilter;
+  /** Opcional (útil para tests SSR): forzar si los mapas están revelados en vista "Todo". */
+  initialMapsRevealed?: boolean;
 }
 
 export const LibraryTab: React.FC<LibraryTabProps> = ({
@@ -127,7 +129,8 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
   initialOtherSavedGames,
   initialExpanded,
   initialSearchQuery,
-  initialTypeFilter
+  initialTypeFilter,
+  initialMapsRevealed
 }) => {
   const [assets, setAssets] = useState<AssetItem[]>(() => initialAssets ?? []);
   const [otherSavedGames, setOtherSavedGames] = useState<
@@ -142,6 +145,14 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
   );
   const toggleLibraryExpanded = (next: boolean) => {
     setIsLibraryExpanded(saveMasterSectionExpanded('library', next));
+  };
+  const [areLibraryMapsRevealed, setAreLibraryMapsRevealed] = useState<boolean>(() =>
+    typeof initialMapsRevealed === 'boolean'
+      ? initialMapsRevealed
+      : loadMasterSectionExpanded('library-maps')
+  );
+  const toggleLibraryMapsRevealed = (next: boolean) => {
+    setAreLibraryMapsRevealed(saveMasterSectionExpanded('library-maps', next));
   };
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
@@ -784,7 +795,17 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
         const showItems = baseVisibility.showItems || hasActiveTypeFilter;
         const isSearchOnlyPreview = baseVisibility.isSearchOnlyPreview && !hasActiveTypeFilter;
         const q = searchQuery.trim().toLowerCase();
-        const visibleAssets = filterLibraryAssets(assets, typeFilter, searchQuery);
+        const matchedAssets = filterLibraryAssets(assets, typeFilter, searchQuery);
+        // En vista "Todo" sin búsqueda activa, ocultar los mapas por defecto (anti-spoilers)
+        // para no revelar mapas futuros ni crear URLs de miniatura hasta que se pidan explícitamente.
+        const shouldHideMapsInAllView =
+          typeFilter === 'all' && q.length === 0 && !areLibraryMapsRevealed;
+        const hiddenMapsCount = shouldHideMapsInAllView
+          ? matchedAssets.filter((a) => getAssetCleanupCategory(a.type, a.mimeType) === 'map').length
+          : 0;
+        const visibleAssets = shouldHideMapsInAllView
+          ? matchedAssets.filter((a) => getAssetCleanupCategory(a.type, a.mimeType) !== 'map')
+          : matchedAssets;
 
         if (!showItems) {
           return (
@@ -809,7 +830,7 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
           );
         }
 
-        if (visibleAssets.length === 0) {
+        if (visibleAssets.length === 0 && hiddenMapsCount === 0) {
           const activeFilterLabel =
             LIBRARY_TYPE_FILTER_OPTIONS.find((o) => o.id === typeFilter)?.label || '';
           return (
@@ -846,6 +867,38 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
                 </button>
               </div>
             )}
+            {hiddenMapsCount > 0 && (
+              <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-slate-800/75 border border-slate-700/80 text-[11px] text-slate-300">
+                <span className="text-slate-400">
+                  Mapas ocultos para evitar spoilers ({hiddenMapsCount})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => toggleLibraryMapsRevealed(true)}
+                  className="px-2 py-1 rounded bg-sky-700/80 hover:bg-sky-600 text-white text-[11px] font-semibold border border-sky-500/60 cursor-pointer shrink-0 transition-colors"
+                >
+                  Mostrar mapas
+                </button>
+              </div>
+            )}
+            {!shouldHideMapsInAllView &&
+              typeFilter === 'all' &&
+              q.length === 0 &&
+              typeCounts.map > 0 && (
+                <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-800/60 border border-slate-700/70 text-[10px] text-slate-300">
+                  <span className="text-slate-400">
+                    Mapas visibles en esta sesión ({typeCounts.map})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => toggleLibraryMapsRevealed(false)}
+                    className="text-sky-300 hover:text-sky-200 font-semibold cursor-pointer shrink-0"
+                  >
+                    Ocultar mapas
+                  </button>
+                </div>
+              )}
+            {visibleAssets.length > 0 && (
             <div className="grid grid-cols-2 gap-2">
               {visibleAssets.map((asset) => {
             const isAudio = asset.type === 'audio';
@@ -1084,6 +1137,7 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
             );
           })}
             </div>
+            )}
           </div>
         );
       })()}
