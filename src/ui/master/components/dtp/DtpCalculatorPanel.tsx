@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   BookOpen,
+  ChevronDown,
+  ChevronRight,
   Eye,
   EyeOff,
   Plus,
@@ -282,6 +284,23 @@ export function resolveActiveBestiaryMonster(params: {
   );
 }
 
+/**
+ * Detecta si una línea de `attacker.dtp.actions` es un título de sección
+ * (sin ataque utilizable, en mayúsculas y sin dos puntos, p. ej. "TÁCTICA Y ATAQUE BÁSICO",
+ * "HABILIDADES ESPECIALES", "ANTES DE CAER").
+ */
+export function isMonsterActionSectionHeading(
+  line: string,
+  parsed: ParsedMonsterActionAttack | null = parseMonsterActionAttack(line)
+): boolean {
+  if (parsed !== null) return false;
+  const trimmed = (line || '').trim();
+  if (!trimmed || trimmed.includes(':')) return false;
+  const letters = trimmed.replace(/[^A-Za-zÁÉÍÓÚÜÑáéíóúüñ]/g, '');
+  if (letters.length < 3) return false;
+  return trimmed === trimmed.toLocaleUpperCase('es');
+}
+
 export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMode = false }) => {
   const entities = useGameStore((s) => s.game.entities);
   const gridSize = useGameStore((s) => s.game.grid.size || 70);
@@ -303,6 +322,8 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   const selectedEntityIds = useUIStore((s) => s.selectedEntityIds);
   const selectEntity = useUIStore((s) => s.selectEntity);
   const setHoveredDtpEntityId = useUIStore((s) => s.setHoveredDtpEntityId);
+  const dtpActionsExpanded = useUIStore((s) => s.dtpActionsExpanded);
+  const setDtpActionsExpanded = useUIStore((s) => s.setDtpActionsExpanded);
   const addToast = useUIStore((s) => s.addToast);
 
   const tokens = useMemo(
@@ -1417,56 +1438,6 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
                 )}
               </div>
             )}
-
-            {/* Acciones del atacante: SIEMPRE todas las acciones completas con el mismo formato de tarjeta */}
-            {attacker?.dtp?.actions && attacker.dtp.actions.length > 0 && (
-              <div className="bg-amber-950/30 border border-amber-700/40 rounded-lg p-2 text-[11px] text-amber-100/90 space-y-1.5">
-                <div className="font-semibold text-amber-300 flex items-center gap-1.5">
-                  <BookOpen className="w-3.5 h-3.5" />
-                  <span>Acciones de {attackerDisplayName}</span>
-                </div>
-                <div className="space-y-1.5">
-                  {attacker.dtp.actions.map((act, idx) => {
-                    const parsed = parseMonsterActionAttack(act);
-                    const isActiveAction = activeActionIndex === idx;
-                    const tableLabel = parsed?.tableKey
-                      ? TABLE_META[parsed.tableKey].shortName
-                      : null;
-                    return (
-                      <div
-                        key={idx}
-                        data-action-card={idx}
-                        className={`w-full px-2.5 py-2 rounded-md border transition-colors flex items-start justify-between gap-2 ${
-                          isActiveAction
-                            ? 'bg-emerald-900/45 border-emerald-400 text-white'
-                            : 'bg-slate-900/85 border-amber-700/40 text-slate-100'
-                        }`}
-                      >
-                        <p className="leading-snug flex-1 min-w-0">{act}</p>
-                        {parsed && (
-                          <button
-                            type="button"
-                            onClick={() => handleApplyMonsterAction(parsed, idx)}
-                            className={`px-2 py-1 rounded text-[10px] font-bold font-mono shrink-0 transition-colors cursor-pointer ${
-                              isActiveAction
-                                ? 'bg-emerald-500 text-slate-950'
-                                : 'bg-emerald-700/85 hover:bg-emerald-600 text-white'
-                            }`}
-                            title={
-                              tableLabel
-                                ? `Rellenar B1 con ${parsed.stat} y cambiar tabla a ${tableLabel}`
-                                : `Rellenar B1 con ${parsed.stat} (mantiene la tabla actual)`
-                            }
-                          >
-                            Usar ({parsed.stat} {parsed.bonus >= 0 ? `+${parsed.bonus}` : parsed.bonus})
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
           </div>
 
           {/* Tipo de ataque y armadura del defensor */}
@@ -2239,6 +2210,94 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
               </>
             )}
           </div>
+
+          {/* Acciones del atacante: al final (después del resultado y sonido), plegada por defecto */}
+          {attacker?.dtp?.actions && attacker.dtp.actions.length > 0 && (() => {
+            const items = attacker.dtp.actions.map((act, idx) => {
+              const parsed = parseMonsterActionAttack(act);
+              const isHeading = isMonsterActionSectionHeading(act, parsed);
+              return { act, idx, parsed, isHeading };
+            });
+            const actionCount =
+              items.filter((it) => !it.isHeading).length || items.length;
+            return (
+              <div
+                className="bg-amber-950/30 border border-amber-700/40 rounded-lg p-2 text-[11px] text-amber-100/90 space-y-1.5"
+                data-testid="attacker-actions-section"
+              >
+                <button
+                  type="button"
+                  onClick={() => setDtpActionsExpanded(!dtpActionsExpanded)}
+                  aria-expanded={dtpActionsExpanded}
+                  className="w-full font-semibold text-amber-300 hover:text-amber-200 flex items-center justify-between gap-1.5 cursor-pointer text-left"
+                >
+                  <span className="flex items-center gap-1.5 min-w-0 truncate">
+                    <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      Acciones de {attackerDisplayName} ({actionCount})
+                    </span>
+                  </span>
+                  {dtpActionsExpanded ? (
+                    <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                </button>
+                {dtpActionsExpanded && (
+                  <div className="space-y-1.5 pt-1">
+                    {items.map(({ act, idx, parsed, isHeading }) => {
+                      if (isHeading) {
+                        return (
+                          <div
+                            key={idx}
+                            data-action-heading={idx}
+                            className="text-[10px] font-bold uppercase tracking-wider text-amber-300/80 pt-1.5 pb-0.5 first:pt-0"
+                          >
+                            {act}
+                          </div>
+                        );
+                      }
+                      const isActiveAction = activeActionIndex === idx;
+                      const tableLabel = parsed?.tableKey
+                        ? TABLE_META[parsed.tableKey].shortName
+                        : null;
+                      return (
+                        <div
+                          key={idx}
+                          data-action-card={idx}
+                          className={`w-full px-2.5 py-2 rounded-md border transition-colors flex items-start justify-between gap-2 ${
+                            isActiveAction
+                              ? 'bg-emerald-900/45 border-emerald-400 text-white'
+                              : 'bg-slate-900/85 border-amber-700/40 text-slate-100'
+                          }`}
+                        >
+                          <p className="leading-snug flex-1 min-w-0">{act}</p>
+                          {parsed && (
+                            <button
+                              type="button"
+                              onClick={() => handleApplyMonsterAction(parsed, idx)}
+                              className={`px-2 py-1 rounded text-[10px] font-bold font-mono shrink-0 transition-colors cursor-pointer ${
+                                isActiveAction
+                                  ? 'bg-emerald-500 text-slate-950'
+                                  : 'bg-emerald-700/85 hover:bg-emerald-600 text-white'
+                              }`}
+                              title={
+                                tableLabel
+                                  ? `Rellenar B1 con ${parsed.stat} y cambiar tabla a ${tableLabel}`
+                                  : `Rellenar B1 con ${parsed.stat} (mantiene la tabla actual)`
+                              }
+                            >
+                              Usar ({parsed.stat} {parsed.bonus >= 0 ? `+${parsed.bonus}` : parsed.bonus})
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
         );
       })()}

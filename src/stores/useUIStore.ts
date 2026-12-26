@@ -117,6 +117,8 @@ interface UIStoreState {
   dtpCalculatorOpen: boolean;
   dtpCalculatorModalOpen: boolean;
   dtpCalculatorModalTemporarilyHidden: boolean;
+  /** Estado plegado/desplegado de "Acciones de {atacante}" en la calculadora D100 (solo en memoria de sesión). */
+  dtpActionsExpanded: boolean;
   attackAnimTargeting: {
     attackerId: string;
     type: AttackAnimationType;
@@ -206,6 +208,7 @@ interface UIStoreState {
   setDtpPanelWidth: (width: number) => void;
   setDtpCalculatorOpen: (open: boolean) => void;
   setDtpCalculatorModalOpen: (open: boolean) => void;
+  setDtpActionsExpanded: (open: boolean) => void;
   temporarilyHideDtpCalculatorModal: (durationMs: number) => void;
   restoreDtpCalculatorModal: () => void;
   startAttackAnimTargeting: (
@@ -268,6 +271,7 @@ export const useUIStore = create<UIStoreState>((set) => ({
   dtpCalculatorOpen: true,
   dtpCalculatorModalOpen: false,
   dtpCalculatorModalTemporarilyHidden: false,
+  dtpActionsExpanded: false,
   attackAnimTargeting: null,
   dtpToolTab: 'attack',
   dtpAttackerId: null,
@@ -462,6 +466,7 @@ export const useUIStore = create<UIStoreState>((set) => ({
       dtpCalculatorModalOpen: open,
       dtpCalculatorModalTemporarilyHidden: open ? false : false
     }),
+  setDtpActionsExpanded: (open) => set({ dtpActionsExpanded: Boolean(open) }),
   temporarilyHideDtpCalculatorModal: (durationMs) => {
     if (dtpModalTempHideTimer !== null) {
       clearTimeout(dtpModalTempHideTimer);
