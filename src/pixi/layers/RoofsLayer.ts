@@ -282,12 +282,19 @@ export function isPointInsideRoofContour(
 }
 
 /**
- * Comprueba si una entidad es una ficha de jugador (PJ), compatible con `'jugador'` y el legado `'pj'`.
+ * Comprueba si una entidad es una ficha de jugador (PJ) activa a efectos de tejados,
+ * compatible con `'jugador'` y el legado `'pj'`.
+ * Un PJ oculto a los jugadores (`visibleToPlayers === false`) o con la visión apagada
+ * (`vision?.active === false`) NO cuenta para abrir tejados automáticamente ni para
+ * recortar la máscara de visión del tejado (evita spoilers en TV y remotos).
  */
 export function isPlayerTokenForRoof(entity: Entity): boolean {
   if (entity.type !== 'token') return false;
   const side = (entity as { side?: string }).side;
-  return side === 'jugador' || side === 'pj';
+  if (side !== 'jugador' && side !== 'pj') return false;
+  if (entity.visibleToPlayers === false) return false;
+  if (entity.vision?.active === false) return false;
+  return true;
 }
 
 function worldPointToMapLocal(mapEntity: Entity, pt: Point2D): Point2D {

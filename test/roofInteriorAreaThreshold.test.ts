@@ -297,4 +297,85 @@ describe('Tejados: agujero por puerta/ventana abierta en vez de ocultar el tejad
     // Esquina en ángulo muerto para ambos ((430, 850)) mantiene el tejado
     expect(isPointInMulti(430, 850, mask.visibleMask)).toBe(true);
   });
+
+  it('(g) Anti-spoiler: PJ oculto (visibleToPlayers: false) o con visión apagada (vision.active: false) NO levanta el tejado; modos manuales siguen mandando', () => {
+    const { mapEntity, roof } = buildHouseScenario({
+      doorOpen: false,
+      pjs: []
+    });
+
+    const basePjInside: Entity = {
+      id: 'pj-active',
+      type: 'token',
+      name: 'PJ Activo',
+      side: 'jugador',
+      x: 650,
+      y: 650,
+      rotation: 0,
+      scaleX: 1,
+      scaleY: 1,
+      zIndex: 10,
+      visibleToPlayers: true,
+      locked: false,
+      vision: {
+        active: true,
+        brightRangeInSquares: 6,
+        dimRangeInSquares: 2,
+        hardness: 0.5,
+        shape: 'circle',
+        illuminates: true
+      }
+    };
+
+    const hiddenPjInside: Entity = {
+      ...basePjInside,
+      id: 'pj-hidden',
+      name: 'PJ Oculto',
+      visibleToPlayers: false
+    };
+
+    const blindPjInside: Entity = {
+      ...basePjInside,
+      id: 'pj-blind',
+      name: 'PJ Sin Visión',
+      vision: {
+        ...basePjInside.vision!,
+        active: false
+      }
+    };
+
+    // 1. PJ visible con visión activa → abre el tejado
+    expect(isRoofHiddenForEntities(mapEntity, roof, [mapEntity, basePjInside], undefined, GRID, 'auto')).toBe(true);
+
+    // 2. PJ con visibleToPlayers: false → NO abre el tejado
+    expect(isRoofHiddenForEntities(mapEntity, roof, [mapEntity, hiddenPjInside], undefined, GRID, 'auto')).toBe(false);
+
+    // 3. PJ con vision.active: false → NO abre el tejado
+    expect(isRoofHiddenForEntities(mapEntity, roof, [mapEntity, blindPjInside], undefined, GRID, 'auto')).toBe(false);
+
+    // 4. Dos PJ dentro (uno apagado y otro activo) → abre el tejado
+    expect(
+      isRoofHiddenForEntities(mapEntity, roof, [mapEntity, hiddenPjInside, blindPjInside, basePjInside], undefined, GRID, 'auto')
+    ).toBe(true);
+
+    // 5. Modos manuales y globales siguen mandando exactamente igual
+    expect(
+      isRoofHiddenForEntities(mapEntity, { ...roof, manualHidden: true }, [mapEntity, hiddenPjInside], undefined, GRID, 'auto')
+    ).toBe(true);
+    expect(
+      isRoofHiddenForEntities(mapEntity, { ...roof, playerVisibility: 'revealed_always' }, [mapEntity, hiddenPjInside], undefined, GRID, 'auto')
+    ).toBe(true);
+    expect(
+      isRoofHiddenForEntities(mapEntity, { ...roof, playerVisibility: 'revealed_fog' }, [mapEntity, blindPjInside], undefined, GRID, 'auto')
+    ).toBe(true);
+    expect(
+      isRoofHiddenForEntities(mapEntity, { ...roof, playerVisibility: 'always_covered' }, [mapEntity, basePjInside], undefined, GRID, 'auto')
+    ).toBe(false);
+    expect(
+      isRoofHiddenForEntities(mapEntity, roof, [mapEntity, hiddenPjInside], undefined, GRID, 'hide_all')
+    ).toBe(true);
+    expect(
+      isRoofHiddenForEntities(mapEntity, roof, [mapEntity, basePjInside], undefined, GRID, 'show_all')
+    ).toBe(false);
+  });
 });

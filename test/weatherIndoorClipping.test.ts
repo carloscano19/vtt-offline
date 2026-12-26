@@ -95,6 +95,15 @@ describe('CAMBIO 1 — Clima excluido en interiores con techo abierto', () => {
       HOUSE_B
     ]);
     expect(collectOpenRoofWorldPolygons([mapWithACovered, pjInsideA], 'auto', true)).toHaveLength(0);
+
+    // Si el PJ dentro de Casa A está oculto o con visión apagada, Casa A sigue cerrada y el clima la cubre
+    const hiddenPjInsideA: Entity = { ...pjInsideA, visibleToPlayers: false };
+    const blindPjInsideA: Entity = {
+      ...pjInsideA,
+      vision: { active: false, brightRangeInSquares: 6, dimRangeInSquares: 2, hardness: 0.5, shape: 'circle', illuminates: true }
+    };
+    expect(collectOpenRoofWorldPolygons([map, hiddenPjInsideA], 'auto', true)).toHaveLength(0);
+    expect(collectOpenRoofWorldPolygons([map, blindPjInsideA], 'auto', true)).toHaveLength(0);
   });
 
   it('respeta mapas ocultos (visibleToPlayers: false) y posición/escala/rotación del mapa', () => {
