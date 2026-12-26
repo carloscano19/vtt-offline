@@ -1,6 +1,7 @@
 import { db } from '../db/dexie';
 import { supabase } from '../modules/supabase/supabaseClient';
 import { authManager } from '../modules/auth/authManager';
+import { tokenFootprintRegistry } from '../pixi/utils/tokenFootprintRegistry';
 
 /**
  * Persiste las dimensiones naturales de un asset en la base de datos local Dexie
@@ -12,6 +13,7 @@ export async function persistAssetDimensions(
   width: number,
   height: number
 ): Promise<void> {
+  tokenFootprintRegistry.setAssetDimensions(assetId, width, height);
   try {
     await db.assets.update(assetId, { width, height });
     if (supabase && authManager.isAuthenticated()) {

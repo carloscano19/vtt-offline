@@ -7,6 +7,7 @@ import { isPointInMultiPolygon } from '../../modules/vision/fogRegions';
 import { getFrameTextureForTime, AnimatedGifData } from '../../modules/media/gifDecoder';
 import { videoManager } from '../../modules/media/videoManager';
 import { ShowAnimationController } from '../utils/showAnimation';
+import { tokenFootprintRegistry } from '../utils/tokenFootprintRegistry';
 
 /**
  * Comprueba si un punto (x, y) está dentro de un polígono 2D (Ray-casting point in polygon)
@@ -380,6 +381,7 @@ export class TokensLayer extends Container {
             container.destroy({ children: true });
             this.containerMap.delete(id);
             this.statusTintMap.delete(id);
+            tokenFootprintRegistry.deleteEntityFootprint(id);
           }
           this.destroyStatusOverlay(id);
           this.fadeMap.delete(id);
@@ -640,6 +642,7 @@ export class TokensLayer extends Container {
         this.containerMap.delete(id);
         this.statusTintMap.delete(id);
         this.attackRecoilMap.delete(id);
+        tokenFootprintRegistry.deleteEntityFootprint(id);
         this.destroyStatusOverlay(id);
         this.fadeMap.delete(id);
         this.showAnimCtrl.stop(id);
@@ -664,6 +667,24 @@ export class TokensLayer extends Container {
     const invSy = 1 / sy;
     const cameraZoom = this.cameraZoom > 0 ? this.cameraZoom : 1.0;
     const gridSize = this.gridSize > 0 ? this.gridSize : 70;
+
+    if (entity.type === 'token' && sprite.texture && sprite.texture !== Texture.EMPTY) {
+      const baseW = sprite.width;
+      const baseH = sprite.height;
+      if (baseW > 0 && baseH > 0) {
+        tokenFootprintRegistry.setEntityFootprint(entity.id, {
+          width: baseW * sx,
+          height: baseH * sy,
+          baseWidth: baseW,
+          baseHeight: baseH,
+          scaleX: entity.scaleX,
+          scaleY: entity.scaleY
+        });
+        if (entity.assetId) {
+          tokenFootprintRegistry.setAssetDimensions(entity.assetId, baseW, baseH);
+        }
+      }
+    }
 
     ring.clear();
     const radius = Math.max(25, (sprite.width || 50) / 2);

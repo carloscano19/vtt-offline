@@ -4,6 +4,7 @@ import { attachBoardWebGLContextListeners } from './utils/webglContextRecovery';
 import { useGameStore } from '../stores/useGameStore';
 import { useUIStore } from '../stores/useUIStore';
 import { screenToWorld, worldToScreen, snapPointToGrid, snapPointToGridOrMidpoint, snapEntityCenterToGrid, computeTokenArrowStep, localToWorld, worldToLocal } from './utils/coordinates';
+import { tokenFootprintRegistry } from './utils/tokenFootprintRegistry';
 import { findEntityAtPosition } from './utils/hitTesting';
 import { snapDoorRotation, snapDoorMovement, snapDoorLength } from './utils/doorSnapping';
 import { Entity, Point2D, recalculateDoorEndpoints, rotateDoorAroundHinge, getDefaultSnapToGrid, DEFAULT_STATUS_DESCRIPTIONS } from '../types/entity';
@@ -2491,10 +2492,14 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
         }
         const maxDim = Math.max(assetW || 70, assetH || 70);
         scale = maxDim > 0 ? currentGridSize / maxDim : 1;
+        if (assetW && assetH) {
+          tokenFootprintRegistry.setAssetDimensions(asset.id, assetW, assetH);
+        }
         const snappedDrop = snapEntityCenterToGrid(
           worldPos,
-          { type: 'token', scaleX: 1, scaleY: 1 },
-          currentGridSize
+          { type: 'token', assetId: asset.id, scaleX: scale, scaleY: scale },
+          currentGridSize,
+          { sizeInCells: 1 }
         );
         finalX = snappedDrop.x;
         finalY = snappedDrop.y;

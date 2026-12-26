@@ -1,4 +1,5 @@
 import Dexie, { type Table } from 'dexie';
+import { tokenFootprintRegistry } from '../pixi/utils/tokenFootprintRegistry';
 import { AssetItem, GameState } from '../types/game';
 import { isInternalMetadataTag } from '../modules/sync/assetProtection';
 import {
@@ -339,7 +340,11 @@ export async function saveAsset(
 }
 
 export async function getAsset(id: string): Promise<AssetItem | undefined> {
-  return await db.assets.get(id);
+  const asset = await db.assets.get(id);
+  if (asset && typeof asset.width === 'number' && typeof asset.height === 'number' && asset.width > 0 && asset.height > 0) {
+    tokenFootprintRegistry.setAssetDimensions(asset.id, asset.width, asset.height);
+  }
+  return asset;
 }
 
 export async function getAllAssets(): Promise<AssetItem[]> {

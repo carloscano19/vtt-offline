@@ -39,6 +39,7 @@ import { PlayerCharactersSection } from './PlayerCharactersSection';
 import { getMediaDimensions, persistAssetDimensions } from '../../../utils/mediaDimensions';
 import { cleanTokenName } from '../../../utils/tokenName';
 import { snapEntityCenterToGrid } from '../../../pixi/utils/coordinates';
+import { tokenFootprintRegistry } from '../../../pixi/utils/tokenFootprintRegistry';
 import { findBestiaryMatchForTokenName, loadBestiary } from '../../../modules/dtp/bestiaryService';
 import { useUIStore } from '../../../stores/useUIStore';
 import { shouldTrimAsset, trimTokenImage } from '../../../utils/tokenImageTrimmer';
@@ -365,10 +366,14 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
       }
       const maxDim = Math.max(assetW || 70, assetH || 70);
       scale = maxDim > 0 ? currentGridSize / maxDim : 1;
+      if (assetW && assetH) {
+        tokenFootprintRegistry.setAssetDimensions(asset.id, assetW, assetH);
+      }
       const snappedPos = snapEntityCenterToGrid(
         { x: game.masterCamera.x, y: game.masterCamera.y },
-        { type: 'token', scaleX: 1, scaleY: 1 },
-        currentGridSize
+        { type: 'token', assetId: asset.id, scaleX: scale, scaleY: scale },
+        currentGridSize,
+        { sizeInCells: 1 }
       );
       posX = snappedPos.x;
       posY = snappedPos.y;

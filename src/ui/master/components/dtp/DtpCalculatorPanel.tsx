@@ -80,6 +80,7 @@ import {
 } from '../../../../modules/dtp/statusModifiers';
 import { cleanTokenName, resolveTokenDisplayName } from '../../../../utils/tokenName';
 import { snapEntityCenterToGrid } from '../../../../pixi/utils/coordinates';
+import { tokenFootprintRegistry } from '../../../../pixi/utils/tokenFootprintRegistry';
 import { getAllAssets, getAsset } from '../../../../db/dexie';
 import { DeathCinematicPopover } from '../DeathCinematicPopover';
 import { DtpTokenSheetEditor } from './DtpTokenSheetEditor';
@@ -957,7 +958,8 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     const basePos = snapEntityCenterToGrid(
       { x: masterCamera.x, y: masterCamera.y },
       { type: 'token', scaleX: 1, scaleY: 1 },
-      gridSize
+      gridSize,
+      { sizeInCells: 1 }
     );
     const baseX = basePos.x;
     const baseY = basePos.y;
@@ -1007,6 +1009,9 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
               } catch {
                 // ignore
               }
+            }
+            if (width && height) {
+              tokenFootprintRegistry.setAssetDimensions(imgRes.assetId, width, height);
             }
             const patch = buildBestiaryTokenImagePatch({
               currentEntity: current,

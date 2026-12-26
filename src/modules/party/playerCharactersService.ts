@@ -20,6 +20,7 @@ import {
 } from '../dtp/tokenDtpHelpers';
 import { getMediaDimensions, persistAssetDimensions } from '../../utils/mediaDimensions';
 import { snapEntityCenterToGrid } from '../../pixi/utils/coordinates';
+import { tokenFootprintRegistry } from '../../pixi/utils/tokenFootprintRegistry';
 
 export type PlayerCharacterTemplate = PlayerCharacterTemplateRecord;
 
@@ -489,13 +490,22 @@ export function createTokenEntityFromPlayerTemplate(
   const maxDim = Math.max(assetW, assetH);
   const scale = maxDim > 0 ? (sizeInCells * safeGrid) / maxDim : 1;
 
+  if (tpl.assetId && options?.assetDimensions?.width && options?.assetDimensions?.height) {
+    tokenFootprintRegistry.setAssetDimensions(
+      tpl.assetId,
+      options.assetDimensions.width,
+      options.assetDimensions.height
+    );
+  }
+
   let finalX = pos.x;
   let finalY = pos.y;
   if (options?.snapToGridCellCenter) {
     const snapped = snapEntityCenterToGrid(
       pos,
-      { type: 'token', scaleX: sizeInCells, scaleY: sizeInCells },
-      safeGrid
+      { type: 'token', assetId: tpl.assetId, scaleX: scale, scaleY: scale },
+      safeGrid,
+      { sizeInCells }
     );
     finalX = snapped.x;
     finalY = snapped.y;
