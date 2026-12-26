@@ -1,5 +1,6 @@
 import { Container, Graphics } from 'pixi.js';
 import type { WeatherConfig, CameraState, WeatherType, ExploredMultiPolygon } from '../../types/game';
+import type { Point2D } from '../../types/entity';
 import {
   computeWeatherParticleCount,
   isWeatherActive,
@@ -7,6 +8,8 @@ import {
   type WeatherPerformanceTier
 } from '../../modules/weather/weatherConfig';
 import { exploredSignature } from '../../modules/vision/fogMemory';
+import { safeClip } from '../../modules/vision/safeClip';
+import { openRoofPolygonsSignature } from './RoofsLayer';
 import { sfxManager } from '../../modules/audio/sfxManager';
 import { BUILTIN_SFX_LIST } from '../../modules/audio/sfxCatalog';
 
@@ -18,6 +21,35 @@ export interface WeatherFogClipOptions {
   /** Región explorada acumulada (solo se incluye si rememberExplored = true). */
   exploredRegion?: ExploredMultiPolygon;
   rememberExplored?: boolean;
+  /** Polígonos en coordenadas del mundo donde NO debe dibujarse clima (techos abiertos/ocultos). */
+  excludedWorldPolygons?: readonly Point2D[][];
+}
+
+function isPointInPoint2DPoly(x: number, y: number, poly: readonly Point2D[]): boolean {
+  if (!poly || poly.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x;
+    const yi = poly[i].y;
+    const xj = poly[j].x;
+    const yj = poly[j].y;
+    const intersect =
+      yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function worldPolysToMulti(polys: readonly Point2D[][]): ExploredMultiPolygon {
+  const out: ExploredMultiPolygon = [];
+  for (let i = 0; i < polys.length; i++) {
+    const p = polys[i];
+    if (!p || p.length < 3) continue;
+    const ring: [number, number][] = p.map((pt) => [pt.x, pt.y]);
+    ring.push([p[0].x, p[0].y]);
+    out.push([ring]);
+  }
+  return out;
 }
 
 function isPointInRing(x: number, y: number, ring: readonly [number, number][]): boolean {
@@ -101,6 +133,8 @@ export class WeatherLayer extends Container {
   private lastFogMaskKey = '';
   private maskRebuildCount = 0;
   private lastAllowedRegions: ExploredMultiPolygon[] = [];
+  private lastExcludedPolygons: readonly Point2D[][] = [];
+  private lastClipToFog = false;
   private activeType: WeatherType = 'none';
   private time = 0;
   private smoothedFps = 60;
@@ -170,11 +204,17 @@ export class WeatherLayer extends Container {
   }
 
   /**
-   * Comprueba si un punto del mundo queda dentro de la máscara stencil de clima activa.
-   * Si no hay máscara activa (sin niebla o pantalla del máster), devuelve `true`.
+   * Comprueba si un punto del mundo queda dentro de la máscara stencil de clima activa
+   * (visible con niebla y fuera de cualquier polígono de techo abierto).
    */
   public isWorldPointInsideFogMask(wx: number, wy: number): boolean {
     if (!this.fogMaskActive) return true;
+    for (let i = 0; i < this.lastExcludedPolygons.length; i++) {
+      if (isPointInPoint2DPoly(wx, wy, this.lastExcludedPolygons[i])) {
+        return false;
+      }
+    }
+    if (!this.lastClipToFog) return true;
     for (let r = 0; r < this.lastAllowedRegions.length; r++) {
       if (isPointInMultiPolygon(wx, wy, this.lastAllowedRegions[r])) return true;
     }
@@ -190,6 +230,8 @@ export class WeatherLayer extends Container {
     this.fogMaskActive = false;
     this.lastFogMaskKey = '';
     this.lastAllowedRegions = [];
+    this.lastExcludedPolygons = [];
+    this.lastClipToFog = false;
     this.particles = [];
     this.lightningFlashAlpha = 0;
     this.visible = false;
@@ -305,7 +347,9 @@ export class WeatherLayer extends Container {
   }
 
   private renderFogMaskInScreenCoords(
+    clipToFog: boolean,
     regions: ExploredMultiPolygon[],
+    excludedWorldPolygons: readonly Point2D[][],
     camera: CameraState,
     sw: number,
     sh: number
@@ -317,7 +361,34 @@ export class WeatherLayer extends Container {
     const halfH = sh / 2;
 
     this.fogMaskGfx.clear();
-    for (const multi of regions) {
+
+    // Caso 1: sin niebla pero con techos abiertos -> pantalla completa menos los agujeros de techos abiertos
+    if (!clipToFog) {
+      this.fogMaskGfx.rect(0, 0, sw, sh);
+      this.fogMaskGfx.fill({ color: 0xffffff, alpha: 1 });
+      for (let i = 0; i < excludedWorldPolygons.length; i++) {
+        const poly = excludedWorldPolygons[i];
+        if (!poly || poly.length < 3) continue;
+        const holeFlat: number[] = [];
+        for (let j = 0; j < poly.length; j++) {
+          holeFlat.push(halfW + (poly[j].x - camX) * safeZoom, halfH + (poly[j].y - camY) * safeZoom);
+        }
+        this.fogMaskGfx.poly(holeFlat);
+        this.fogMaskGfx.cut();
+      }
+      return;
+    }
+
+    // Caso 2: niebla activa (y opcionalmente techos abiertos restados geométricamente)
+    const excludedMulti =
+      excludedWorldPolygons.length > 0 ? worldPolysToMulti(excludedWorldPolygons) : null;
+    const effectiveRegions: ExploredMultiPolygon[] = excludedMulti
+      ? regions
+          .map((multi) => safeClip.difference(multi, excludedMulti))
+          .filter((m) => m.length > 0)
+      : regions;
+
+    for (const multi of effectiveRegions) {
       for (const poly of multi) {
         const outer = poly[0];
         if (!outer || outer.length < 3) continue;
@@ -381,6 +452,9 @@ export class WeatherLayer extends Container {
     }
 
     const clipToFog = Boolean(fogClip?.clipToFog);
+    const excludedWorldPolygons = fogClip?.excludedWorldPolygons ?? [];
+    const hasExcludedRoofs = excludedWorldPolygons.length > 0;
+    const needsMask = clipToFog || hasExcludedRoofs;
     const allowedRegions: ExploredMultiPolygon[] = [];
     if (clipToFog) {
       if (fogClip?.visibleRegion && fogClip.visibleRegion.length > 0) {
@@ -401,7 +475,9 @@ export class WeatherLayer extends Container {
         }
         this.contentContainer.mask = null;
         this.fogMaskActive = true;
+        this.lastClipToFog = true;
         this.lastAllowedRegions = [];
+        this.lastExcludedPolygons = excludedWorldPolygons;
         this.lightningFlashAlpha = 0;
         this.visible = false;
         return;
@@ -412,18 +488,28 @@ export class WeatherLayer extends Container {
     this.time += dt;
     this.syncCameraTransform(camera, sw, sh);
 
-    if (clipToFog) {
+    if (needsMask) {
       const safeZoom = Math.max(0.05, camera?.zoom || 1);
-      const visSig = fogClip?.visibleRegion ? exploredSignature(fogClip.visibleRegion) : '';
+      const visSig = clipToFog && fogClip?.visibleRegion ? exploredSignature(fogClip.visibleRegion) : '';
       const expSig =
-        fogClip?.rememberExplored && fogClip?.exploredRegion
+        clipToFog && fogClip?.rememberExplored && fogClip?.exploredRegion
           ? exploredSignature(fogClip.exploredRegion)
           : '';
-      const fogMaskKey = `${visSig}#${expSig}#${Math.round((camera?.x || 0) * 10)}:${Math.round((camera?.y || 0) * 10)}:${Math.round(safeZoom * 1000)}:${sw}x${sh}`;
+      const excludedSig = hasExcludedRoofs ? openRoofPolygonsSignature(excludedWorldPolygons) : '';
+      const fogMaskKey = `${clipToFog ? 1 : 0}#${visSig}#${expSig}#${excludedSig}#${Math.round((camera?.x || 0) * 10)}:${Math.round((camera?.y || 0) * 10)}:${Math.round(safeZoom * 1000)}:${sw}x${sh}`;
       if (fogMaskKey !== this.lastFogMaskKey) {
         this.lastFogMaskKey = fogMaskKey;
+        this.lastClipToFog = clipToFog;
         this.lastAllowedRegions = allowedRegions;
-        this.renderFogMaskInScreenCoords(allowedRegions, camera, sw, sh);
+        this.lastExcludedPolygons = excludedWorldPolygons;
+        this.renderFogMaskInScreenCoords(
+          clipToFog,
+          allowedRegions,
+          excludedWorldPolygons,
+          camera,
+          sw,
+          sh
+        );
         this.maskRebuildCount++;
       }
       if (this.contentContainer.mask !== this.fogMaskGfx) {
@@ -435,8 +521,10 @@ export class WeatherLayer extends Container {
         this.fogMaskGfx.clear();
         this.contentContainer.mask = null;
         this.fogMaskActive = false;
+        this.lastClipToFog = false;
         this.lastFogMaskKey = '';
         this.lastAllowedRegions = [];
+        this.lastExcludedPolygons = [];
       }
     }
 

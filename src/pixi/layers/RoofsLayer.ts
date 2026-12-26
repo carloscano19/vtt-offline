@@ -424,6 +424,54 @@ export function isRoofHiddenForEntities(
 }
 
 /**
+ * Recopila en coordenadas del mundo los polígonos de todos los tejados ABIERTOS/ocultos
+ * (interior revelado: por PJ dentro, ocultado manualmente o modo global `hide_all`).
+ * Los tejados CERRADOS/visibles NO se incluyen (el clima sigue viéndose sobre el tejado).
+ * Respeta mapas ocultos (en vista de jugadores) y la posición/escala/rotación de cada mapa.
+ */
+export function collectOpenRoofWorldPolygons(
+  entities: readonly Entity[],
+  playerRoofsMode: PlayerRoofsMode = 'auto',
+  isPlayerView = false
+): Point2D[][] {
+  const result: Point2D[][] = [];
+  for (let i = 0; i < entities.length; i++) {
+    const ent = entities[i];
+    if (ent.type !== 'map') continue;
+    if (isPlayerView && ent.visibleToPlayers === false) continue;
+    const roofs = ent.mapData?.roofs;
+    if (!Array.isArray(roofs) || roofs.length === 0) continue;
+    for (let j = 0; j < roofs.length; j++) {
+      const roof = roofs[j];
+      if (!roof.contour || roof.contour.length < 3) continue;
+      if (!isRoofHiddenForEntities(ent, roof, entities, undefined, 70, playerRoofsMode)) {
+        continue;
+      }
+      result.push(roof.contour.map((pt) => mapLocalPointToWorld(ent, pt)));
+    }
+  }
+  return result;
+}
+
+/**
+ * Firma compacta y determinista de los polígonos de tejados abiertos para cachear máscaras.
+ */
+export function openRoofPolygonsSignature(polygons?: readonly Point2D[][]): string {
+  if (!polygons || polygons.length === 0) return '';
+  const parts: string[] = [];
+  for (let i = 0; i < polygons.length; i++) {
+    const poly = polygons[i];
+    if (!poly || poly.length < 3) continue;
+    const pts: string[] = [];
+    for (let j = 0; j < poly.length; j++) {
+      pts.push(`${Math.round(poly[j].x)},${Math.round(poly[j].y)}`);
+    }
+    parts.push(pts.join(';'));
+  }
+  return parts.join('|');
+}
+
+/**
  * Distancia cuadrática mínima entre dos segmentos 2D `A->B` y `C->D` (0 si se cruzan).
  */
 function segmentToSegmentDistanceSq(

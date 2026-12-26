@@ -4,6 +4,7 @@ import { GameState, RulerState } from '../types/game';
 import { Point2D } from '../types/entity';
 import { MapsLayer } from './layers/MapsLayer';
 import {
+  collectOpenRoofWorldPolygons,
   mergeRevealedWithAlwaysVisibleRoofs,
   RoofsLayer,
   type MasterRoofViewMode
@@ -128,6 +129,7 @@ export class PixiRenderer {
   private lastIsPlayerPreview = false;
   private lastMasterRoofViewMode: MasterRoofViewMode = 'transparent';
   private lastPlayerRoofsMode: 'auto' | 'hide_all' | 'show_all' = 'auto';
+  private lastOpenRoofPolygons: Point2D[][] = [];
   private lastFogExplored: any[] = [];
   private lastFogRevealed: any[] = [];
   private lastRememberExplored = false;
@@ -435,18 +437,20 @@ export class PixiRenderer {
         if (this.lastWeather && this.lastCamera) {
           if (isWeatherActive(this.lastWeather)) {
             const clipWeatherToFog = this.lastFogEnabled && (!this.isMaster || this.lastIsPlayerPreview);
+            const openRoofs = this.lastOpenRoofPolygons;
             this.weatherLayer?.update(
               this.lastWeather,
               this.lastCamera,
               this.app.screen.width,
               this.app.screen.height,
               deltaSec,
-              clipWeatherToFog
+              clipWeatherToFog || openRoofs.length > 0
                 ? {
-                    clipToFog: true,
-                    visibleRegion: this.fogLayer?.getVisibleRegion(),
-                    exploredRegion: this.lastFogExplored,
-                    rememberExplored: this.lastRememberExplored
+                    clipToFog: clipWeatherToFog,
+                    visibleRegion: clipWeatherToFog ? this.fogLayer?.getVisibleRegion() : undefined,
+                    exploredRegion: clipWeatherToFog ? this.lastFogExplored : undefined,
+                    rememberExplored: clipWeatherToFog ? this.lastRememberExplored : false,
+                    excludedWorldPolygons: openRoofs
                   }
                 : undefined
             );
@@ -872,6 +876,11 @@ export class PixiRenderer {
     this.lastShowFarLightsInLoS = game.fog.showFarLightsInLoS ?? false;
     this.lastPlayerRoofsMode = game.playerRoofsMode ?? 'auto';
     this.lastShowDebugOverlay = showDebugOverlay;
+    this.lastOpenRoofPolygons = collectOpenRoofWorldPolygons(
+      game.entities,
+      this.lastPlayerRoofsMode,
+      !this.isMaster || isPlayerPreview
+    );
 
     const effectiveRevealed = mergeRevealedWithAlwaysVisibleRoofs(
       game.fog.revealed ?? [],
