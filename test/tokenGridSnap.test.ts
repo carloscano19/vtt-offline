@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Entity } from '../src/types/entity';
 import {
+  computeTokenArrowStep,
   getTokenGridSnapOffset,
   snapEntityCenterToGrid
 } from '../src/pixi/utils/coordinates';
@@ -133,5 +134,21 @@ describe('Ajuste a cuadrícula para tokens pares (cruce) e impares (centro de ca
       { id: 't1', x: 105, y: 35 },
       { id: 't2', x: 210, y: 70 }
     ]);
+  });
+
+  it('computeTokenArrowStep (un solo token): 2×2 en cruce + flecha derecha va al cruce siguiente; 1×1 igual que antes; Alt da pasos de 1/4 de casilla', () => {
+    const tok2x2 = makeToken('big', 140, 70, 2);
+    // 2×2 en cruce (140, 70) + flecha derecha -> cruce siguiente (210, 70)
+    expect(computeTokenArrowStep(tok2x2, 1, 0, G, true)).toEqual({ x: 210, y: 70 });
+    // 2×2 + flecha abajo -> (140, 140)
+    expect(computeTokenArrowStep(tok2x2, 0, 1, G, true)).toEqual({ x: 140, y: 140 });
+
+    // 1×1 en centro (35, 35) + flecha derecha -> centro siguiente (105, 35)
+    const tok1x1 = makeToken('small', 35, 35, 1);
+    expect(computeTokenArrowStep(tok1x1, 1, 0, G, true)).toEqual({ x: 105, y: 35 });
+
+    // Con Alt (shouldSnap = false) -> paso libre de 1/4 de casilla (70 / 4 = 17.5)
+    expect(computeTokenArrowStep(tok2x2, 1, 0, G, false)).toEqual({ x: 157.5, y: 70 });
+    expect(computeTokenArrowStep(tok1x1, 0, -1, G, false)).toEqual({ x: 35, y: 17.5 });
   });
 });

@@ -79,6 +79,7 @@ import {
   getEffectiveDtpStats
 } from '../../../../modules/dtp/statusModifiers';
 import { cleanTokenName, resolveTokenDisplayName } from '../../../../utils/tokenName';
+import { snapEntityCenterToGrid } from '../../../../pixi/utils/coordinates';
 import { getAllAssets, getAsset } from '../../../../db/dexie';
 import { DeathCinematicPopover } from '../DeathCinematicPopover';
 import { DtpTokenSheetEditor } from './DtpTokenSheetEditor';
@@ -953,9 +954,13 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     const sameNameCount = entities.filter(
       (e) => e.type === 'token' && e.dtp?.monsterId === monster.id
     ).length;
-    const halfGrid = gridSize / 2;
-    const baseX = Math.floor(masterCamera.x / gridSize) * gridSize + halfGrid;
-    const baseY = Math.floor(masterCamera.y / gridSize) * gridSize + halfGrid;
+    const basePos = snapEntityCenterToGrid(
+      { x: masterCamera.x, y: masterCamera.y },
+      { type: 'token', scaleX: 1, scaleY: 1 },
+      gridSize
+    );
+    const baseX = basePos.x;
+    const baseY = basePos.y;
     // Pequeño desplazamiento por copia para no apilarlos en la misma casilla
     const offsetX = (sameNameCount % 4) * gridSize;
     const offsetY = Math.floor(sameNameCount / 4) * gridSize;

@@ -38,6 +38,7 @@ import { StorageIndicator } from './StorageIndicator';
 import { PlayerCharactersSection } from './PlayerCharactersSection';
 import { getMediaDimensions, persistAssetDimensions } from '../../../utils/mediaDimensions';
 import { cleanTokenName } from '../../../utils/tokenName';
+import { snapEntityCenterToGrid } from '../../../pixi/utils/coordinates';
 import { findBestiaryMatchForTokenName, loadBestiary } from '../../../modules/dtp/bestiaryService';
 import { useUIStore } from '../../../stores/useUIStore';
 import { shouldTrimAsset, trimTokenImage } from '../../../utils/tokenImageTrimmer';
@@ -364,9 +365,13 @@ export const LibraryTab: React.FC<LibraryTabProps> = ({
       }
       const maxDim = Math.max(assetW || 70, assetH || 70);
       scale = maxDim > 0 ? currentGridSize / maxDim : 1;
-      const halfGrid = currentGridSize / 2;
-      posX = Math.floor(game.masterCamera.x / currentGridSize) * currentGridSize + halfGrid;
-      posY = Math.floor(game.masterCamera.y / currentGridSize) * currentGridSize + halfGrid;
+      const snappedPos = snapEntityCenterToGrid(
+        { x: game.masterCamera.x, y: game.masterCamera.y },
+        { type: 'token', scaleX: 1, scaleY: 1 },
+        currentGridSize
+      );
+      posX = snappedPos.x;
+      posY = snappedPos.y;
     }
 
     const newEntity: Entity = {

@@ -82,6 +82,34 @@ export function snapEntityCenterToGrid(
 }
 
 /**
+ * Calcula la posición destino de un token al moverlo con teclas de flecha:
+ * - Con `shouldSnap`: alinea primero el token a su posición de cuadrícula correcta
+ *   (cruce para tokens pares 2×2/4×4…, centro de casilla para impares 1×1/3×3…) y suma 1 casilla.
+ * - Sin `shouldSnap` (Alt o snap desactivado): desplaza un cuarto de casilla.
+ */
+export function computeTokenArrowStep(
+  token: { type?: string; x: number; y: number; scaleX?: number; scaleY?: number },
+  dx: number,
+  dy: number,
+  gridSize: number,
+  shouldSnap: boolean
+): Point2D {
+  const safeGrid = gridSize > 0 ? gridSize : 70;
+  if (shouldSnap) {
+    const base = snapEntityCenterToGrid({ x: token.x, y: token.y }, token, safeGrid);
+    return {
+      x: base.x + dx * safeGrid,
+      y: base.y + dy * safeGrid
+    };
+  }
+  const quarterGrid = safeGrid / 4;
+  return {
+    x: token.x + dx * quarterGrid,
+    y: token.y + dy * quarterGrid
+  };
+}
+
+/**
  * Ajusta un punto a la intersección o punto medio de casilla más cercano (pasos de gridSize / 2),
  * con respecto a un origen opcional (ej: la posición del mapa).
  */

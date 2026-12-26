@@ -3,7 +3,7 @@ import { PixiRenderer } from './PixiRenderer';
 import { attachBoardWebGLContextListeners } from './utils/webglContextRecovery';
 import { useGameStore } from '../stores/useGameStore';
 import { useUIStore } from '../stores/useUIStore';
-import { screenToWorld, worldToScreen, snapPointToGrid, snapPointToGridOrMidpoint, snapEntityCenterToGrid, localToWorld, worldToLocal } from './utils/coordinates';
+import { screenToWorld, worldToScreen, snapPointToGrid, snapPointToGridOrMidpoint, snapEntityCenterToGrid, computeTokenArrowStep, localToWorld, worldToLocal } from './utils/coordinates';
 import { findEntityAtPosition } from './utils/hitTesting';
 import { snapDoorRotation, snapDoorMovement, snapDoorLength } from './utils/doorSnapping';
 import { Entity, Point2D, recalculateDoorEndpoints, rotateDoorAroundHinge, getDefaultSnapToGrid, DEFAULT_STATUS_DESCRIPTIONS } from '../types/entity';
@@ -580,20 +580,13 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
         const entitySnap = getDefaultSnapToGrid(selectedToken);
         const shouldSnap = game.grid.snapToGrid && entitySnap && !e.altKey;
 
-        let targetX = selectedToken.x;
-        let targetY = selectedToken.y;
-
-        if (shouldSnap) {
-          const currCellX = Math.floor(selectedToken.x / gridSize) * gridSize + gridSize / 2;
-          const currCellY = Math.floor(selectedToken.y / gridSize) * gridSize + gridSize / 2;
-          targetX = currCellX + dx * gridSize;
-          targetY = currCellY + dy * gridSize;
-        } else {
-          // Entidad libre o snap desactivado: pasos de 1/4 de casilla
-          const quarterGrid = gridSize / 4;
-          targetX = selectedToken.x + dx * quarterGrid;
-          targetY = selectedToken.y + dy * quarterGrid;
-        }
+        const { x: targetX, y: targetY } = computeTokenArrowStep(
+          selectedToken,
+          dx,
+          dy,
+          gridSize,
+          shouldSnap
+        );
 
         const fromPt: Point2D = { x: selectedToken.x, y: selectedToken.y };
         const toPt: Point2D = { x: targetX, y: targetY };
@@ -2498,9 +2491,13 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
         }
         const maxDim = Math.max(assetW || 70, assetH || 70);
         scale = maxDim > 0 ? currentGridSize / maxDim : 1;
-        const halfGrid = currentGridSize / 2;
-        finalX = Math.floor(worldPos.x / currentGridSize) * currentGridSize + halfGrid;
-        finalY = Math.floor(worldPos.y / currentGridSize) * currentGridSize + halfGrid;
+        const snappedDrop = snapEntityCenterToGrid(
+          worldPos,
+          { type: 'token', scaleX: 1, scaleY: 1 },
+          currentGridSize
+        );
+        finalX = snappedDrop.x;
+        finalY = snappedDrop.y;
       }
 
       const newEntity: Entity = {
