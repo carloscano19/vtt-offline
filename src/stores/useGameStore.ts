@@ -27,7 +27,8 @@ import {
   TokenDtpStats,
   type RoofPlayerVisibilityMode
 } from '../types/entity';
-import type { DtpMonster } from '../modules/dtp/dtpTables';
+import { INITIAL_BESTIARY, type DtpMonster } from '../modules/dtp/dtpTables';
+import { getCachedBestiary } from '../modules/dtp/bestiaryService';
 import {
   createDefaultTokenDtp,
   createTokenDtpFromMonster,
@@ -283,6 +284,15 @@ interface GameStoreState {
     levelRatio: number,
     options?: { syncMovementBudget?: boolean }
   ) => void;
+  setTokensBestiaryLevelBatch: (
+    entityIds: readonly string[],
+    levelRatio: number,
+    monsters?: readonly DtpMonster[],
+    options?: { syncMovementBudget?: boolean }
+  ) => {
+    updatedIds: string[];
+    skippedManual: Array<{ id: string; name: string; modifiedStats: string[] }>;
+  };
   syncLinkedTokensWithBestiary: (monsters: readonly DtpMonster[]) => {
     updatedIds: string[];
     skippedManual: Array<{ id: string; name: string; modifiedStats: string[] }>;
@@ -2209,6 +2219,72 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         future: []
       };
     });
+  },
+
+  setTokensBestiaryLevelBatch: (entityIds, levelRatio, monsters, options) => {
+    const updatedIds: string[] = [];
+    const skippedManual: Array<{ id: string; name: string; modifiedStats: string[] }> = [];
+    if (!Number.isFinite(levelRatio) || !Array.isArray(entityIds) || entityIds.length === 0) {
+      return { updatedIds, skippedManual };
+    }
+
+    const catalog = monsters ?? getCachedBestiary()?.monsters ?? INITIAL_BESTIARY;
+    const byId = new Map(catalog.map((m) => [m.id, m]));
+    const idSet = new Set(entityIds);
+    const syncMovementBudget = options?.syncMovementBudget !== false;
+
+    set((state) => {
+      const nextEntities = state.game.entities.map((e) => {
+        if (!idSet.has(e.id) || e.type !== 'token' || !e.dtp?.monsterId) return e;
+        const monster = byId.get(e.dtp.monsterId);
+        if (!monster) return e;
+
+        const overrides = getManualStatOverridesForMonster(monster, e.dtp);
+        if (e.dtp.manualStatsEdited && overrides.length > 0) {
+          skippedManual.push({
+            id: e.id,
+            name: e.name || monster.name,
+            modifiedStats: overrides
+          });
+          return e;
+        }
+
+        const { dtp, movementSquares } = recalculateTokenDtpForMonsterLevel(
+          monster,
+          e.dtp,
+          levelRatio
+        );
+        const nextMovementBudget =
+          syncMovementBudget && movementSquares !== null && movementSquares >= 0
+            ? movementSquares
+            : e.movementBudget;
+        if (!hasTokenDtpChanged(e.dtp, dtp) && nextMovementBudget === e.movementBudget) {
+          return e;
+        }
+
+        updatedIds.push(e.id);
+        return {
+          ...e,
+          dtp,
+          ...(nextMovementBudget !== undefined ? { movementBudget: nextMovementBudget } : {})
+        };
+      });
+
+      if (updatedIds.length === 0) return state;
+
+      const past = [...state.past, createHistorySnapshot(state.game)];
+      return {
+        game: {
+          ...state.game,
+          entities: nextEntities,
+          updatedAt: Date.now()
+        },
+        past,
+        future: []
+      };
+    });
+
+    return { updatedIds, skippedManual };
   },
 
   syncLinkedTokensWithBestiary: (monsters) => {
