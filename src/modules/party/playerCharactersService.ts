@@ -19,6 +19,7 @@ import {
   normalizeTokenDtp
 } from '../dtp/tokenDtpHelpers';
 import { getMediaDimensions, persistAssetDimensions } from '../../utils/mediaDimensions';
+import { snapEntityCenterToGrid } from '../../pixi/utils/coordinates';
 
 export type PlayerCharacterTemplate = PlayerCharacterTemplateRecord;
 
@@ -491,9 +492,13 @@ export function createTokenEntityFromPlayerTemplate(
   let finalX = pos.x;
   let finalY = pos.y;
   if (options?.snapToGridCellCenter) {
-    const halfGrid = safeGrid / 2;
-    finalX = Math.floor(pos.x / safeGrid) * safeGrid + halfGrid;
-    finalY = Math.floor(pos.y / safeGrid) * safeGrid + halfGrid;
+    const snapped = snapEntityCenterToGrid(
+      pos,
+      { type: 'token', scaleX: sizeInCells, scaleY: sizeInCells },
+      safeGrid
+    );
+    finalX = snapped.x;
+    finalY = snapped.y;
   }
 
   const baseDtp = createDefaultTokenDtp('jugador');

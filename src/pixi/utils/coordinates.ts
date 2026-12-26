@@ -40,6 +40,48 @@ export function snapPointToGrid(pos: Point2D, gridSize: number): Point2D {
 }
 
 /**
+ * Devuelve el desplazamiento (en píxeles del mundo) respecto a un cruce de cuadrícula
+ * para centrar un token según su tamaño en casillas (`Math.round(Math.max(|scaleX|, |scaleY|))`):
+ * - Tamaños pares (2×2, 4×4…): `0` → el centro cae en una intersección de líneas.
+ * - Tamaños impares o menores que 1 (0,5×0,5, 1×1, 3×3…): `gridSize / 2` → centro de casilla.
+ */
+export function getTokenGridSnapOffset(
+  entity: { type?: string; scaleX?: number; scaleY?: number } | null | undefined,
+  gridSize: number
+): number {
+  if (gridSize <= 0) return 0;
+  const halfGrid = gridSize / 2;
+  if (!entity || (entity.type !== undefined && entity.type !== 'token')) {
+    return halfGrid;
+  }
+  const sx = typeof entity.scaleX === 'number' && Number.isFinite(entity.scaleX) ? Math.abs(entity.scaleX) : 1;
+  const sy = typeof entity.scaleY === 'number' && Number.isFinite(entity.scaleY) ? Math.abs(entity.scaleY) : 1;
+  const sizeInCells = Math.round(Math.max(sx, sy));
+  if (sizeInCells >= 2 && sizeInCells % 2 === 0) {
+    return 0;
+  }
+  return halfGrid;
+}
+
+/**
+ * Ajusta el centro de un token (u otra entidad con ajuste a cuadrícula) respetando
+ * el desplazamiento de su tamaño: intersección para tokens pares, centro de casilla para impares.
+ */
+export function snapEntityCenterToGrid(
+  pos: Point2D,
+  entity: { type?: string; scaleX?: number; scaleY?: number } | null | undefined,
+  gridSize: number
+): Point2D {
+  if (gridSize <= 0) return pos;
+  const offset = getTokenGridSnapOffset(entity, gridSize);
+  const snapped = snapPointToGrid({ x: pos.x - offset, y: pos.y - offset }, gridSize);
+  return {
+    x: snapped.x + offset,
+    y: snapped.y + offset
+  };
+}
+
+/**
  * Ajusta un punto a la intersección o punto medio de casilla más cercano (pasos de gridSize / 2),
  * con respecto a un origen opcional (ej: la posición del mapa).
  */

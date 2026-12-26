@@ -3,7 +3,7 @@ import { PixiRenderer } from './PixiRenderer';
 import { attachBoardWebGLContextListeners } from './utils/webglContextRecovery';
 import { useGameStore } from '../stores/useGameStore';
 import { useUIStore } from '../stores/useUIStore';
-import { screenToWorld, worldToScreen, snapPointToGrid, snapPointToGridOrMidpoint, localToWorld, worldToLocal } from './utils/coordinates';
+import { screenToWorld, worldToScreen, snapPointToGrid, snapPointToGridOrMidpoint, snapEntityCenterToGrid, localToWorld, worldToLocal } from './utils/coordinates';
 import { findEntityAtPosition } from './utils/hitTesting';
 import { snapDoorRotation, snapDoorMovement, snapDoorLength } from './utils/doorSnapping';
 import { Entity, Point2D, recalculateDoorEndpoints, rotateDoorAroundHinge, getDefaultSnapToGrid, DEFAULT_STATUS_DESCRIPTIONS } from '../types/entity';
@@ -2255,10 +2255,9 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
             const shouldSnap = game.grid.snapToGrid && entitySnap && !e.altKey;
 
             if (shouldSnap && game.grid.size > 0) {
-              const halfGrid = game.grid.size / 2;
-              const snapped = snapPointToGrid({ x: entity.x - halfGrid, y: entity.y - halfGrid }, game.grid.size);
-              finalX = snapped.x + halfGrid;
-              finalY = snapped.y + halfGrid;
+              const snapped = snapEntityCenterToGrid({ x: entity.x, y: entity.y }, entity, game.grid.size);
+              finalX = snapped.x;
+              finalY = snapped.y;
             }
 
             if (game.grid.wallsBlockMovement && interactionState.current.startEntityPos && entity.type === 'token') {

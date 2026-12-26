@@ -1,6 +1,6 @@
 import { Entity, Point2D, getDefaultSnapToGrid } from '../../types/entity';
 import { GridConfig } from '../../types/game';
-import { snapPointToGrid } from '../../pixi/utils/coordinates';
+import { snapEntityCenterToGrid } from '../../pixi/utils/coordinates';
 import { isMovementBlockedByWall } from '../walls/wallManager';
 
 export interface GroupEntityInitial {
@@ -63,20 +63,35 @@ export function computeGroupDragPositions(
     const leaderEntity = options.allEntities.find((e) => e.id === leaderInit.id);
     const shouldSnap = leaderEntity ? getDefaultSnapToGrid(leaderEntity) : true;
     if (shouldSnap) {
-      const halfGrid = options.gridSize / 2;
       const rawX = leaderInit.x + dx;
       const rawY = leaderInit.y + dy;
-      const snapped = snapPointToGrid({ x: rawX - halfGrid, y: rawY - halfGrid }, options.gridSize);
-      const finalLeaderX = snapped.x + halfGrid;
-      const finalLeaderY = snapped.y + halfGrid;
-      effDx = finalLeaderX - leaderInit.x;
-      effDy = finalLeaderY - leaderInit.y;
+      const snapped = snapEntityCenterToGrid(
+        { x: rawX, y: rawY },
+        leaderEntity ?? { type: leaderInit.type, scaleX: 1, scaleY: 1 },
+        options.gridSize
+      );
+      effDx = snapped.x - leaderInit.x;
+      effDy = snapped.y - leaderInit.y;
     }
   }
 
   return groupInitial.map((item) => {
     let targetX = item.x + effDx;
     let targetY = item.y + effDy;
+
+    if (options.applySnap && options.snapToGrid && !options.altKey && options.gridSize > 0 && item.type === 'token') {
+      const itemEntity = options.allEntities.find((e) => e.id === item.id);
+      const shouldSnapItem = itemEntity ? getDefaultSnapToGrid(itemEntity) : true;
+      if (shouldSnapItem) {
+        const snappedItem = snapEntityCenterToGrid(
+          { x: targetX, y: targetY },
+          itemEntity ?? { type: item.type, scaleX: 1, scaleY: 1 },
+          options.gridSize
+        );
+        targetX = snappedItem.x;
+        targetY = snappedItem.y;
+      }
+    }
 
     if (options.applySnap && options.wallsBlockMovement && item.type === 'token') {
       if (isMovementBlockedByWall({ x: item.x, y: item.y }, { x: targetX, y: targetY }, options.allEntities)) {
@@ -113,10 +128,9 @@ export function computeGroupArrowStep(
   let effDx = 0;
   let effDy = 0;
   if (shouldSnap) {
-    const currCellX = Math.floor(leader.x / gridSize) * gridSize + gridSize / 2;
-    const currCellY = Math.floor(leader.y / gridSize) * gridSize + gridSize / 2;
-    effDx = currCellX + dxSteps * gridSize - leader.x;
-    effDy = currCellY + dySteps * gridSize - leader.y;
+    const snappedLeader = snapEntityCenterToGrid({ x: leader.x, y: leader.y }, leader, gridSize);
+    effDx = snappedLeader.x + dxSteps * gridSize - leader.x;
+    effDy = snappedLeader.y + dySteps * gridSize - leader.y;
   } else {
     const quarterGrid = gridSize / 4;
     effDx = dxSteps * quarterGrid;
@@ -127,8 +141,13 @@ export function computeGroupArrowStep(
   const results: Array<{ id: string; x: number; y: number }> = [];
 
   for (const ent of movable) {
-    const targetX = ent.x + effDx;
-    const targetY = ent.y + effDy;
+    let targetX = ent.x + effDx;
+    let targetY = ent.y + effDy;
+    if (shouldSnap && ent.type === 'token' && getDefaultSnapToGrid(ent)) {
+      const snappedEnt = snapEntityCenterToGrid({ x: targetX, y: targetY }, ent, gridSize);
+      targetX = snappedEnt.x;
+      targetY = snappedEnt.y;
+    }
     if (wallsBlock && ent.type === 'token') {
       if (isMovementBlockedByWall({ x: ent.x, y: ent.y }, { x: targetX, y: targetY }, allEntities)) {
         continue;
