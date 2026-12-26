@@ -5,9 +5,12 @@ import type { Entity } from '../src/types/entity';
 import type { AssetItem } from '../src/types/game';
 import {
   DEFAULT_THROW_CUSTOM_EFFECT_SFX_ID,
+  loadFirecrackerCustomOverride,
   loadSavedSoundForCustomEffect,
   placeCustomImpactEffect,
   resetSessionCustomEffectRadiusSquares,
+  resolveFirecrackerCustomAsset,
+  saveFirecrackerCustomOverride,
   saveSoundForCustomEffect
 } from '../src/modules/effects/customEffectImpact';
 import { ThrowImpactBar } from '../src/ui/master/components/ThrowImpactBar';
@@ -145,5 +148,61 @@ describe('COMMIT 1 — Lanzamiento: Mi efecto (importado) con sonido', () => {
     );
     expect(html).toContain('Mi efecto');
     expect(html).toContain('No tienes efectos subidos todavía');
+  });
+
+  it('COMMIT 2 — Usar como Petardo: guarda y resuelve override, limpia si el asset fue borrado y permite quitarlo', async () => {
+    const asset = makeCustomEffectAsset('fx-petardo', 'explosion 01 orange');
+
+    // Sin override guardado
+    expect(loadFirecrackerCustomOverride()).toBeNull();
+    expect(await resolveFirecrackerCustomAsset(async () => asset)).toBeNull();
+
+    // Guardar como Petardo
+    saveFirecrackerCustomOverride({
+      assetId: asset.id,
+      assetName: asset.name,
+      rangeSquares: 2.5,
+      soundId: 'builtin:critico-estallido'
+    });
+    expect(loadFirecrackerCustomOverride()).toEqual({
+      assetId: 'fx-petardo',
+      assetName: 'explosion 01 orange',
+      rangeSquares: 2.5,
+      soundId: 'builtin:critico-estallido'
+    });
+
+    // Con asset existente: resuelve y se muestra en el botón Petardo con opción Quitar
+    const resolved = await resolveFirecrackerCustomAsset(async (id) =>
+      id === asset.id ? asset : undefined
+    );
+    expect(resolved?.asset.id).toBe('fx-petardo');
+    const barHtml = renderToStaticMarkup(
+      React.createElement(ThrowImpactBar, {
+        worldX: 100,
+        worldY: 100,
+        screenX: 200,
+        screenY: 200,
+        onClose: () => {},
+        initialCustomEffects: [asset],
+        initialShowMyEffects: true
+      })
+    );
+    expect(barHtml).toContain('Petardo (explosion 01 orange)');
+    expect(barHtml).toContain('Quitar');
+
+    // Si el asset fue borrado: devuelve null sin error y limpia el override
+    const missing = await resolveFirecrackerCustomAsset(async () => undefined);
+    expect(missing).toBeNull();
+    expect(loadFirecrackerCustomOverride()).toBeNull();
+
+    // Quitar manualmente también vuelve a null
+    saveFirecrackerCustomOverride({
+      assetId: asset.id,
+      assetName: asset.name,
+      rangeSquares: 2,
+      soundId: ''
+    });
+    saveFirecrackerCustomOverride(null);
+    expect(loadFirecrackerCustomOverride()).toBeNull();
   });
 });

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Cloud, Disc, Flame, Link2, Search, Sparkles, Volume2, X } from 'lucide-react';
-import { getAllAssets } from '../../../db/dexie';
+import { getAllAssets, getAsset } from '../../../db/dexie';
 import type { AssetItem } from '../../../types/game';
 import { useGameStore } from '../../../stores/useGameStore';
 import { useUIStore } from '../../../stores/useUIStore';
@@ -14,10 +14,14 @@ import {
   DEFAULT_THROW_CUSTOM_EFFECT_SFX_ID,
   filterCustomEffectAssets,
   getSessionCustomEffectRadiusSquares,
+  loadFirecrackerCustomOverride,
   loadSavedSoundForCustomEffect,
   placeCustomImpactEffect,
+  resolveFirecrackerCustomAsset,
+  saveFirecrackerCustomOverride,
   saveSoundForCustomEffect,
-  setSessionCustomEffectRadiusSquares
+  setSessionCustomEffectRadiusSquares,
+  type FirecrackerCustomOverride
 } from '../../../modules/effects/customEffectImpact';
 import {
   BUILTIN_SFX_LIST,
@@ -70,6 +74,9 @@ export const ThrowImpactBar: React.FC<ThrowImpactBarProps> = ({
   );
   const [hoveredOrSelectedAssetId, setHoveredOrSelectedAssetId] = useState<string | null>(null);
   const [isPlacingCustom, setIsPlacingCustom] = useState(false);
+  const [firecrackerOverride, setFirecrackerOverride] = useState<FirecrackerCustomOverride | null>(
+    () => loadFirecrackerCustomOverride()
+  );
 
   // Cargar "Mis Efectos" y "Sonido propio" cuando se abre el panel "Mi efecto"
   useEffect(() => {
@@ -111,16 +118,64 @@ export const ThrowImpactBar: React.FC<ThrowImpactBarProps> = ({
     return customEffects.filter((a) => (a.name || '').toLowerCase().includes(q));
   }, [customEffects, effectSearch]);
 
-  const handleSelectPreset = (presetId: ThrowImpactPresetId) => {
+  const handleSelectPreset = async (presetId: ThrowImpactPresetId) => {
     const store = useGameStore.getState();
+    const ui = useUIStore.getState();
     const gridSize = store.game.grid.size || 70;
+
+    if (presetId === 'firecracker' && firecrackerOverride) {
+      const resolved = await resolveFirecrackerCustomAsset((id) => getAsset(id));
+      if (resolved) {
+        await placeCustomImpactEffect({
+          asset: resolved.asset,
+          worldX,
+          worldY,
+          gridSize,
+          rangeSquares: resolved.override.rangeSquares,
+          soundId: resolved.override.soundId,
+          addEntity: store.addEntity,
+          selectEntity: ui.selectEntity,
+          setActiveSidebarTab: ui.setActiveSidebarTab,
+          addToast: ui.addToast
+        });
+        onClose();
+        return;
+      }
+      // Asset borrado: volver al fuego procedural sin error
+      setFirecrackerOverride(null);
+    }
+
     const entity = createEntityFromThrowImpactPreset(presetId, worldX, worldY, gridSize);
     store.addEntity(entity);
-    const ui = useUIStore.getState();
     ui.selectEntity(entity.id);
     ui.setActiveSidebarTab('properties');
     ui.addToast(`«${entity.name}» colocado en el punto de impacto`, 'success', 2200);
     onClose();
+  };
+
+  const handleSetAsFirecracker = (asset: AssetItem) => {
+    const soundToUse =
+      hoveredOrSelectedAssetId === asset.id
+        ? selectedSoundId
+        : loadSavedSoundForCustomEffect(asset.id);
+    saveSoundForCustomEffect(asset.id, soundToUse);
+    setSessionCustomEffectRadiusSquares(customRadiusSquares);
+    const saved = saveFirecrackerCustomOverride({
+      assetId: asset.id,
+      assetName: asset.name,
+      rangeSquares: customRadiusSquares,
+      soundId: soundToUse
+    });
+    setFirecrackerOverride(saved);
+    useUIStore
+      .getState()
+      .addToast(`Petardo usará «${asset.name}» (radio ${customRadiusSquares})`, 'info', 2400);
+  };
+
+  const handleClearFirecrackerOverride = () => {
+    saveFirecrackerCustomOverride(null);
+    setFirecrackerOverride(null);
+    useUIStore.getState().addToast('Petardo restablecido al fuego procedural', 'info', 2000);
   };
 
   const handlePlaceCustomEffect = async (asset: AssetItem) => {
@@ -190,18 +245,44 @@ export const ThrowImpactBar: React.FC<ThrowImpactBarProps> = ({
       className="absolute -translate-x-1/2 -translate-y-full -mt-3 z-40 bg-slate-950/95 border border-amber-500/60 rounded-xl p-2 shadow-2xl backdrop-blur-sm space-y-2 text-xs text-slate-100 select-none max-w-[480px]"
     >
       <div className="flex items-center gap-1.5 flex-wrap">
-        {THROW_IMPACT_PRESETS.map((pr) => (
-          <button
-            key={pr.id}
-            type="button"
-            onClick={() => handleSelectPreset(pr.id)}
-            className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-amber-400/70 text-slate-100 font-semibold flex items-center gap-1 cursor-pointer transition-colors"
-            title={`${pr.name} (radio ${pr.rangeSquares} casillas${pr.suggestedStatus ? ` · ${pr.suggestedStatus}` : ''})`}
-          >
-            {presetIcon(pr.id)}
-            <span>{pr.name}</span>
-          </button>
-        ))}
+        {THROW_IMPACT_PRESETS.map((pr) => {
+          const isCustomFirecracker = pr.id === 'firecracker' && Boolean(firecrackerOverride);
+          return (
+            <div key={pr.id} className="inline-flex items-center">
+              <button
+                type="button"
+                onClick={() => void handleSelectPreset(pr.id)}
+                className={`px-2 py-1 border text-slate-100 font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+                  isCustomFirecracker
+                    ? 'rounded-l-lg bg-orange-950/70 hover:bg-orange-900/70 border-orange-500/70'
+                    : 'rounded-lg bg-slate-900 hover:bg-slate-800 border-slate-700 hover:border-amber-400/70'
+                }`}
+                title={
+                  isCustomFirecracker
+                    ? `Petardo personalizado: «${firecrackerOverride!.assetName}» (radio ${firecrackerOverride!.rangeSquares})`
+                    : `${pr.name} (radio ${pr.rangeSquares} casillas${pr.suggestedStatus ? ` · ${pr.suggestedStatus}` : ''})`
+                }
+              >
+                {presetIcon(pr.id)}
+                <span>
+                  {isCustomFirecracker
+                    ? `${pr.name} (${firecrackerOverride!.assetName})`
+                    : pr.name}
+                </span>
+              </button>
+              {isCustomFirecracker && (
+                <button
+                  type="button"
+                  onClick={handleClearFirecrackerOverride}
+                  className="px-1.5 py-1 rounded-r-lg bg-slate-900 hover:bg-rose-900/70 border border-l-0 border-orange-500/70 text-[10px] text-orange-200 hover:text-white cursor-pointer"
+                  title="Quitar efecto personalizado y volver al fuego procedural"
+                >
+                  Quitar
+                </button>
+              )}
+            </div>
+          );
+        })}
 
         <button
           type="button"
@@ -334,38 +415,69 @@ export const ThrowImpactBar: React.FC<ThrowImpactBarProps> = ({
               {filteredCustomEffects.map((asset) => {
                 const previewUrl = effectUrls.get(asset.id);
                 const isVideo = asset.type === 'video' || (asset.mimeType || '').startsWith('video/');
+                const isAssignedFirecracker = firecrackerOverride?.assetId === asset.id;
                 return (
-                  <button
+                  <div
                     key={asset.id}
-                    type="button"
-                    disabled={isPlacingCustom}
                     onMouseEnter={() => {
                       setHoveredOrSelectedAssetId(asset.id);
                       setSelectedSoundId(loadSavedSoundForCustomEffect(asset.id));
                     }}
-                    onClick={() => void handlePlaceCustomEffect(asset)}
-                    className="group rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-amber-400 overflow-hidden text-left transition-colors cursor-pointer disabled:opacity-50"
-                    title={`Colocar «${asset.name}» aquí`}
+                    className={`rounded-lg bg-slate-900 border overflow-hidden flex flex-col transition-colors ${
+                      isAssignedFirecracker
+                        ? 'border-orange-400 ring-1 ring-orange-400/50'
+                        : 'border-slate-700 hover:border-amber-400'
+                    }`}
                   >
-                    <div className="w-full h-14 bg-slate-950 flex items-center justify-center overflow-hidden">
-                      {previewUrl ? (
-                        isVideo ? (
-                          <VideoThumbnail src={previewUrl} alt={asset.name} />
+                    <button
+                      type="button"
+                      disabled={isPlacingCustom}
+                      onClick={() => void handlePlaceCustomEffect(asset)}
+                      className="group text-left cursor-pointer disabled:opacity-50"
+                      title={`Colocar «${asset.name}» aquí`}
+                    >
+                      <div className="w-full h-14 bg-slate-950 flex items-center justify-center overflow-hidden">
+                        {previewUrl ? (
+                          isVideo ? (
+                            <VideoThumbnail src={previewUrl} alt={asset.name} />
+                          ) : (
+                            <img
+                              src={previewUrl}
+                              alt={asset.name}
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                            />
+                          )
                         ) : (
-                          <img
-                            src={previewUrl}
-                            alt={asset.name}
-                            className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                          />
-                        )
-                      ) : (
-                        <Sparkles className="w-5 h-5 text-amber-400/60" />
-                      )}
+                          <Sparkles className="w-5 h-5 text-amber-400/60" />
+                        )}
+                      </div>
+                      <div className="px-1.5 pt-1 text-[10px] text-slate-200 truncate font-medium">
+                        {asset.name}
+                      </div>
+                    </button>
+                    <div className="px-1 py-1 mt-auto">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          isAssignedFirecracker
+                            ? handleClearFirecrackerOverride()
+                            : handleSetAsFirecracker(asset)
+                        }
+                        className={`w-full py-0.5 px-1 rounded text-[9px] font-semibold cursor-pointer transition-colors truncate ${
+                          isAssignedFirecracker
+                            ? 'bg-orange-600 hover:bg-rose-700 text-white'
+                            : 'bg-slate-800 hover:bg-orange-700/80 text-orange-200'
+                        }`}
+                        title={
+                          isAssignedFirecracker
+                            ? 'Quitar como Petardo (volver al fuego procedural)'
+                            : 'Usar este efecto al pulsar Petardo'
+                        }
+                      >
+                        {isAssignedFirecracker ? 'Quitar Petardo' : 'Usar como Petardo'}
+                      </button>
                     </div>
-                    <div className="px-1.5 py-1 text-[10px] text-slate-200 truncate font-medium">
-                      {asset.name}
-                    </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>

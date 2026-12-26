@@ -6,6 +6,85 @@ import { sfxManager } from '../audio/sfxManager';
 
 export const DEFAULT_THROW_CUSTOM_EFFECT_SFX_ID = 'builtin:critico-estallido';
 export const THROW_CUSTOM_SFX_STORAGE_KEY = 'vtt_throw_custom_effect_sfx_v1';
+export const THROW_FIRECRACKER_OVERRIDE_STORAGE_KEY = 'vtt_throw_impact_custom_asset_v1';
+
+export interface FirecrackerCustomOverride {
+  assetId: string;
+  assetName: string;
+  rangeSquares: number;
+  soundId: string;
+}
+
+export function loadFirecrackerCustomOverride(): FirecrackerCustomOverride | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(THROW_FIRECRACKER_OVERRIDE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.assetId !== 'string' || !parsed.assetId.trim()) {
+      return null;
+    }
+    return {
+      assetId: parsed.assetId,
+      assetName: typeof parsed.assetName === 'string' && parsed.assetName.trim() ? parsed.assetName : 'Efecto',
+      rangeSquares: roundZoneSquares(
+        typeof parsed.rangeSquares === 'number' ? parsed.rangeSquares : 2,
+        0.5,
+        20
+      ),
+      soundId:
+        typeof parsed.soundId === 'string'
+          ? parsed.soundId
+          : DEFAULT_THROW_CUSTOM_EFFECT_SFX_ID
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveFirecrackerCustomOverride(
+  override: FirecrackerCustomOverride | null
+): FirecrackerCustomOverride | null {
+  if (typeof window === 'undefined' || !window.localStorage) return override;
+  try {
+    if (!override) {
+      window.localStorage.removeItem(THROW_FIRECRACKER_OVERRIDE_STORAGE_KEY);
+      return null;
+    }
+    const clean: FirecrackerCustomOverride = {
+      assetId: override.assetId,
+      assetName: override.assetName,
+      rangeSquares: roundZoneSquares(override.rangeSquares, 0.5, 20),
+      soundId: override.soundId
+    };
+    window.localStorage.setItem(THROW_FIRECRACKER_OVERRIDE_STORAGE_KEY, JSON.stringify(clean));
+    return clean;
+  } catch {
+    return override;
+  }
+}
+
+/**
+ * Resuelve el override de "Petardo": si el asset guardado existe en Dexie devuelve `{ asset, override }`;
+ * si el asset fue borrado limpia la preferencia y devuelve `null` para caer sin error al fuego procedural.
+ */
+export async function resolveFirecrackerCustomAsset(
+  getAssetById: (id: string) => Promise<AssetItem | undefined>
+): Promise<{ asset: AssetItem; override: FirecrackerCustomOverride } | null> {
+  const override = loadFirecrackerCustomOverride();
+  if (!override) return null;
+  try {
+    const asset = await getAssetById(override.assetId);
+    if (!asset) {
+      saveFirecrackerCustomOverride(null);
+      return null;
+    }
+    return { asset, override };
+  } catch {
+    saveFirecrackerCustomOverride(null);
+    return null;
+  }
+}
 
 let sessionCustomEffectRadiusSquares = 2;
 
