@@ -9,6 +9,7 @@ import {
   MusicTrack,
   FogConfig,
   PlayerViewport,
+  PlayerFrameSize,
   ExploredMultiPolygon,
   AmbientConfig,
   WeatherConfig,
@@ -306,6 +307,8 @@ interface GameStoreState {
   revealFogRect: (rect: { x: number; y: number; width: number; height: number }) => void;
   hideFogRect: (rect: { x: number; y: number; width: number; height: number }) => void;
   setPlayerViewport: (viewport: PlayerViewport) => void;
+  setPlayerFrame: (frame: PlayerFrameSize | null, cameraOverride?: Partial<CameraState>) => void;
+  resetPlayerFrame: () => void;
 
   // Control de tejados para jugadores y Revelar todo el mapa
   revealAllMapSnapshot: RevealAllMapSnapshot | null;
@@ -1349,6 +1352,39 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         playerViewport: viewport
       }
     }));
+  },
+
+  setPlayerFrame: (frame, cameraOverride) => {
+    set((state) => {
+      const nextFrame =
+        frame && Number.isFinite(frame.w) && Number.isFinite(frame.h) && frame.w >= 10 && frame.h >= 10
+          ? { w: frame.w, h: frame.h }
+          : undefined;
+      const nextCamera = cameraOverride
+        ? { ...state.game.playerCamera, ...cameraOverride }
+        : state.game.playerCamera;
+      const updatedGame: GameState = {
+        ...state.game,
+        playerFrame: nextFrame,
+        playerCamera: nextCamera,
+        updatedAt: Date.now()
+      };
+      syncChannel.sendState(updatedGame, true);
+      return { game: updatedGame };
+    });
+  },
+
+  resetPlayerFrame: () => {
+    set((state) => {
+      if (!state.game.playerFrame) return state;
+      const updatedGame: GameState = {
+        ...state.game,
+        playerFrame: undefined,
+        updatedAt: Date.now()
+      };
+      syncChannel.sendState(updatedGame, true);
+      return { game: updatedGame };
+    });
   },
 
   revealAllMapSnapshot: null,

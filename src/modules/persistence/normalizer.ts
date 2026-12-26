@@ -10,6 +10,7 @@ import { normalizeTokenDtp } from '../dtp/tokenDtpHelpers';
 import { safeClip } from '../vision/safeClip';
 import { parseColor, colorToHex } from '../../utils/color';
 import { fitMapInViewport, isPlayerCameraOutOfBounds } from '../camera/cameraUtils';
+import { normalizePlayerFrame } from '../camera/playerFrameUtils';
 import { normalizeWeatherConfig } from '../weather/weatherConfig';
 import {
   clampSpotlightPan,
@@ -678,6 +679,7 @@ export function normalizeGameState(game: GameState): GameState {
         }
         return cam;
       })(),
+      playerFrame: normalizePlayerFrame((game as any).playerFrame),
       tokenNameVisibility: (game.tokenNameVisibility === 'all' || game.tokenNameVisibility === 'none')
         ? game.tokenNameVisibility
         : 'master_only',

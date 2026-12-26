@@ -34,6 +34,10 @@ import { sfxManager } from '../modules/audio/sfxManager';
 import type { StatusAnimationIntensity } from '../types/game';
 import { MovementPathLayer } from './layers/MovementPathLayer';
 import { PlayerFrameLayout } from './layers/PlayerFrameLayout';
+import {
+  computeEffectivePlayerView,
+  type ScreenClipRect
+} from '../modules/camera/playerFrameUtils';
 import { visionManager } from '../modules/vision/visionManager';
 import { lightManager, LightVisibility } from '../modules/lights/lightManager';
 import { AmbientConfig, CameraState, WeatherConfig } from '../types/game';
@@ -161,6 +165,7 @@ export class PixiRenderer {
   private hadDeathLightFlash = false;
   private shockwaveFilter: ShockwaveFilter | null = null;
   private deathScreenOverlay: Graphics | null = null;
+  private playerFrameMaskOverlay: Graphics | null = null;
 
   constructor(isMaster: boolean) {
     this.isMaster = isMaster;
@@ -399,6 +404,12 @@ export class PixiRenderer {
       this.deathScreenOverlay.label = 'DeathScreenOverlay';
       this.deathScreenOverlay.visible = false;
       this.app.stage.addChild(this.deathScreenOverlay);
+
+      // 16. Máscara negra anti-spoiler fuera del marco rectangular de la TV (TV, remotos y Vista jugadores)
+      this.playerFrameMaskOverlay = new Graphics();
+      this.playerFrameMaskOverlay.label = 'PlayerFrameMaskOverlay';
+      this.playerFrameMaskOverlay.visible = false;
+      this.app.stage.addChild(this.playerFrameMaskOverlay);
 
       // Bucle de animación suave en Ticker (60 fps)
       this.app.ticker.add((ticker) => {
@@ -688,6 +699,39 @@ export class PixiRenderer {
     this.tokensLayer.setHoveredEntityId(this.isMaster ? entityId : null);
   }
 
+  private updatePlayerFrameMaskOverlay(
+    clipRect: ScreenClipRect | null,
+    screenW: number,
+    screenH: number
+  ) {
+    if (!this.playerFrameMaskOverlay) return;
+    this.playerFrameMaskOverlay.clear();
+    if (!clipRect) {
+      this.playerFrameMaskOverlay.visible = false;
+      return;
+    }
+
+    const left = Math.max(0, Math.floor(clipRect.x));
+    const top = Math.max(0, Math.floor(clipRect.y));
+    const right = Math.min(screenW, Math.ceil(clipRect.x + clipRect.width));
+    const bottom = Math.min(screenH, Math.ceil(clipRect.y + clipRect.height));
+
+    if (top > 0) {
+      this.playerFrameMaskOverlay.rect(0, 0, screenW, top);
+    }
+    if (bottom < screenH) {
+      this.playerFrameMaskOverlay.rect(0, bottom, screenW, screenH - bottom);
+    }
+    if (left > 0) {
+      this.playerFrameMaskOverlay.rect(0, top, left, Math.max(0, bottom - top));
+    }
+    if (right < screenW) {
+      this.playerFrameMaskOverlay.rect(right, top, screenW - right, Math.max(0, bottom - top));
+    }
+    this.playerFrameMaskOverlay.fill({ color: 0x000000, alpha: 1 });
+    this.playerFrameMaskOverlay.visible = true;
+  }
+
   public sync(
     game: GameState,
     ruler: RulerState,
@@ -703,11 +747,12 @@ export class PixiRenderer {
 
     const width = this.app.screen.width;
     const height = this.app.screen.height;
-    const camera = this.isMaster
-      ? isPlayerPreview
-        ? game.playerCamera
-        : game.masterCamera
-      : game.playerCamera;
+    const effectivePlayerView =
+      !this.isMaster || isPlayerPreview
+        ? computeEffectivePlayerView(game.playerCamera, width, height, game.playerFrame)
+        : null;
+    const camera = effectivePlayerView ? effectivePlayerView.camera : game.masterCamera;
+    this.updatePlayerFrameMaskOverlay(effectivePlayerView?.clipScreenRect ?? null, width, height);
 
     // Actualizar transformaciones de la cámara en el contenedor del mundo
     const prevCamera = this.lastCamera;
@@ -769,7 +814,12 @@ export class PixiRenderer {
 
       this.lastCamera = camera;
       this.gridLayer.update(game.grid, camera, width, height, clipGrid ? this.lastWorldBounds ?? undefined : undefined);
-      this.playerFrameLayout.update(game.playerCamera, game.playerViewport, showPlayerFrame && !isPlayerPreview);
+      this.playerFrameLayout.update(
+        game.playerCamera,
+        game.playerViewport,
+        showPlayerFrame && !isPlayerPreview,
+        game.playerFrame
+      );
       if (this.weatherLayer && isWeatherActive(game.weather)) {
         this.weatherLayer.syncCameraTransform(camera, width, height);
       }
@@ -929,7 +979,12 @@ export class PixiRenderer {
     this.gizmoLayer.update(isPlayerPreview ? [] : selectedEntities, game.entities, camera.zoom, gridSize);
 
     // Marco verde de la pantalla de jugadores
-    this.playerFrameLayout.update(game.playerCamera, game.playerViewport, showPlayerFrame && !isPlayerPreview);
+    this.playerFrameLayout.update(
+      game.playerCamera,
+      game.playerViewport,
+      showPlayerFrame && !isPlayerPreview,
+      game.playerFrame
+    );
 
     // Capa de herramientas de niebla (solo Máster)
     this.fogToolLayer.update(activeTool, game.fog.revealed ?? [], fogDragRect, isPlayerPreview);

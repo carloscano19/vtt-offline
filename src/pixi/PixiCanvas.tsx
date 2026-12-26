@@ -7,7 +7,12 @@ import { screenToWorld, worldToScreen, snapPointToGrid, snapPointToGridOrMidpoin
 import { findEntityAtPosition } from './utils/hitTesting';
 import { snapDoorRotation, snapDoorMovement, snapDoorLength } from './utils/doorSnapping';
 import { Entity, Point2D, recalculateDoorEndpoints, rotateDoorAroundHinge, getDefaultSnapToGrid, DEFAULT_STATUS_DESCRIPTIONS } from '../types/entity';
-import { CameraState } from '../types/game';
+import { CameraState, PlayerFrameSize } from '../types/game';
+import {
+  computeResizedPlayerFrameFromEdge,
+  getPlayerFrameWorldBounds,
+  type PlayerFrameResizeEdge
+} from '../modules/camera/playerFrameUtils';
 import { syncChannel } from '../modules/sync/syncChannel';
 import { getZoomSensitivity } from '../modules/settings/zoomSensitivity';
 import { isMovementBlockedByWall, getAllWallSegments } from '../modules/walls/wallManager';
@@ -84,6 +89,7 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
   const game = useGameStore((s) => s.game);
   const setMasterCamera = useGameStore((s) => s.setMasterCamera);
   const setPlayerCamera = useGameStore((s) => s.setPlayerCamera);
+  const setPlayerFrame = useGameStore((s) => s.setPlayerFrame);
   const updateEntity = useGameStore((s) => s.updateEntity);
   const updateEntitiesBatch = useGameStore((s) => s.updateEntitiesBatch);
   const addEntity = useGameStore((s) => s.addEntity);
@@ -192,8 +198,10 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
     dragWallNodeIndex: number;
     dragEntityId: string | null;
     isDraggingPlayerFrame: boolean;
-    isTransformingPlayerFrame: 'scale' | null;
+    isTransformingPlayerFrame: 'scale' | PlayerFrameResizeEdge | null;
     startPlayerCamera: CameraState;
+    startPlayerFrame: PlayerFrameSize | null;
+    startPlayerFrameBounds: { x: number; y: number; width: number; height: number } | null;
     isDraggingDoorHandle: 'p1' | 'p2' | 'body' | null;
     dragDoorEntityId: string | null;
     startDoorP1: Point2D;
@@ -226,6 +234,8 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
     isDraggingPlayerFrame: false,
     isTransformingPlayerFrame: null,
     startPlayerCamera: { x: 0, y: 0, zoom: 1 },
+    startPlayerFrame: null,
+    startPlayerFrameBounds: null,
     isDraggingDoorHandle: null,
     dragDoorEntityId: null,
     startDoorP1: { x: 0, y: 0 },
@@ -1065,11 +1075,8 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
       if (showPlayerFrame && !isPlayerPreviewMode) {
         const pCam = game.playerCamera;
         const vp = game.playerViewport || { width: 1920, height: 1080 };
-        const pZoom = Math.max(0.05, pCam.zoom || 1);
-        const frameW = vp.width / pZoom;
-        const frameH = vp.height / pZoom;
-        const frameX = pCam.x - frameW / 2;
-        const frameY = pCam.y - frameH / 2;
+        const frameBounds = getPlayerFrameWorldBounds(pCam, vp, game.playerFrame);
+        const { x: frameX, y: frameY, width: frameW, height: frameH } = frameBounds;
 
         const frameCorners = [
           { x: frameX, y: frameY },
@@ -1084,6 +1091,13 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
             interactionState.current.isTransformingPlayerFrame = 'scale';
             interactionState.current.startMouse = worldPos;
             interactionState.current.startPlayerCamera = { ...pCam };
+            interactionState.current.startPlayerFrame = game.playerFrame ? { ...game.playerFrame } : null;
+            interactionState.current.startPlayerFrameBounds = {
+              x: frameX,
+              y: frameY,
+              width: frameW,
+              height: frameH
+            };
             hitFrameCorner = true;
             setIsDragging(true);
             break;
@@ -1091,10 +1105,37 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
         }
         if (hitFrameCorner) return;
 
-        // Comprobar etiqueta "TV" o bordes del marco
+        // Comprobar manijas de los 4 lados para estirar el marco en rectángulo libre
+        const sideHitRad = handleHitRadius + 6;
+        const midX = frameX + frameW / 2;
+        const midY = frameY + frameH / 2;
+        const sideHandles: Array<{ edge: PlayerFrameResizeEdge; x: number; y: number }> = [
+          { edge: 'top', x: midX, y: frameY },
+          { edge: 'bottom', x: midX, y: frameY + frameH },
+          { edge: 'left', x: frameX, y: midY },
+          { edge: 'right', x: frameX + frameW, y: midY }
+        ];
+        for (const sh of sideHandles) {
+          if (Math.hypot(worldPos.x - sh.x, worldPos.y - sh.y) <= sideHitRad) {
+            interactionState.current.isTransformingPlayerFrame = sh.edge;
+            interactionState.current.startMouse = worldPos;
+            interactionState.current.startPlayerCamera = { ...pCam };
+            interactionState.current.startPlayerFrame = game.playerFrame ? { ...game.playerFrame } : null;
+            interactionState.current.startPlayerFrameBounds = {
+              x: frameX,
+              y: frameY,
+              width: frameW,
+              height: frameH
+            };
+            setIsDragging(true);
+            return;
+          }
+        }
+
+        // Comprobar etiqueta "TV" o bordes del marco para desplazar
         const hitBadge =
           worldPos.x >= frameX + 8 &&
-          worldPos.x <= frameX + 42 &&
+          worldPos.x <= frameX + 54 &&
           worldPos.y >= frameY + 4 &&
           worldPos.y <= frameY + 26;
 
@@ -1367,17 +1408,41 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
       return;
     }
 
-    // 3. Escalado proporcional (Zoom) del Marco TV de jugadores
-    if (interactionState.current.isTransformingPlayerFrame === 'scale') {
+    // 3. Escalado proporcional (esquinas) o estirado libre (lados) del Marco TV de jugadores
+    if (interactionState.current.isTransformingPlayerFrame) {
+      const mode = interactionState.current.isTransformingPlayerFrame;
       const cam = interactionState.current.startPlayerCamera;
-      const startDist = Math.hypot(interactionState.current.startMouse.x - cam.x, interactionState.current.startMouse.y - cam.y);
-      const currentDist = Math.hypot(worldPos.x - cam.x, worldPos.y - cam.y);
+      if (mode === 'scale') {
+        const startDist = Math.hypot(
+          interactionState.current.startMouse.x - cam.x,
+          interactionState.current.startMouse.y - cam.y
+        );
+        const currentDist = Math.hypot(worldPos.x - cam.x, worldPos.y - cam.y);
 
-      if (startDist > 5 && currentDist > 5) {
-        const zoomRatio = startDist / currentDist;
-        const newZoom = Math.min(Math.max(cam.zoom * zoomRatio, 0.05), 8.0);
-        setPlayerCamera({ zoom: newZoom });
-        syncChannel.sendCamera({ x: cam.x, y: cam.y, zoom: newZoom });
+        if (startDist > 5 && currentDist > 5) {
+          const startFrame = interactionState.current.startPlayerFrame;
+          if (startFrame) {
+            const sizeRatio = currentDist / startDist;
+            const nextW = Math.max(70, startFrame.w * sizeRatio);
+            const nextH = Math.max(70, startFrame.h * sizeRatio);
+            const vp = game.playerViewport || { width: 1920, height: 1080 };
+            const nextZoom = Math.min(Math.max(Math.min(vp.width / nextW, vp.height / nextH), 0.05), 8.0);
+            setPlayerFrame({ w: nextW, h: nextH }, { x: cam.x, y: cam.y, zoom: nextZoom });
+          } else {
+            const zoomRatio = startDist / currentDist;
+            const newZoom = Math.min(Math.max(cam.zoom * zoomRatio, 0.05), 8.0);
+            setPlayerCamera({ zoom: newZoom });
+            syncChannel.sendCamera({ x: cam.x, y: cam.y, zoom: newZoom });
+          }
+        }
+      } else if (interactionState.current.startPlayerFrameBounds) {
+        const resized = computeResizedPlayerFrameFromEdge({
+          edge: mode,
+          startBounds: interactionState.current.startPlayerFrameBounds,
+          pointerWorld: worldPos,
+          viewport: game.playerViewport
+        });
+        setPlayerFrame(resized.playerFrame, resized.camera);
       }
       return;
     }
@@ -1741,11 +1806,8 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
       if (showPlayerFrame && !isPlayerPreviewMode) {
         const pCam = game.playerCamera;
         const vp = game.playerViewport || { width: 1920, height: 1080 };
-        const pZoom = Math.max(0.05, pCam.zoom || 1);
-        const frameW = vp.width / pZoom;
-        const frameH = vp.height / pZoom;
-        const frameX = pCam.x - frameW / 2;
-        const frameY = pCam.y - frameH / 2;
+        const frameBounds = getPlayerFrameWorldBounds(pCam, vp, game.playerFrame);
+        const { x: frameX, y: frameY, width: frameW, height: frameH } = frameBounds;
 
         const handleRad = Math.max(12 / camera.zoom, 14);
         const frameCorners = [
@@ -1755,19 +1817,37 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
           { x: frameX, y: frameY + frameH, cursor: 'nesw-resize' }
         ];
 
-        let hitCorner = false;
+        let hitHandle = false;
         for (const c of frameCorners) {
           if (Math.hypot(worldPos.x - c.x, worldPos.y - c.y) <= handleRad) {
             newCursor = c.cursor;
-            hitCorner = true;
+            hitHandle = true;
             break;
           }
         }
 
-        if (!hitCorner) {
+        if (!hitHandle) {
+          const midX = frameX + frameW / 2;
+          const midY = frameY + frameH / 2;
+          const sideHandles = [
+            { x: midX, y: frameY, cursor: 'ns-resize' },
+            { x: midX, y: frameY + frameH, cursor: 'ns-resize' },
+            { x: frameX, y: midY, cursor: 'ew-resize' },
+            { x: frameX + frameW, y: midY, cursor: 'ew-resize' }
+          ];
+          for (const sh of sideHandles) {
+            if (Math.hypot(worldPos.x - sh.x, worldPos.y - sh.y) <= handleRad + 2) {
+              newCursor = sh.cursor;
+              hitHandle = true;
+              break;
+            }
+          }
+        }
+
+        if (!hitHandle) {
           const hitBadge =
             worldPos.x >= frameX + 8 &&
-            worldPos.x <= frameX + 42 &&
+            worldPos.x <= frameX + 54 &&
             worldPos.y >= frameY + 4 &&
             worldPos.y <= frameY + 26;
 

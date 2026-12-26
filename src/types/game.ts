@@ -103,6 +103,13 @@ export interface PlayerViewport {
   height: number;
 }
 
+export interface PlayerFrameSize {
+  /** Ancho del marco personalizado de la TV en unidades del mundo. */
+  w: number;
+  /** Alto del marco personalizado de la TV en unidades del mundo. */
+  h: number;
+}
+
 export type TokenNameVisibility = 'all' | 'master_only' | 'none';
 export type TokenStatusPosition = 'center' | 'above';
 export type StatusAnimationIntensity = 'low' | 'medium' | 'high';
@@ -178,6 +185,8 @@ export interface GameState {
   followMasterCamera: boolean;
   fog: FogConfig;
   playerViewport?: PlayerViewport;
+  /** Marco rectangular personalizado de la TV en unidades del mundo (opcional; si falta usa playerViewport/zoom). */
+  playerFrame?: PlayerFrameSize;
   ambient: AmbientConfig;
   weather: WeatherConfig;
   combat: CombatState;

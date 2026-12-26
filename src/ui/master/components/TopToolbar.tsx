@@ -162,6 +162,7 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
   const addEntity = useGameStore((s) => s.addEntity);
   const setMasterCamera = useGameStore((s) => s.setMasterCamera);
   const setPlayerCamera = useGameStore((s) => s.setPlayerCamera);
+  const resetPlayerFrame = useGameStore((s) => s.resetPlayerFrame);
   const sendMasterCameraToPlayers = useGameStore((s) => s.sendMasterCameraToPlayers);
   const setFollowMasterCamera = useGameStore((s) => s.setFollowMasterCamera);
   const setShowPartyStatusToPlayers = useGameStore((s) => s.setShowPartyStatusToPlayers);
@@ -1388,6 +1389,24 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
                   <span>Marco TV en tablero</span>
                 </span>
                 <span className="font-mono text-xs font-bold">{showPlayerFrame ? 'SÍ' : 'NO'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!game.playerFrame}
+                onClick={() => {
+                  resetPlayerFrame();
+                  setShowTvMenu(false);
+                }}
+                className={`w-full p-2 rounded flex items-center gap-2 border transition-colors ${
+                  game.playerFrame
+                    ? 'bg-emerald-950/70 hover:bg-emerald-900/70 border-emerald-500/70 text-emerald-200 cursor-pointer'
+                    : 'bg-slate-800/50 border-slate-700/60 text-slate-500 cursor-not-allowed'
+                }`}
+                title="Devuelve el marco de la TV a la proporción completa de la pantalla (sin recorte negro)"
+              >
+                <RotateCcw className="w-4 h-4 shrink-0" />
+                <span>Restablecer marco</span>
               </button>
 
               <button
