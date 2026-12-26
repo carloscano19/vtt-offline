@@ -1,5 +1,7 @@
-import React, { useState } from 'react';
-import { Cloud, Disc, Flame, Link2, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Cloud, Disc, Flame, Link2, Search, Sparkles, Volume2, X } from 'lucide-react';
+import { getAllAssets } from '../../../db/dexie';
+import type { AssetItem } from '../../../types/game';
 import { useGameStore } from '../../../stores/useGameStore';
 import { useUIStore } from '../../../stores/useUIStore';
 import { createEffectZoneEntity, roundZoneSquares } from '../../../modules/effects/effectZones';
@@ -8,18 +10,37 @@ import {
   THROW_IMPACT_PRESETS,
   type ThrowImpactPresetId
 } from '../../../modules/effects/effectAttackEvents';
+import {
+  DEFAULT_THROW_CUSTOM_EFFECT_SFX_ID,
+  filterCustomEffectAssets,
+  getSessionCustomEffectRadiusSquares,
+  loadSavedSoundForCustomEffect,
+  placeCustomImpactEffect,
+  saveSoundForCustomEffect,
+  setSessionCustomEffectRadiusSquares
+} from '../../../modules/effects/customEffectImpact';
+import {
+  BUILTIN_SFX_LIST,
+  isCustomSfxAsset
+} from '../../../modules/audio/sfxCatalog';
+import { VideoThumbnail } from './EffectsTab';
 
-interface ThrowImpactBarProps {
+export interface ThrowImpactBarProps {
   worldX: number;
   worldY: number;
   screenX: number;
   screenY: number;
   onClose: () => void;
+  /** Opcional (útil para tests SSR): lista precargada de efectos propios. */
+  initialCustomEffects?: AssetItem[];
+  /** Opcional (útil para tests SSR): abrir directamente el panel "Mi efecto". */
+  initialShowMyEffects?: boolean;
 }
 
 /**
  * Mini barra flotante junto al punto de impacto de «Lanzamiento».
- * Permite elegir qué había dentro («Humo somnífero», «Petardo», «Cepo de cuerda»)
+ * Permite elegir qué había dentro («Humo somnífero», «Petardo», «Cepo de cuerda»),
+ * colocar un efecto importado de «Mis Efectos» con sonido («Mi efecto»)
  * o «Solo marcar zona» (círculo con radio y nombre editables).
  */
 export const ThrowImpactBar: React.FC<ThrowImpactBarProps> = ({
@@ -27,11 +48,68 @@ export const ThrowImpactBar: React.FC<ThrowImpactBarProps> = ({
   worldY,
   screenX,
   screenY,
-  onClose
+  onClose,
+  initialCustomEffects,
+  initialShowMyEffects = false
 }) => {
   const [showPlainZone, setShowPlainZone] = useState(false);
+  const [showMyEffects, setShowMyEffects] = useState(initialShowMyEffects);
   const [radiusSquares, setRadiusSquares] = useState<number>(2);
   const [zoneName, setZoneName] = useState<string>('Zona de impacto');
+
+  // Estado del panel «Mi efecto»
+  const [customEffects, setCustomEffects] = useState<AssetItem[]>(() => initialCustomEffects ?? []);
+  const [customSfxAssets, setCustomSfxAssets] = useState<AssetItem[]>([]);
+  const [effectUrls, setEffectUrls] = useState<Map<string, string>>(() => new Map());
+  const [effectSearch, setEffectSearch] = useState('');
+  const [customRadiusSquares, setCustomRadiusSquares] = useState<number>(() =>
+    getSessionCustomEffectRadiusSquares()
+  );
+  const [selectedSoundId, setSelectedSoundId] = useState<string>(
+    DEFAULT_THROW_CUSTOM_EFFECT_SFX_ID
+  );
+  const [hoveredOrSelectedAssetId, setHoveredOrSelectedAssetId] = useState<string | null>(null);
+  const [isPlacingCustom, setIsPlacingCustom] = useState(false);
+
+  // Cargar "Mis Efectos" y "Sonido propio" cuando se abre el panel "Mi efecto"
+  useEffect(() => {
+    if (!showMyEffects || initialCustomEffects) return;
+    let cancelled = false;
+    const createdUrls = new Map<string, string>();
+
+    getAllAssets()
+      .then((all) => {
+        if (cancelled) return;
+        const effects = filterCustomEffectAssets(all);
+        const sfx = all.filter((a) => isCustomSfxAsset(a));
+        setCustomEffects(effects);
+        setCustomSfxAssets(sfx);
+        for (const a of effects) {
+          if (a.blob && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+            createdUrls.set(a.id, URL.createObjectURL(a.blob));
+          }
+        }
+        setEffectUrls(new Map(createdUrls));
+        if (effects.length > 0) {
+          setSelectedSoundId(loadSavedSoundForCustomEffect(effects[0].id));
+          setHoveredOrSelectedAssetId(effects[0].id);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        createdUrls.forEach((u) => URL.revokeObjectURL(u));
+      }
+    };
+  }, [showMyEffects, initialCustomEffects]);
+
+  const filteredCustomEffects = useMemo(() => {
+    const q = effectSearch.trim().toLowerCase();
+    if (!q) return customEffects;
+    return customEffects.filter((a) => (a.name || '').toLowerCase().includes(q));
+  }, [customEffects, effectSearch]);
 
   const handleSelectPreset = (presetId: ThrowImpactPresetId) => {
     const store = useGameStore.getState();
@@ -43,6 +121,37 @@ export const ThrowImpactBar: React.FC<ThrowImpactBarProps> = ({
     ui.setActiveSidebarTab('properties');
     ui.addToast(`«${entity.name}» colocado en el punto de impacto`, 'success', 2200);
     onClose();
+  };
+
+  const handlePlaceCustomEffect = async (asset: AssetItem) => {
+    if (isPlacingCustom) return;
+    setIsPlacingCustom(true);
+    try {
+      const soundToUse =
+        hoveredOrSelectedAssetId === asset.id
+          ? selectedSoundId
+          : loadSavedSoundForCustomEffect(asset.id);
+      saveSoundForCustomEffect(asset.id, soundToUse);
+      setSessionCustomEffectRadiusSquares(customRadiusSquares);
+
+      const store = useGameStore.getState();
+      const ui = useUIStore.getState();
+      await placeCustomImpactEffect({
+        asset,
+        worldX,
+        worldY,
+        gridSize: store.game.grid.size || 70,
+        rangeSquares: customRadiusSquares,
+        soundId: soundToUse,
+        addEntity: store.addEntity,
+        selectEntity: ui.selectEntity,
+        setActiveSidebarTab: ui.setActiveSidebarTab,
+        addToast: ui.addToast
+      });
+      onClose();
+    } finally {
+      setIsPlacingCustom(false);
+    }
   };
 
   const handleCreatePlainZone = () => {
@@ -78,7 +187,7 @@ export const ThrowImpactBar: React.FC<ThrowImpactBarProps> = ({
         top: `${Math.max(12, screenY)}px`
       }}
       onPointerDown={(e) => e.stopPropagation()}
-      className="absolute -translate-x-1/2 -translate-y-full -mt-3 z-40 bg-slate-950/95 border border-amber-500/60 rounded-xl p-2 shadow-2xl backdrop-blur-sm space-y-2 text-xs text-slate-100 select-none max-w-[440px]"
+      className="absolute -translate-x-1/2 -translate-y-full -mt-3 z-40 bg-slate-950/95 border border-amber-500/60 rounded-xl p-2 shadow-2xl backdrop-blur-sm space-y-2 text-xs text-slate-100 select-none max-w-[480px]"
     >
       <div className="flex items-center gap-1.5 flex-wrap">
         {THROW_IMPACT_PRESETS.map((pr) => (
@@ -96,7 +205,27 @@ export const ThrowImpactBar: React.FC<ThrowImpactBarProps> = ({
 
         <button
           type="button"
-          onClick={() => setShowPlainZone((v) => !v)}
+          onClick={() => {
+            setShowMyEffects((v) => !v);
+            setShowPlainZone(false);
+          }}
+          className={`px-2 py-1 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
+            showMyEffects
+              ? 'bg-amber-600 border-amber-400 text-white'
+              : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-amber-200'
+          }`}
+          title="Colocar uno de tus efectos subidos (Mis Efectos) con sonido en el punto de impacto"
+        >
+          <Sparkles className="w-3.5 h-3.5 shrink-0" />
+          <span>Mi efecto</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setShowPlainZone((v) => !v);
+            setShowMyEffects(false);
+          }}
           className={`px-2 py-1 rounded-lg border font-semibold flex items-center gap-1 cursor-pointer transition-colors ${
             showPlainZone
               ? 'bg-sky-700 border-sky-400 text-white'
@@ -117,6 +246,132 @@ export const ThrowImpactBar: React.FC<ThrowImpactBarProps> = ({
           <X className="w-3.5 h-3.5" />
         </button>
       </div>
+
+      {showMyEffects && (
+        <div
+          data-testid="throw-my-effects-panel"
+          className="pt-2 border-t border-slate-800 space-y-2 w-[380px] max-w-[85vw]"
+        >
+          {/* Radio + Sonido */}
+          <div className="flex items-center gap-2 flex-wrap">
+            <label className="flex items-center gap-1 text-[11px] text-slate-300 shrink-0">
+              <span>Radio (casillas)</span>
+              <input
+                type="number"
+                aria-label="Radio del efecto (casillas)"
+                min={0.5}
+                max={20}
+                step={0.5}
+                value={customRadiusSquares}
+                onChange={(e) => {
+                  const next = setSessionCustomEffectRadiusSquares(parseFloat(e.target.value));
+                  setCustomRadiusSquares(next);
+                }}
+                className="w-14 bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-xs font-mono text-white text-center"
+              />
+            </label>
+
+            <label className="flex items-center gap-1 text-[11px] text-slate-300 flex-1 min-w-[160px]">
+              <Volume2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span>Sonido</span>
+              <select
+                aria-label="Sonido del efecto"
+                value={selectedSoundId}
+                onChange={(e) => {
+                  const nextSound = e.target.value;
+                  setSelectedSoundId(nextSound);
+                  if (hoveredOrSelectedAssetId) {
+                    saveSoundForCustomEffect(hoveredOrSelectedAssetId, nextSound);
+                  }
+                }}
+                className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-[11px] text-white cursor-pointer"
+              >
+                <option value="">Sin sonido</option>
+                {BUILTIN_SFX_LIST.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.emoji} {s.label}
+                  </option>
+                ))}
+                {customSfxAssets.length > 0 && (
+                  <optgroup label="Sonido propio">
+                    {customSfxAssets.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        🔊 {a.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+            </label>
+          </div>
+
+          {/* Buscador si hay más de 8 efectos */}
+          {customEffects.length > 8 && (
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                aria-label="Buscar en Mis Efectos"
+                placeholder="Buscar efecto…"
+                value={effectSearch}
+                onChange={(e) => setEffectSearch(e.target.value)}
+                className="w-full bg-slate-900 border border-slate-700 rounded pl-7 pr-2 py-1 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-400"
+              />
+            </div>
+          )}
+
+          {/* Rejilla de Mis Efectos */}
+          {customEffects.length === 0 ? (
+            <div className="p-3 rounded-lg bg-slate-900/70 border border-slate-800 text-center text-[11px] text-slate-400">
+              No tienes efectos subidos todavía
+            </div>
+          ) : filteredCustomEffects.length === 0 ? (
+            <div className="p-3 rounded-lg bg-slate-900/70 border border-slate-800 text-center text-[11px] text-slate-400">
+              Sin coincidencias para «{effectSearch.trim()}».
+            </div>
+          ) : (
+            <div className="grid grid-cols-3 gap-1.5 max-h-52 overflow-y-auto pr-0.5">
+              {filteredCustomEffects.map((asset) => {
+                const previewUrl = effectUrls.get(asset.id);
+                const isVideo = asset.type === 'video' || (asset.mimeType || '').startsWith('video/');
+                return (
+                  <button
+                    key={asset.id}
+                    type="button"
+                    disabled={isPlacingCustom}
+                    onMouseEnter={() => {
+                      setHoveredOrSelectedAssetId(asset.id);
+                      setSelectedSoundId(loadSavedSoundForCustomEffect(asset.id));
+                    }}
+                    onClick={() => void handlePlaceCustomEffect(asset)}
+                    className="group rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 hover:border-amber-400 overflow-hidden text-left transition-colors cursor-pointer disabled:opacity-50"
+                    title={`Colocar «${asset.name}» aquí`}
+                  >
+                    <div className="w-full h-14 bg-slate-950 flex items-center justify-center overflow-hidden">
+                      {previewUrl ? (
+                        isVideo ? (
+                          <VideoThumbnail src={previewUrl} alt={asset.name} />
+                        ) : (
+                          <img
+                            src={previewUrl}
+                            alt={asset.name}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                          />
+                        )
+                      ) : (
+                        <Sparkles className="w-5 h-5 text-amber-400/60" />
+                      )}
+                    </div>
+                    <div className="px-1.5 py-1 text-[10px] text-slate-200 truncate font-medium">
+                      {asset.name}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {showPlainZone && (
         <div className="flex items-center gap-1.5 pt-1.5 border-t border-slate-800">

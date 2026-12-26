@@ -270,7 +270,7 @@ const CATALOG_ITEMS: EffectCatalogItem[] = [
   }
 ];
 
-const VideoThumbnail: React.FC<{ src: string; alt?: string }> = ({ src, alt }) => {
+export const VideoThumbnail: React.FC<{ src: string; alt?: string }> = ({ src, alt }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
 
   const handleMouseEnter = () => {
