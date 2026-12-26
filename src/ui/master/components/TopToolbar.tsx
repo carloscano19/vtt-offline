@@ -40,7 +40,8 @@ import {
   Dices,
   Pause,
   Play,
-  Map as MapIcon
+  Map as MapIcon,
+  Users
 } from 'lucide-react';
 import { OnlineRoomModal } from './OnlineRoomModal';
 import {
@@ -163,6 +164,8 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
   const setPlayerCamera = useGameStore((s) => s.setPlayerCamera);
   const sendMasterCameraToPlayers = useGameStore((s) => s.sendMasterCameraToPlayers);
   const setFollowMasterCamera = useGameStore((s) => s.setFollowMasterCamera);
+  const setShowPartyStatusToPlayers = useGameStore((s) => s.setShowPartyStatusToPlayers);
+  const showPartyStatusToPlayers = game.showPartyStatusToPlayers !== false;
   const setFogConfig = useGameStore((s) => s.setFogConfig);
   const resetFogExploration = useGameStore((s) => s.resetFogExploration);
   const revealAllMapSnapshot = useGameStore((s) => s.revealAllMapSnapshot);
@@ -1433,6 +1436,23 @@ export const TopToolbar: React.FC<TopToolbarProps> = ({ onOpenGridModal, onOpenR
             </div>
           )}
         </div>
+        {/* 3b. Botón rápido para mostrar/ocultar datos del grupo (PV/PP) en la TV / jugadores */}
+        <button
+          type="button"
+          onClick={() => setShowPartyStatusToPlayers(!showPartyStatusToPlayers)}
+          aria-pressed={showPartyStatusToPlayers}
+          aria-label="Ocultar/Mostrar datos del grupo en la TV"
+          title="Ocultar/Mostrar datos del grupo en la TV"
+          className={`px-2.5 py-1.5 rounded text-xs font-medium flex items-center gap-1.5 border transition-all cursor-pointer ${
+            showPartyStatusToPlayers
+              ? 'bg-emerald-950/85 hover:bg-emerald-900/80 border-emerald-500 text-emerald-300 shadow-sm'
+              : 'bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Users className="w-4 h-4 shrink-0" />
+          <span className="hidden xl:inline">Grupo</span>
+        </button>
+
         {/* 4. Entrada al Editor de mapas (pantalla completa, assets locales) */}
         <button
           type="button"
