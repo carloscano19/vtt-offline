@@ -4,15 +4,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Entity } from '../src/types/entity';
 import type { AssetItem } from '../src/types/game';
 import {
+  buildCustomImpactEffectEntity,
+  computeAutoRemoveAt,
   DEFAULT_THROW_CUSTOM_EFFECT_SFX_ID,
   loadFirecrackerCustomOverride,
+  loadSavedCustomEffectDurationSec,
   loadSavedSoundForCustomEffect,
+  partitionAutoRemoveEffects,
   placeCustomImpactEffect,
   resetSessionCustomEffectRadiusSquares,
   resolveFirecrackerCustomAsset,
+  saveCustomEffectDurationSec,
   saveFirecrackerCustomOverride,
   saveSoundForCustomEffect
 } from '../src/modules/effects/customEffectImpact';
+import { useGameStore } from '../src/stores/useGameStore';
 import { ThrowImpactBar } from '../src/ui/master/components/ThrowImpactBar';
 
 function makeLocalStorageMock() {
@@ -168,7 +174,8 @@ describe('COMMIT 1 — Lanzamiento: Mi efecto (importado) con sonido', () => {
       assetId: 'fx-petardo',
       assetName: 'explosion 01 orange',
       rangeSquares: 2.5,
-      soundId: 'builtin:critico-estallido'
+      soundId: 'builtin:critico-estallido',
+      durationSec: 0
     });
 
     // Con asset existente: resuelve y se muestra en el botón Petardo con opción Quitar
@@ -204,5 +211,82 @@ describe('COMMIT 1 — Lanzamiento: Mi efecto (importado) con sonido', () => {
     });
     saveFirecrackerCustomOverride(null);
     expect(loadFirecrackerCustomOverride()).toBeNull();
+  });
+
+  it('COMMIT 3 — Duración "Se quita solo": borra al vencer, conserva "Hasta borrar" y limpia vencidos al cargar', () => {
+    const asset = makeCustomEffectAsset('fx-temp', 'explosion 01 orange');
+
+    // Preferencia de duración: por defecto 0 ("Hasta borrar") y recuerda la última elección
+    expect(loadSavedCustomEffectDurationSec()).toBe(0);
+    saveCustomEffectDurationSec(5);
+    expect(loadSavedCustomEffectDurationSec()).toBe(5);
+
+    const t0 = 1_700_000_000_000;
+    const tempEffect = buildCustomImpactEffectEntity({
+      asset,
+      worldX: 200,
+      worldY: 200,
+      gridSize: 70,
+      rangeSquares: 2,
+      measuredVisibleRadiusPx: 70,
+      autoRemoveAt: computeAutoRemoveAt(3, t0) // vence en t0 + 3000
+    });
+    const permanentEffect = buildCustomImpactEffectEntity({
+      asset,
+      worldX: 300,
+      worldY: 300,
+      gridSize: 70,
+      rangeSquares: 2,
+      measuredVisibleRadiusPx: 70,
+      autoRemoveAt: computeAutoRemoveAt(0, t0) // "Hasta borrar" -> undefined
+    });
+    const alreadyExpiredOnLoad = buildCustomImpactEffectEntity({
+      asset,
+      worldX: 400,
+      worldY: 400,
+      gridSize: 70,
+      rangeSquares: 2,
+      measuredVisibleRadiusPx: 70,
+      autoRemoveAt: t0 - 5000 // ya vencido al cargar la partida
+    });
+
+    expect(permanentEffect.effect?.autoRemoveAt).toBeUndefined();
+    expect(tempEffect.effect?.autoRemoveAt).toBe(t0 + 3000);
+
+    // Cargar los 3 en el store
+    const prevState = useGameStore.getState();
+    useGameStore.setState({
+      game: {
+        ...prevState.game,
+        entities: [tempEffect, permanentEffect, alreadyExpiredOnLoad]
+      },
+      past: [],
+      future: []
+    });
+
+    // Al cargar en t0: el vencido se detecta y elimina; el de 3 s queda pendiente en t0 + 3000
+    const partAtLoad = partitionAutoRemoveEffects(useGameStore.getState().game.entities, t0);
+    expect(partAtLoad.expiredIds).toEqual([alreadyExpiredOnLoad.id]);
+    expect(partAtLoad.nextPendingAt).toBe(t0 + 3000);
+
+    const removedAtLoad = useGameStore.getState().removeExpiredAutoEffects(t0);
+    expect(removedAtLoad).toEqual([alreadyExpiredOnLoad.id]);
+    expect(useGameStore.getState().game.entities.map((e) => e.id)).toEqual([
+      tempEffect.id,
+      permanentEffect.id
+    ]);
+
+    // En t0 + 2999 aún sigue vivo
+    expect(useGameStore.getState().removeExpiredAutoEffects(t0 + 2999)).toEqual([]);
+    expect(useGameStore.getState().game.entities).toHaveLength(2);
+
+    // En t0 + 3000 se elimina el temporal; el "Hasta borrar" permanece intacto
+    const removedAt3s = useGameStore.getState().removeExpiredAutoEffects(t0 + 3000);
+    expect(removedAt3s).toEqual([tempEffect.id]);
+    expect(useGameStore.getState().game.entities.map((e) => e.id)).toEqual([permanentEffect.id]);
+
+    // Incluso mucho después, "Hasta borrar" nunca se elimina solo
+    expect(useGameStore.getState().removeExpiredAutoEffects(t0 + 999_999)).toEqual([]);
+    expect(useGameStore.getState().game.entities.map((e) => e.id)).toEqual([permanentEffect.id]);
   });
 });

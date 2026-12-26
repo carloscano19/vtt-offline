@@ -34,6 +34,7 @@ import { visionManager } from '../../modules/vision/visionManager';
 import { unionExplored } from '../../modules/vision/fogMemory';
 import { TokenVisibility } from '../../modules/vision/visibilityPolygon';
 import { audioManager } from '../../modules/audio/audioManager';
+import { partitionAutoRemoveEffects } from '../../modules/effects/customEffectImpact';
 import { cloudGameSync } from '../../modules/persistence/cloudGameSync';
 import { authManager } from '../../modules/auth/authManager';
 import { DiceRollOverlay } from '../dice/DiceRollOverlay';
@@ -259,6 +260,22 @@ export const MasterApp: React.FC = () => {
     if (!isAuthenticated) return;
     audioManager.sync(game.music);
   }, [game.music, isAuthenticated]);
+
+  // 4d. Eliminación automática de efectos con `effect.autoRemoveAt` (solo máster; se sincroniza como borrado normal)
+  useEffect(() => {
+    if (!hasControl || !isAuthenticated) return;
+    const { expiredIds, nextPendingAt } = partitionAutoRemoveEffects(game.entities);
+    if (expiredIds.length > 0) {
+      useGameStore.getState().removeExpiredAutoEffects();
+      return;
+    }
+    if (nextPendingAt === null) return;
+    const delayMs = Math.max(25, nextPendingAt - Date.now() + 20);
+    const timer = setTimeout(() => {
+      useGameStore.getState().removeExpiredAutoEffects();
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [game.entities, hasControl, isAuthenticated]);
 
   useEffect(() => {
     syncChannel.sendRuler(ruler);

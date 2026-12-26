@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Cloud, Disc, Flame, Link2, Search, Sparkles, Volume2, X } from 'lucide-react';
+import { Clock, Cloud, Disc, Flame, Link2, Search, Sparkles, Volume2, X } from 'lucide-react';
 import { getAllAssets, getAsset } from '../../../db/dexie';
 import type { AssetItem } from '../../../types/game';
 import { useGameStore } from '../../../stores/useGameStore';
@@ -11,21 +11,28 @@ import {
   type ThrowImpactPresetId
 } from '../../../modules/effects/effectAttackEvents';
 import {
+  computeAutoRemoveAt,
+  CUSTOM_EFFECT_DURATION_OPTIONS,
   DEFAULT_THROW_CUSTOM_EFFECT_SFX_ID,
   filterCustomEffectAssets,
   getSessionCustomEffectRadiusSquares,
   loadFirecrackerCustomOverride,
+  loadSavedCustomEffectDurationSec,
   loadSavedSoundForCustomEffect,
+  normalizeCustomEffectDurationSec,
   placeCustomImpactEffect,
   resolveFirecrackerCustomAsset,
+  saveCustomEffectDurationSec,
   saveFirecrackerCustomOverride,
   saveSoundForCustomEffect,
   setSessionCustomEffectRadiusSquares,
+  type CustomEffectDurationSec,
   type FirecrackerCustomOverride
 } from '../../../modules/effects/customEffectImpact';
 import {
   BUILTIN_SFX_LIST,
-  isCustomSfxAsset
+  isCustomSfxAsset,
+  SFX_CATEGORY_MAP
 } from '../../../modules/audio/sfxCatalog';
 import { VideoThumbnail } from './EffectsTab';
 
@@ -77,6 +84,9 @@ export const ThrowImpactBar: React.FC<ThrowImpactBarProps> = ({
   const [firecrackerOverride, setFirecrackerOverride] = useState<FirecrackerCustomOverride | null>(
     () => loadFirecrackerCustomOverride()
   );
+  const [customDurationSec, setCustomDurationSec] = useState<CustomEffectDurationSec>(() =>
+    loadSavedCustomEffectDurationSec()
+  );
 
   // Cargar "Mis Efectos" y "Sonido propio" cuando se abre el panel "Mi efecto"
   useEffect(() => {
@@ -126,6 +136,7 @@ export const ThrowImpactBar: React.FC<ThrowImpactBarProps> = ({
     if (presetId === 'firecracker' && firecrackerOverride) {
       const resolved = await resolveFirecrackerCustomAsset((id) => getAsset(id));
       if (resolved) {
+        const durSec = normalizeCustomEffectDurationSec(resolved.override.durationSec);
         await placeCustomImpactEffect({
           asset: resolved.asset,
           worldX,
@@ -133,6 +144,7 @@ export const ThrowImpactBar: React.FC<ThrowImpactBarProps> = ({
           gridSize,
           rangeSquares: resolved.override.rangeSquares,
           soundId: resolved.override.soundId,
+          autoRemoveAt: computeAutoRemoveAt(durSec),
           addEntity: store.addEntity,
           selectEntity: ui.selectEntity,
           setActiveSidebarTab: ui.setActiveSidebarTab,
@@ -164,7 +176,8 @@ export const ThrowImpactBar: React.FC<ThrowImpactBarProps> = ({
       assetId: asset.id,
       assetName: asset.name,
       rangeSquares: customRadiusSquares,
-      soundId: soundToUse
+      soundId: soundToUse,
+      durationSec: customDurationSec
     });
     setFirecrackerOverride(saved);
     useUIStore
@@ -198,6 +211,7 @@ export const ThrowImpactBar: React.FC<ThrowImpactBarProps> = ({
         gridSize: store.game.grid.size || 70,
         rangeSquares: customRadiusSquares,
         soundId: soundToUse,
+        autoRemoveAt: computeAutoRemoveAt(customDurationSec),
         addEntity: store.addEntity,
         selectEntity: ui.selectEntity,
         setActiveSidebarTab: ui.setActiveSidebarTab,
@@ -370,7 +384,7 @@ export const ThrowImpactBar: React.FC<ThrowImpactBarProps> = ({
                 <option value="">Sin sonido</option>
                 {BUILTIN_SFX_LIST.map((s) => (
                   <option key={s.id} value={s.id}>
-                    {s.emoji} {s.label}
+                    {SFX_CATEGORY_MAP[s.category]?.emoji ?? '🔊'} {s.name}
                   </option>
                 ))}
                 {customSfxAssets.length > 0 && (
@@ -382,6 +396,31 @@ export const ThrowImpactBar: React.FC<ThrowImpactBarProps> = ({
                     ))}
                   </optgroup>
                 )}
+              </select>
+            </label>
+          </div>
+
+          {/* Duración opcional ("Se quita solo") */}
+          <div className="flex items-center gap-2">
+            <label className="flex items-center gap-1.5 text-[11px] text-slate-300 w-full">
+              <Clock className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+              <span>Duración</span>
+              <select
+                aria-label="Duración del efecto"
+                value={String(customDurationSec)}
+                onChange={(e) => {
+                  const next = saveCustomEffectDurationSec(
+                    normalizeCustomEffectDurationSec(e.target.value)
+                  );
+                  setCustomDurationSec(next);
+                }}
+                className="flex-1 bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-[11px] text-white cursor-pointer"
+              >
+                {CUSTOM_EFFECT_DURATION_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={String(opt.value)}>
+                    {opt.label}
+                  </option>
+                ))}
               </select>
             </label>
           </div>

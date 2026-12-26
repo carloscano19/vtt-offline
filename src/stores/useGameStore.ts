@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { syncLinkedEffectAndZones } from '../modules/effects/effectZones';
+import { partitionAutoRemoveEffects } from '../modules/effects/customEffectImpact';
 import {
   GameState,
   GridConfig,
@@ -241,6 +242,8 @@ interface GameStoreState {
     historyEntitiesOverride?: Entity[]
   ) => void;
   removeEntities: (ids: string[]) => void;
+  /** Elimina efectos con `effect.autoRemoveAt <= now` sin ensuciar el historial (solo máster). */
+  removeExpiredAutoEffects: (now?: number) => string[];
   toggleEntityLock: (id: string) => void;
   toggleEntityVisibility: (id: string) => void;
   reorderEntity: (id: string, toIndex: number) => void;
@@ -730,6 +733,38 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         future: []
       };
     });
+  },
+
+  removeExpiredAutoEffects: (now = Date.now()) => {
+    let removedIds: string[] = [];
+    set((state) => {
+      const { expiredIds } = partitionAutoRemoveEffects(state.game.entities, now);
+      if (expiredIds.length === 0) return state;
+      removedIds = expiredIds;
+      const expiredSet = new Set(expiredIds);
+      for (const ent of state.game.entities) {
+        if (ent.type === 'zone' && ent.zone?.attachedEffectId && expiredSet.has(ent.zone.attachedEffectId)) {
+          expiredSet.add(ent.id);
+        }
+      }
+      const nextEntities = state.game.entities.filter((e) => !expiredSet.has(e.id));
+      const updatedGame: GameState = {
+        ...state.game,
+        entities: nextEntities,
+        updatedAt: Date.now()
+      };
+      try {
+        const ui = useUIStore.getState();
+        if (ui.selectedEntityIds.some((id) => expiredSet.has(id))) {
+          ui.setSelectedEntityIds(ui.selectedEntityIds.filter((id) => !expiredSet.has(id)));
+        }
+      } catch {
+        // ignore
+      }
+      syncChannel.sendState(updatedGame, true);
+      return { game: updatedGame };
+    });
+    return removedIds;
   },
 
   toggleEntityLock: (id) => {

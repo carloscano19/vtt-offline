@@ -7,12 +7,89 @@ import { sfxManager } from '../audio/sfxManager';
 export const DEFAULT_THROW_CUSTOM_EFFECT_SFX_ID = 'builtin:critico-estallido';
 export const THROW_CUSTOM_SFX_STORAGE_KEY = 'vtt_throw_custom_effect_sfx_v1';
 export const THROW_FIRECRACKER_OVERRIDE_STORAGE_KEY = 'vtt_throw_impact_custom_asset_v1';
+export const THROW_CUSTOM_DURATION_STORAGE_KEY = 'vtt_throw_custom_effect_duration_v1';
+
+export type CustomEffectDurationSec = 0 | 3 | 5 | 10;
+
+export const CUSTOM_EFFECT_DURATION_OPTIONS: ReadonlyArray<{
+  value: CustomEffectDurationSec;
+  label: string;
+}> = [
+  { value: 0, label: 'Hasta borrar' },
+  { value: 3, label: '3 s' },
+  { value: 5, label: '5 s' },
+  { value: 10, label: '10 s' }
+];
+
+export function normalizeCustomEffectDurationSec(raw: unknown): CustomEffectDurationSec {
+  const n = Number(raw);
+  if (n === 3 || n === 5 || n === 10) return n;
+  return 0;
+}
+
+export function loadSavedCustomEffectDurationSec(): CustomEffectDurationSec {
+  if (typeof window === 'undefined' || !window.localStorage) return 0;
+  try {
+    return normalizeCustomEffectDurationSec(
+      window.localStorage.getItem(THROW_CUSTOM_DURATION_STORAGE_KEY)
+    );
+  } catch {
+    return 0;
+  }
+}
+
+export function saveCustomEffectDurationSec(
+  sec: CustomEffectDurationSec
+): CustomEffectDurationSec {
+  const clean = normalizeCustomEffectDurationSec(sec);
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(THROW_CUSTOM_DURATION_STORAGE_KEY, String(clean));
+    } catch {
+      // ignore
+    }
+  }
+  return clean;
+}
+
+export function computeAutoRemoveAt(
+  durationSec: CustomEffectDurationSec,
+  now: number = Date.now()
+): number | undefined {
+  return durationSec > 0 ? now + durationSec * 1000 : undefined;
+}
+
+/**
+ * Clasifica los efectos con `effect.autoRemoveAt`:
+ * - `expiredIds`: ya vencidos (`autoRemoveAt <= now`), listos para borrar de inmediato.
+ * - `nextPendingAt`: marca temporal más próxima aún pendiente (o `null` si no hay ninguno).
+ */
+export function partitionAutoRemoveEffects(
+  entities: readonly Entity[],
+  now: number = Date.now()
+): { expiredIds: string[]; nextPendingAt: number | null } {
+  const expiredIds: string[] = [];
+  let nextPendingAt: number | null = null;
+  for (let i = 0; i < entities.length; i++) {
+    const e = entities[i];
+    if (e.type !== 'effect') continue;
+    const at = e.effect?.autoRemoveAt;
+    if (typeof at !== 'number' || !Number.isFinite(at)) continue;
+    if (at <= now) {
+      expiredIds.push(e.id);
+    } else if (nextPendingAt === null || at < nextPendingAt) {
+      nextPendingAt = at;
+    }
+  }
+  return { expiredIds, nextPendingAt };
+}
 
 export interface FirecrackerCustomOverride {
   assetId: string;
   assetName: string;
   rangeSquares: number;
   soundId: string;
+  durationSec?: CustomEffectDurationSec;
 }
 
 export function loadFirecrackerCustomOverride(): FirecrackerCustomOverride | null {
@@ -35,7 +112,8 @@ export function loadFirecrackerCustomOverride(): FirecrackerCustomOverride | nul
       soundId:
         typeof parsed.soundId === 'string'
           ? parsed.soundId
-          : DEFAULT_THROW_CUSTOM_EFFECT_SFX_ID
+          : DEFAULT_THROW_CUSTOM_EFFECT_SFX_ID,
+      durationSec: normalizeCustomEffectDurationSec(parsed.durationSec)
     };
   } catch {
     return null;
@@ -55,7 +133,8 @@ export function saveFirecrackerCustomOverride(
       assetId: override.assetId,
       assetName: override.assetName,
       rangeSquares: roundZoneSquares(override.rangeSquares, 0.5, 20),
-      soundId: override.soundId
+      soundId: override.soundId,
+      durationSec: normalizeCustomEffectDurationSec(override.durationSec)
     };
     window.localStorage.setItem(THROW_FIRECRACKER_OVERRIDE_STORAGE_KEY, JSON.stringify(clean));
     return clean;

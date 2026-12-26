@@ -440,6 +440,8 @@ export interface EffectConfig {
   rangeSquares?: number;
   /** Radio visible real medido del asset importado a escala 1 (px, ignorando margen transparente). */
   visualBaseRadiusPx?: number;
+  /** Marca temporal (ms) a partir de la cual el máster elimina automáticamente el efecto (opcional). */
+  autoRemoveAt?: number;
   /** Estado sugerido para preseleccionar en el panel «Afectados» del efecto (opcional). */
   suggestedStatus?: string;
   crossDirection?: 'cw' | 'ccw'; // Sentido de rotación continua (default 'cw')
