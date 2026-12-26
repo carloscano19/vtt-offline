@@ -268,7 +268,7 @@ export const useUIStore = create<UIStoreState>((set) => ({
 
   dtpPanelOpen: readInitialDtpPanelOpen(),
   dtpPanelWidth: readInitialDtpPanelWidth(),
-  dtpCalculatorOpen: true,
+  dtpCalculatorOpen: false,
   dtpCalculatorModalOpen: false,
   dtpCalculatorModalTemporarilyHidden: false,
   dtpActionsExpanded: false,

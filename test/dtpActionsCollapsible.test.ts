@@ -27,6 +27,13 @@ describe('CAMBIO 1 — Acciones del atacante plegadas por defecto y subtítulos 
     expect(useUIStore.getState().dtpActionsExpanded).toBe(false);
   });
 
+  it('la mini calculadora del lateral empieza plegada por defecto (dtpCalculatorOpen = false) y setDtpToolTab la despliega', () => {
+    expect(useUIStore.getInitialState().dtpCalculatorOpen).toBe(false);
+    useUIStore.setState({ dtpCalculatorOpen: false });
+    useUIStore.getState().setDtpToolTab('crits');
+    expect(useUIStore.getState().dtpCalculatorOpen).toBe(true);
+  });
+
   it('detecta títulos de sección (sin ataque utilizable) para mostrarlos como subtítulos sin botón', () => {
     expect(isMonsterActionSectionHeading('TÁCTICA Y ATAQUE BÁSICO')).toBe(true);
     expect(isMonsterActionSectionHeading('HABILIDADES ESPECIALES')).toBe(true);
