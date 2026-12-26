@@ -44,6 +44,7 @@ import {
 } from '../../../../modules/online/privateMessagingManager';
 import { DtpTokenSheetEditor } from './DtpTokenSheetEditor';
 import { DtpCalculatorPanel } from './DtpCalculatorPanel';
+import { BulkTokenPvBar } from './BulkTokenPvBar';
 import { DeathCinematicPopover } from '../DeathCinematicPopover';
 import type { Entity } from '../../../../types/entity';
 
@@ -1002,6 +1003,9 @@ export const DtpCombatSidebar: React.FC = () => {
           <RefreshCw className={`w-3.5 h-3.5 ${bestiaryLoading ? 'animate-spin' : ''}`} />
         </button>
       </div>
+
+      {/* Barra de edición masiva de PV cuando hay 2+ tokens seleccionados */}
+      <BulkTokenPvBar />
 
       {/* Aviso discreto si algún token vinculado tenía cambios manuales al sincronizar */}
       {skippedManualSync.length > 0 && (

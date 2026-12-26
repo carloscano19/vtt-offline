@@ -52,6 +52,7 @@ import { shouldTrimAsset, trimTokenImage, calculateEntityPositionShift } from '.
 import { EyeDropperButton } from '../../common/EyeDropperButton';
 import { crossTrapManager } from '../../../modules/traps/crossTrapManager';
 import { DeathCinematicPopover } from './DeathCinematicPopover';
+import { BulkTokenPvBar } from './dtp/BulkTokenPvBar';
 
 const EFFECT_PRESET_NAMES: Record<string, string> = {
   torch: 'Antorcha de pared',
@@ -253,6 +254,9 @@ export const PropertiesTab: React.FC = () => {
 
   return (
     <div className="p-4 space-y-4 text-xs text-slate-200 overflow-y-auto max-h-full">
+      {/* Barra masiva de PV cuando hay 2+ tokens seleccionados */}
+      <BulkTokenPvBar compact />
+
       {/* Cabecera con Nombre y tipo */}
       <div>
         <div className="flex items-center justify-between mb-1.5">

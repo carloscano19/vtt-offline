@@ -266,6 +266,10 @@ interface GameStoreState {
   setTokenDtp: (entityId: string, dtp: TokenDtpStats | undefined) => void;
   patchTokenDtp: (entityId: string, partial: Partial<TokenDtpStats>) => void;
   adjustTokenPv: (entityId: string, delta: number) => void;
+  adjustTokensPvBatch: (
+    entityIds: readonly string[],
+    delta: number
+  ) => { changedCount: number; reachedZeroIds: string[] };
   adjustTokenPp: (entityId: string, delta: number) => void;
   linkTokenToBestiaryMonster: (
     entityId: string,
@@ -2053,6 +2057,55 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         future: []
       };
     });
+  },
+
+  adjustTokensPvBatch: (entityIds, delta) => {
+    const result = { changedCount: 0, reachedZeroIds: [] as string[] };
+    if (!Number.isFinite(delta) || delta === 0 || !Array.isArray(entityIds) || entityIds.length === 0) {
+      return result;
+    }
+    const idSet = new Set(entityIds);
+    set((state) => {
+      let changedCount = 0;
+      const reachedZeroIds: string[] = [];
+
+      const entities = state.game.entities.map((e) => {
+        if (!idSet.has(e.id) || e.type !== 'token') return e;
+        // Solo para tokens que ya tienen PV definidos; ignorar el resto sin error
+        if (!e.dtp || !Number.isFinite(e.dtp.pvMax) || e.dtp.pvMax <= 0) return e;
+        const prevCurrent = Number.isFinite(e.dtp.pvCurrent) ? e.dtp.pvCurrent : e.dtp.pvMax;
+        const nextCurrent = Math.max(0, Math.min(e.dtp.pvMax, Math.round(prevCurrent + delta)));
+        if (nextCurrent === prevCurrent) return e;
+
+        changedCount++;
+        if (prevCurrent > 0 && nextCurrent === 0) {
+          reachedZeroIds.push(e.id);
+        }
+        return {
+          ...e,
+          dtp: {
+            ...e.dtp,
+            pvCurrent: nextCurrent
+          }
+        };
+      });
+
+      if (changedCount === 0) return state;
+
+      result.changedCount = changedCount;
+      result.reachedZeroIds = reachedZeroIds;
+      const past = [...state.past, createHistorySnapshot(state.game)];
+      return {
+        game: {
+          ...state.game,
+          entities,
+          updatedAt: Date.now()
+        },
+        past,
+        future: []
+      };
+    });
+    return result;
   },
 
   adjustTokenPp: (entityId, delta) => {
