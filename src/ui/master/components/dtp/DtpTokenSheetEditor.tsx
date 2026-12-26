@@ -22,6 +22,10 @@ import {
   normalizeDtpBiOption,
   recalculateTokenDtpForMonsterLevel
 } from '../../../../modules/dtp/tokenDtpHelpers';
+import {
+  formatSignedModifier,
+  getEffectiveDtpStats
+} from '../../../../modules/dtp/statusModifiers';
 import { useGameStore } from '../../../../stores/useGameStore';
 import { useUIStore } from '../../../../stores/useUIStore';
 
@@ -139,6 +143,8 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
     if (!linkedMonster || !existing) return null;
     return recalculateTokenDtpForMonsterLevel(linkedMonster, existing, selectedLevelRatio).dtp;
   }, [linkedMonster, existing, selectedLevelRatio]);
+
+  const effectiveStats = useMemo(() => getEffectiveDtpStats(entity), [entity]);
 
   const parseOptInt = (val: string): number | null => {
     if (val.trim() === '') return null;
@@ -539,15 +545,18 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
       {/* Stats numéricos */}
       <div className="grid grid-cols-4 gap-1.5">
         {[
-          { label: 'BO', val: BO, set: setBO, color: 'text-emerald-300' },
-          { label: 'BD', val: BD, set: setBD, color: 'text-rose-300' },
-          { label: 'BL', val: BL, set: setBL, color: 'text-emerald-300' },
-          { label: 'BM', val: BM, set: setBM, color: 'text-purple-300' },
-          { label: 'BDM', val: BDM, set: setBDM, color: 'text-rose-300' },
-          { label: 'MM', val: MM, set: setMM, color: 'text-amber-300', placeholder: '0' },
-          { label: 'INI', val: INI, set: setINI, color: 'text-sky-300', placeholder: '0' },
-          { label: 'BA (Astuta)', val: BA, set: setBA, color: 'text-teal-300', placeholder: '—' }
-        ].map((f) => (
+          { key: 'BO' as const, label: 'BO', val: BO, set: setBO, color: 'text-emerald-300' },
+          { key: 'BD' as const, label: 'BD', val: BD, set: setBD, color: 'text-rose-300' },
+          { key: 'BL' as const, label: 'BL', val: BL, set: setBL, color: 'text-emerald-300' },
+          { key: 'BM' as const, label: 'BM', val: BM, set: setBM, color: 'text-purple-300' },
+          { key: 'BDM' as const, label: 'BDM', val: BDM, set: setBDM, color: 'text-rose-300' },
+          { key: 'MM' as const, label: 'MM', val: MM, set: setMM, color: 'text-amber-300', placeholder: '0' },
+          { key: null, label: 'INI', val: INI, set: setINI, color: 'text-sky-300', placeholder: '0' },
+          { key: null, label: 'BA (Astuta)', val: BA, set: setBA, color: 'text-teal-300', placeholder: '—' }
+        ].map((f) => {
+          const modDelta = f.key && effectiveStats ? effectiveStats.modifiers[f.key] : 0;
+          const effVal = f.key && effectiveStats ? effectiveStats.effective[f.key] : null;
+          return (
           <div key={f.label}>
             <label className={`block text-[10px] font-semibold mb-0.5 truncate ${f.color}`} title={f.label}>
               {f.label}
@@ -559,9 +568,23 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
               onChange={(e) => f.set(e.target.value)}
               className="w-full bg-slate-900 border border-slate-700 rounded px-1 py-1 text-white font-mono text-center focus:outline-none focus:border-sky-500 placeholder:text-slate-600"
             />
+            {modDelta !== 0 && effVal !== null && (
+              <div
+                className="text-[9px] font-mono text-amber-300 text-center mt-0.5 leading-tight"
+                title={`Efectivo: ${effVal} (modificadores de estados)`}
+              >
+                Efectivo: {effVal} ({formatSignedModifier(modDelta)})
+              </div>
+            )}
           </div>
-        ))}
+          );
+        })}
       </div>
+      {effectiveStats?.hasAnyModifier && (
+        <p className="text-[10px] text-amber-300/90">
+          Nota: los valores «Efectivo» incluyen modificadores de estados activos; al guardar solo se guarda el valor base.
+        </p>
+      )}
 
       {/* Bonificaciones sociales: BE (Elocuente) y BI (Intimidante) */}
       <div className="grid grid-cols-2 gap-1.5">

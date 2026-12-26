@@ -57,11 +57,17 @@ export const DEFAULT_STATUS_DESCRIPTIONS: Record<string, string> = {
   Acelerado: 'Velocidad duplicada, bonificador a CA y acción adicional.'
 };
 
+export type StatusModifierStatKey = 'BO' | 'BD' | 'BL' | 'BM' | 'BDM' | 'MM';
+
+export type TokenStatusModifiers = Partial<Record<StatusModifierStatKey, number>>;
+
 export interface TokenStatus {
   id: string;
   type: string; // DefaultStatusType o personalizado
   turnsRemaining: number | null; // null = indefinido
   visibleToPlayers: boolean;
+  /** Modificadores temporales a stats DTP mientras dure el estado (solo máster). */
+  modifiers?: TokenStatusModifiers;
 }
 
 export interface Point2D {

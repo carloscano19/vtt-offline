@@ -10,11 +10,21 @@ import {
   Clock,
   Infinity as InfinityIcon,
   Search,
-  Flame
+  Flame,
+  Sliders
 } from 'lucide-react';
 import { useGameStore } from '../../../stores/useGameStore';
 import { useUIStore } from '../../../stores/useUIStore';
-import { DEFAULT_STATUS_DESCRIPTIONS } from '../../../types/entity';
+import {
+  DEFAULT_STATUS_DESCRIPTIONS,
+  type StatusModifierStatKey,
+  type TokenStatusModifiers
+} from '../../../types/entity';
+import {
+  formatStatusModifiersSummary,
+  normalizeStatusModifiers,
+  STATUS_MODIFIER_KEYS
+} from '../../../modules/dtp/statusModifiers';
 import {
   buildAvailableStatusNames,
   compareStatusesEs,
@@ -27,6 +37,32 @@ interface StatusOptionItem {
   value: string;
   label: string;
   isCustomCreate: boolean;
+}
+
+type ModifierDraft = Record<StatusModifierStatKey, string>;
+
+const EMPTY_MODIFIER_DRAFT: ModifierDraft = {
+  BO: '',
+  BD: '',
+  BL: '',
+  BM: '',
+  BDM: '',
+  MM: ''
+};
+
+function modifiersToDraft(mods?: TokenStatusModifiers): ModifierDraft {
+  return {
+    BO: mods?.BO ? String(mods.BO) : '',
+    BD: mods?.BD ? String(mods.BD) : '',
+    BL: mods?.BL ? String(mods.BL) : '',
+    BM: mods?.BM ? String(mods.BM) : '',
+    BDM: mods?.BDM ? String(mods.BDM) : '',
+    MM: mods?.MM ? String(mods.MM) : ''
+  };
+}
+
+function draftToModifiers(draft: ModifierDraft): TokenStatusModifiers | undefined {
+  return normalizeStatusModifiers(draft);
 }
 
 export const TokenStatusesModal: React.FC = () => {
@@ -49,6 +85,12 @@ export const TokenStatusesModal: React.FC = () => {
   const [isInfinite, setIsInfinite] = useState<boolean>(false);
   const [turns, setTurns] = useState<number>(1);
   const [visibleToPlayers, setVisibleToPlayers] = useState<boolean>(true);
+  const [newModsOpen, setNewModsOpen] = useState<boolean>(false);
+  const [newModsAll, setNewModsAll] = useState<string>('');
+  const [newModsDraft, setNewModsDraft] = useState<ModifierDraft>(EMPTY_MODIFIER_DRAFT);
+  const [editingModsStatusId, setEditingModsStatusId] = useState<string | null>(null);
+  const [editModsAll, setEditModsAll] = useState<string>('');
+  const [editModsDraft, setEditModsDraft] = useState<ModifierDraft>(EMPTY_MODIFIER_DRAFT);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -93,6 +135,12 @@ export const TokenStatusesModal: React.FC = () => {
     if (editingTokenId) {
       setSearchQuery('');
       setActiveIndex(0);
+      setNewModsOpen(false);
+      setNewModsAll('');
+      setNewModsDraft(EMPTY_MODIFIER_DRAFT);
+      setEditingModsStatusId(null);
+      setEditModsAll('');
+      setEditModsDraft(EMPTY_MODIFIER_DRAFT);
       // Enfocar buscador al abrir para teclear de inmediato
       const id = window.setTimeout(() => {
         searchInputRef.current?.focus();
@@ -137,15 +185,19 @@ export const TokenStatusesModal: React.FC = () => {
       return;
     }
 
+    const parsedMods = draftToModifiers(newModsDraft);
     addTokenStatus(token.id, {
       type: finalType,
       turnsRemaining: isInfinite ? null : Math.max(1, turns),
-      visibleToPlayers
+      visibleToPlayers,
+      ...(parsedMods ? { modifiers: parsedMods } : {})
     });
 
     addToast(`Estado "${finalType}" añadido a ${token.name}`, 'info', 2000);
     setSearchQuery('');
     setActiveIndex(0);
+    setNewModsAll('');
+    setNewModsDraft(EMPTY_MODIFIER_DRAFT);
     searchInputRef.current?.focus();
   };
 
@@ -243,14 +295,26 @@ export const TokenStatusesModal: React.FC = () => {
               No hay estados o condiciones activas en este token.
             </div>
           ) : (
-            <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
-              {currentStatuses.map((st) => (
+            <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+              {currentStatuses.map((st) => {
+                const modSummary = formatStatusModifiersSummary(st.modifiers);
+                const isEditingMods = editingModsStatusId === st.id;
+                return (
                 <div
                   key={st.id}
-                  className="flex items-center justify-between p-2 rounded-lg bg-slate-800/70 border border-slate-700/80 text-xs"
+                  className="p-2 rounded-lg bg-slate-800/70 border border-slate-700/80 text-xs space-y-2"
                 >
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0 flex-wrap">
                     <span className="font-semibold text-white">{st.type}</span>
+                    {modSummary && (
+                      <span
+                        className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-950/70 border border-amber-600/40 text-amber-200"
+                        title="Modificadores activos (solo máster)"
+                      >
+                        {modSummary}
+                      </span>
+                    )}
                     <div className="inline-flex items-center gap-0.5 bg-slate-900 border border-slate-700 rounded p-0.5">
                       {/* Botón decrementar turnos (elimina si llega a 0) */}
                       <button
@@ -303,7 +367,30 @@ export const TokenStatusesModal: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1 shrink-0">
+                    {/* Botón ver/editar modificadores de este estado */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isEditingMods) {
+                          setEditingModsStatusId(null);
+                        } else {
+                          setEditingModsStatusId(st.id);
+                          setEditModsAll('');
+                          setEditModsDraft(modifiersToDraft(st.modifiers));
+                        }
+                      }}
+                      className={`px-1.5 py-1 rounded text-[10px] font-medium flex items-center gap-1 border transition-colors cursor-pointer ${
+                        isEditingMods || modSummary
+                          ? 'bg-amber-950/70 border-amber-500/60 text-amber-200'
+                          : 'bg-slate-900/70 border-slate-700 text-slate-300 hover:text-white hover:border-slate-500'
+                      }`}
+                      title="Ver o editar modificadores a la ficha mientras dure este estado"
+                    >
+                      <Sliders className="w-3 h-3" />
+                      <span>Modificadores</span>
+                    </button>
+
                     {/* Botón cambiar visibilidad a jugadores */}
                     <button
                       type="button"
@@ -340,8 +427,83 @@ export const TokenStatusesModal: React.FC = () => {
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
+                  </div>
+
+                  {isEditingMods && (
+                    <div className="pt-2 border-t border-slate-700/70 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] text-amber-300 font-semibold">
+                          Modificadores de "{st.type}" (vacío o 0 = sin efecto)
+                        </span>
+                        <label className="flex items-center gap-1 text-[10px] text-slate-300">
+                          <span>Todos:</span>
+                          <input
+                            type="number"
+                            aria-label="Aplicar a todos los modificadores"
+                            placeholder="0"
+                            value={editModsAll}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              setEditModsAll(v);
+                              setEditModsDraft({
+                                BO: v,
+                                BD: v,
+                                BL: v,
+                                BM: v,
+                                BDM: v,
+                                MM: v
+                              });
+                            }}
+                            className="w-14 bg-slate-950 border border-amber-600/50 rounded px-1.5 py-0.5 text-[11px] font-mono text-center text-white focus:outline-none focus:border-amber-400"
+                          />
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-6 gap-1">
+                        {STATUS_MODIFIER_KEYS.map((key) => (
+                          <div key={key}>
+                            <label className="block text-[9px] text-slate-400 text-center font-semibold mb-0.5">
+                              {key}
+                            </label>
+                            <input
+                              type="number"
+                              aria-label={`Modificador ${key}`}
+                              placeholder="0"
+                              value={editModsDraft[key]}
+                              onChange={(e) =>
+                                setEditModsDraft((prev) => ({ ...prev, [key]: e.target.value }))
+                              }
+                              className="w-full bg-slate-950 border border-slate-700 rounded px-1 py-0.5 text-[11px] font-mono text-center text-white focus:outline-none focus:border-amber-400"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditingModsStatusId(null)}
+                          className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-700 text-[10px] text-slate-300 cursor-pointer"
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            updateTokenStatus(token.id, st.id, {
+                              modifiers: draftToModifiers(editModsDraft)
+                            });
+                            setEditingModsStatusId(null);
+                            addToast(`Modificadores de "${st.type}" actualizados (Ctrl+Z para deshacer)`, 'info', 2000);
+                          }}
+                          className="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[10px] cursor-pointer"
+                        >
+                          Guardar
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -499,6 +661,73 @@ export const TokenStatusesModal: React.FC = () => {
                   <span>Visible para jugadores</span>
                 </span>
               </label>
+            </div>
+
+            {/* Sección opcional: Modificadores mientras dure el estado */}
+            <div className="pt-1 border-t border-slate-800/80 space-y-2">
+              <button
+                type="button"
+                onClick={() => setNewModsOpen((v) => !v)}
+                className="w-full flex items-center justify-between text-xs text-amber-300 hover:text-amber-200 font-medium cursor-pointer"
+              >
+                <span className="flex items-center gap-1.5">
+                  <Sliders className="w-3.5 h-3.5" />
+                  <span>Modificadores mientras dure (opcional)</span>
+                </span>
+                <span className="text-[10px] text-slate-400">
+                  {newModsOpen ? 'Ocultar' : 'Añadir'}
+                </span>
+              </button>
+              {newModsOpen && (
+                <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-700/80 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] text-slate-400">
+                      Vacío o 0 = sin efecto (admite negativos)
+                    </span>
+                    <label className="flex items-center gap-1.5 text-[11px] text-amber-200 font-semibold">
+                      <span>Todos:</span>
+                      <input
+                        type="number"
+                        aria-label="Todos los modificadores"
+                        placeholder="0"
+                        value={newModsAll}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setNewModsAll(v);
+                          setNewModsDraft({
+                            BO: v,
+                            BD: v,
+                            BL: v,
+                            BM: v,
+                            BDM: v,
+                            MM: v
+                          });
+                        }}
+                        className="w-16 bg-slate-900 border border-amber-500/60 rounded px-1.5 py-0.5 text-xs font-mono text-center text-white focus:outline-none focus:border-amber-400"
+                      />
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-6 gap-1.5">
+                    {STATUS_MODIFIER_KEYS.map((key) => (
+                      <div key={key}>
+                        <label className="block text-[10px] text-slate-400 text-center font-semibold mb-0.5">
+                          {key}
+                        </label>
+                        <input
+                          type="number"
+                          aria-label={`Nuevo modificador ${key}`}
+                          placeholder="0"
+                          value={newModsDraft[key]}
+                          onChange={(e) =>
+                            setNewModsDraft((prev) => ({ ...prev, [key]: e.target.value }))
+                          }
+                          className="w-full bg-slate-900 border border-slate-700 rounded px-1 py-1 text-xs font-mono text-center text-white focus:outline-none focus:border-amber-400"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 

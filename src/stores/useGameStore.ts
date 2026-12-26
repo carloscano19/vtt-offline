@@ -37,6 +37,7 @@ import {
   normalizeTokenDtp,
   recalculateTokenDtpForMonsterLevel
 } from '../modules/dtp/tokenDtpHelpers';
+import { normalizeStatusModifiers } from '../modules/dtp/statusModifiers';
 import {
   DEATH_CINEMATIC_MAP,
   DeathRemainsMode,
@@ -1108,11 +1109,13 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     set((state) => {
       const past = [...state.past, createHistorySnapshot(state.game)];
       const cleanType = typeof status.type === 'string' ? status.type.trim() : '';
+      const cleanModifiers = normalizeStatusModifiers(status.modifiers);
       const newStatus: TokenStatus = {
         id: 'id' in status && status.id ? status.id : `status_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
         type: cleanType || status.type,
         turnsRemaining: status.turnsRemaining !== undefined ? status.turnsRemaining : 1,
-        visibleToPlayers: status.visibleToPlayers !== false
+        visibleToPlayers: status.visibleToPlayers !== false,
+        ...(cleanModifiers ? { modifiers: cleanModifiers } : {})
       };
       const entities = state.game.entities.map((e) => {
         if (e.id !== tokenId || e.type !== 'token') return e;
@@ -1161,7 +1164,16 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         const current = Array.isArray(e.statuses) ? e.statuses : [];
         return {
           ...e,
-          statuses: current.map((s) => (s.id === statusId ? { ...s, ...updates } : s))
+          statuses: current.map((s) => {
+            if (s.id !== statusId) return s;
+            const merged = { ...s, ...updates };
+            if ('modifiers' in updates) {
+              const cleanModifiers = normalizeStatusModifiers(updates.modifiers);
+              const { modifiers: _drop, ...withoutMods } = merged;
+              return cleanModifiers ? { ...withoutMods, modifiers: cleanModifiers } : withoutMods;
+            }
+            return merged;
+          })
         };
       });
       return {

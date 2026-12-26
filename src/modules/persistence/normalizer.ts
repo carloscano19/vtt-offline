@@ -7,6 +7,7 @@ import {
   PartyMemberStatus
 } from '../../types/game';
 import { normalizeTokenDtp } from '../dtp/tokenDtpHelpers';
+import { normalizeStatusModifiers } from '../dtp/statusModifiers';
 import { safeClip } from '../vision/safeClip';
 import { parseColor, colorToHex } from '../../utils/color';
 import { fitMapInViewport, isPlayerCameraOutOfBounds } from '../camera/cameraUtils';
@@ -234,11 +235,16 @@ export function normalizeEntity(entity: Entity): Entity {
     }
 
     const statuses = Array.isArray(entity.statuses)
-      ? entity.statuses.map((s) => ({
-          ...s,
-          visibleToPlayers: s.visibleToPlayers !== false,
-          turnsRemaining: typeof s.turnsRemaining === 'number' ? s.turnsRemaining : null
-        }))
+      ? entity.statuses.map((s) => {
+          const cleanModifiers = normalizeStatusModifiers(s.modifiers);
+          const { modifiers: _oldMods, ...rest } = s;
+          return {
+            ...rest,
+            visibleToPlayers: s.visibleToPlayers !== false,
+            turnsRemaining: typeof s.turnsRemaining === 'number' ? s.turnsRemaining : null,
+            ...(cleanModifiers ? { modifiers: cleanModifiers } : {})
+          };
+        })
       : [];
 
     entity = {

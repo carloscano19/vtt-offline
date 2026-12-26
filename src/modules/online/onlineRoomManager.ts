@@ -139,7 +139,9 @@ export function filterStateForRemote(game: GameState): GameState {
         };
       }
       if (Array.isArray(copy.statuses)) {
-        copy.statuses = copy.statuses.filter((st) => st.visibleToPlayers !== false);
+        copy.statuses = copy.statuses
+          .filter((st) => st.visibleToPlayers !== false)
+          .map(({ modifiers: _stripMasterMods, ...publicSt }) => publicSt);
       }
       // Garantizar que NUNCA viaje base64 de tejados dentro de ROOM_STATE_SYNC
       if (copy.type === 'map' && copy.mapData?.roofs && copy.mapData.roofs.length > 0) {

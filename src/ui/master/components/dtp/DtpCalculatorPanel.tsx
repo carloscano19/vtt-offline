@@ -74,6 +74,10 @@ import {
   getBestiaryLevelLabel,
   getBestiaryLevelPresetIndex
 } from '../../../../modules/dtp/tokenDtpHelpers';
+import {
+  formatSignedModifier,
+  getEffectiveDtpStats
+} from '../../../../modules/dtp/statusModifiers';
 import { cleanTokenName, resolveTokenDisplayName } from '../../../../utils/tokenName';
 import { getAllAssets, getAsset } from '../../../../db/dexie';
 import { DeathCinematicPopover } from '../DeathCinematicPopover';
@@ -344,6 +348,13 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     [tokens, selectedEntityIds]
   );
 
+  const attackerEffective = useMemo(() => getEffectiveDtpStats(attacker), [attacker]);
+  const defenderEffective = useMemo(() => getEffectiveDtpStats(defender), [defender]);
+  const selectedTokenEffective = useMemo(
+    () => getEffectiveDtpStats(selectedToken),
+    [selectedToken]
+  );
+
   // ── Estado de Calculadora de Ataque ──────────────────────────────────────
   const [tableKey, setTableKey] = useState<DtpAttackTableKey>('wat1');
   const [armorKey, setArmorKey] = useState<DtpArmorKey>('cuero');
@@ -455,8 +466,13 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     setBonusStat(nextStat);
     setTableKey(safeAtk);
     setActiveActionIndex(null);
-    if (dtp) {
-      const val = nextStat === 'BM' ? dtp.BM : nextStat === 'BL' ? dtp.BL : dtp.BO;
+    if (dtp && attackerEffective) {
+      const val =
+        nextStat === 'BM'
+          ? attackerEffective.effective.BM
+          : nextStat === 'BL'
+          ? attackerEffective.effective.BL
+          : attackerEffective.effective.BO;
       setBonus1(String(val));
     } else {
       setBonus1('0');
@@ -476,23 +492,23 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     setManualPvInput(null);
   }, [attacker?.id, attackerHasDtp]);
 
-  // Al cambiar el nivel o los stats del mismo atacante (selector de nivel, bestiario o Ctrl+Z),
+  // Al cambiar el nivel, stats o estados del mismo atacante,
   // actualizar B1 al momento SIN borrar la tirada en curso para recalcular el resultado al instante.
   useEffect(() => {
-    if (!attacker?.dtp) return;
+    if (!attackerEffective) return;
     if (activeActionIndex !== null) return;
     const val =
       bonusStat === 'BM'
-        ? attacker.dtp.BM
+        ? attackerEffective.effective.BM
         : bonusStat === 'BL'
-        ? attacker.dtp.BL
-        : attacker.dtp.BO;
+        ? attackerEffective.effective.BL
+        : attackerEffective.effective.BO;
     setBonus1(String(val));
   }, [
     attacker?.id,
-    attacker?.dtp?.BO,
-    attacker?.dtp?.BL,
-    attacker?.dtp?.BM,
+    attackerEffective?.effective.BO,
+    attackerEffective?.effective.BL,
+    attackerEffective?.effective.BM,
     attacker?.dtp?.levelRatio,
     bonusStat,
     activeActionIndex
@@ -503,9 +519,13 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   useEffect(() => {
     if (!defender) return;
     const dtp = defender.dtp;
-    if (dtp) {
+    if (dtp && defenderEffective) {
       setArmorKey(dtp.armor || 'cuero');
-      setPenalty1(String(tableKey === 'wsd' ? dtp.BDM : dtp.BD));
+      setPenalty1(
+        String(
+          tableKey === 'wsd' ? defenderEffective.effective.BDM : defenderEffective.effective.BD
+        )
+      );
     } else {
       setArmorKey('sa');
       setPenalty1('0');
@@ -513,11 +533,13 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     setShowDefenderKillPopover(false);
   }, [defender?.id, defenderHasDtp]);
 
-  // Al cambiar la tabla de ataque: si es magia P1 = BDM del defensor, si no P1 = BD
+  // Al cambiar la tabla de ataque o estados del defensor: si es magia P1 = BDM efectivo, si no P1 = BD efectivo
   useEffect(() => {
-    if (!defender?.dtp) return;
-    setPenalty1(String(tableKey === 'wsd' ? defender.dtp.BDM : defender.dtp.BD));
-  }, [tableKey, defender?.id, defender?.dtp?.BD, defender?.dtp?.BDM]);
+    if (!defenderEffective) return;
+    setPenalty1(
+      String(tableKey === 'wsd' ? defenderEffective.effective.BDM : defenderEffective.effective.BD)
+    );
+  }, [tableKey, defender?.id, defenderEffective?.effective.BD, defenderEffective?.effective.BDM]);
 
   // Enfocar automáticamente la 1ª casilla de tirada física al seleccionar objetivo o atacante
   useEffect(() => {
@@ -537,16 +559,25 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   const handleSelectTable = (nextTable: DtpAttackTableKey) => {
     setTableKey(nextTable);
     setActiveActionIndex(null);
-    if (defender?.dtp) {
-      setPenalty1(String(nextTable === 'wsd' ? defender.dtp.BDM : defender.dtp.BD));
+    if (defenderEffective) {
+      setPenalty1(
+        String(
+          nextTable === 'wsd' ? defenderEffective.effective.BDM : defenderEffective.effective.BD
+        )
+      );
     }
   };
 
   const handleSelectBonusStat = (stat: BonusStatKey) => {
     setBonusStat(stat);
     setActiveActionIndex(null);
-    if (attacker?.dtp) {
-      const val = stat === 'BM' ? attacker.dtp.BM : stat === 'BL' ? attacker.dtp.BL : attacker.dtp.BO;
+    if (attackerEffective) {
+      const val =
+        stat === 'BM'
+          ? attackerEffective.effective.BM
+          : stat === 'BL'
+          ? attackerEffective.effective.BL
+          : attackerEffective.effective.BO;
       setBonus1(String(val));
     } else {
       setBonus1('0');
@@ -562,20 +593,31 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     }
     if (nextTable !== tableKey) {
       setTableKey(nextTable);
-      if (defender?.dtp) {
-        setPenalty1(String(nextTable === 'wsd' ? defender.dtp.BDM : defender.dtp.BD));
+      if (defenderEffective) {
+        setPenalty1(
+          String(
+            nextTable === 'wsd' ? defenderEffective.effective.BDM : defenderEffective.effective.BD
+          )
+        );
       }
     }
   };
 
   const handleApplyMonsterAction = (parsed: ParsedMonsterActionAttack, actionIdx: number) => {
     setBonusStat(parsed.stat);
-    setBonus1(String(parsed.bonus));
+    const statusMod = attackerEffective ? attackerEffective.modifiers[parsed.stat] : 0;
+    setBonus1(String(parsed.bonus + statusMod));
     setActiveActionIndex(actionIdx);
     if (parsed.tableKey !== null) {
       setTableKey(parsed.tableKey);
-      if (defender?.dtp) {
-        setPenalty1(String(parsed.tableKey === 'wsd' ? defender.dtp.BDM : defender.dtp.BD));
+      if (defenderEffective) {
+        setPenalty1(
+          String(
+            parsed.tableKey === 'wsd'
+              ? defenderEffective.effective.BDM
+              : defenderEffective.effective.BD
+          )
+        );
       }
     }
     setTimeout(() => {
@@ -1018,10 +1060,10 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   const [maneuverOverrideIdx, setManeuverOverrideIdx] = useState<number | null>(null);
 
   useEffect(() => {
-    if (selectedToken?.dtp) {
-      setManeuverMm(String(selectedToken.dtp.MM));
+    if (selectedTokenEffective) {
+      setManeuverMm(String(selectedTokenEffective.effective.MM));
     }
-  }, [selectedToken?.id, selectedToken?.dtp?.MM]);
+  }, [selectedToken?.id, selectedTokenEffective?.effective.MM]);
 
   const maneuverCalcIdx = useMemo(() => {
     const idx = MANEUVER_TABLE.findIndex((r) => r.id === maneuverDiff);
@@ -1628,8 +1670,23 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
               </div>
               <div className="grid grid-cols-2 gap-1">
                 <div>
-                  <label className="block text-[9px] text-emerald-300/80 mb-0.5">
+                  <label className="block text-[9px] text-emerald-300/80 mb-0.5 truncate">
                     {useDirectMode ? 'BO incl.' : `B1 (${bonusStat})`}
+                    {!useDirectMode &&
+                      attackerEffective &&
+                      attackerEffective.modifiers[bonusStat] !== 0 && (
+                        <span
+                          className={`ml-1 font-mono font-bold ${
+                            attackerEffective.modifiers[bonusStat] < 0
+                              ? 'text-amber-300'
+                              : 'text-emerald-300'
+                          }`}
+                          title={`Base ${attackerEffective.base[bonusStat]} ${formatSignedModifier(attackerEffective.modifiers[bonusStat])} por estados`}
+                        >
+                          {attackerEffective.effective[bonusStat]} (
+                          {formatSignedModifier(attackerEffective.modifiers[bonusStat])})
+                        </span>
+                      )}
                   </label>
                   <input
                     type="number"
@@ -1666,8 +1723,23 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
               </div>
               <div className="grid grid-cols-2 gap-1">
                 <div>
-                  <label className="block text-[9px] text-rose-300/80 mb-0.5">
+                  <label className="block text-[9px] text-rose-300/80 mb-0.5 truncate">
                     P1 ({tableKey === 'wsd' ? 'BDM' : 'BD'})
+                    {defenderEffective &&
+                      defenderEffective.modifiers[tableKey === 'wsd' ? 'BDM' : 'BD'] !== 0 && (() => {
+                        const defKey = tableKey === 'wsd' ? 'BDM' : 'BD';
+                        const delta = defenderEffective.modifiers[defKey];
+                        return (
+                          <span
+                            className={`ml-1 font-mono font-bold ${
+                              delta < 0 ? 'text-amber-300' : 'text-emerald-300'
+                            }`}
+                            title={`Base ${defenderEffective.base[defKey]} ${formatSignedModifier(delta)} por estados`}
+                          >
+                            {defenderEffective.effective[defKey]} ({formatSignedModifier(delta)})
+                          </span>
+                        );
+                      })()}
                   </label>
                   <input
                     type="number"
