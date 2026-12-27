@@ -673,7 +673,7 @@ export class StatusEffectsLayer extends Container {
           kind: 'stun',
           subKind: 'stun_star',
           lx: 0,
-          ly: -r * 0.88,
+          ly: -r * 1.25,
           vx: 0,
           vy: 0,
           age: 0,
@@ -707,7 +707,7 @@ export class StatusEffectsLayer extends Container {
           kind: 'love',
           subKind: 'love_pulse',
           lx: 0,
-          ly: -r * 0.94,
+          ly: -r * 1.3,
           vx: 0,
           vy: 0,
           age: 0,
@@ -739,7 +739,7 @@ export class StatusEffectsLayer extends Container {
             kind: 'love',
             subKind: 'love_float',
             lx: (this.rand() - 0.5) * r * 1.15,
-            ly: -r * (0.1 + this.rand() * 0.45),
+            ly: -r * (0.46 + this.rand() * 0.45),
             vx: (this.rand() - 0.5) * r * 0.16,
             vy: -r * (0.58 + this.rand() * 0.24),
             age: 0,
@@ -990,7 +990,7 @@ export class StatusEffectsLayer extends Container {
       const orbitRx = r * 0.72;
       const orbitRy = r * 0.24;
       const ox = Math.cos(ang) * orbitRx;
-      const oy = -r * 0.88 + Math.sin(ang) * orbitRy;
+      const oy = -r * 1.25 + Math.sin(ang) * orbitRy;
       const depthScale = 0.88 + (Math.sin(ang) + 1) * 0.14;
       const sz = Math.max(16, r * 0.52 * visScale) * depthScale;
       sp.x = st.x + ox;
@@ -1163,7 +1163,7 @@ export class StatusEffectsLayer extends Container {
       const beatWave = Math.sin(beatCycle * Math.PI);
       const scale = 1 + 0.08 * Math.pow(Math.max(0, beatWave), 2);
       sp.x = st.x;
-      sp.y = st.y - r * 0.94;
+      sp.y = st.y - r * 1.3;
       sp.width = p.baseSize * scale;
       sp.height = p.baseSize * scale;
       sp.rotation = Math.sin(st.elapsed * 2.1) * 0.06;
