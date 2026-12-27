@@ -1002,11 +1002,13 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
               turnEnded: false
             }
           };
-        } else if (ent.movementBudget !== undefined || ent.movementState !== undefined) {
-          // Limpiar en tokens sin controlledBy
+        } else if (ent.movementState !== undefined) {
+          // Limpiar estado de turno en tokens sin controlledBy (conservando movementBudget informativo)
           const clean = { ...updatedEnt };
-          delete clean.movementBudget;
           delete clean.movementState;
+          if (!ent.dtp) {
+            delete clean.movementBudget;
+          }
           updatedEnt = clean;
           anyChanged = true;
         }

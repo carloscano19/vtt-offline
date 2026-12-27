@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Database,
   Edit3,
+  Footprints,
   HelpCircle,
   Mail,
   Maximize2,
@@ -156,6 +157,12 @@ const TokenMiniAvatar: React.FC<{ entity: Entity; displayName: string; size?: 's
     </div>
   );
 };
+
+export function formatTokenMovementLabel(movementBudget: number | undefined): string {
+  return typeof movementBudget === 'number' && Number.isFinite(movementBudget)
+    ? `Mov. ${movementBudget}`
+    : 'Mov. —';
+}
 
 export const DtpCombatSidebar: React.FC = () => {
   const entities = useGameStore((s) => s.game.entities);
@@ -607,8 +614,18 @@ export const DtpCombatSidebar: React.FC = () => {
         <div className="flex items-center justify-between gap-2 mb-2">
           {dtp ? (
             <div className="min-w-0">
-              <div className="text-xs text-slate-300 font-mono truncate min-w-0">
-                BO {dtp.BO} · BD {dtp.BD} · {ARMOR_NAMES[dtp.armor || 'cuero']}
+              <div className="text-xs text-slate-300 font-mono truncate min-w-0 flex items-center gap-1">
+                <span className="truncate">
+                  BO {dtp.BO} · BD {dtp.BD} · {ARMOR_NAMES[dtp.armor || 'cuero']}
+                </span>
+                <span className="text-slate-500 shrink-0">·</span>
+                <span
+                  className="inline-flex items-center gap-0.5 text-slate-300 shrink-0"
+                  title="Movimiento (casillas por turno)"
+                >
+                  <Footprints className="w-3 h-3 text-slate-400" />
+                  <span>{formatTokenMovementLabel(combatant.movementBudget)}</span>
+                </span>
               </div>
               {(dtp.BA !== undefined ||
                 (dtp.BE && dtp.BE !== '-') ||
@@ -1129,9 +1146,19 @@ export const DtpCombatSidebar: React.FC = () => {
                       <div className="flex items-center justify-between gap-2 mb-2.5">
                         {dtp ? (
                           <div className="min-w-0">
-                            <div className="text-xs text-slate-300 font-mono truncate">
-                              BD {dtp.BD} · {ARMOR_NAMES[dtp.armor || 'cuero']}
-                              {dtp.BO !== 0 ? ` · BO ${dtp.BO}` : ''}
+                            <div className="text-xs text-slate-300 font-mono truncate flex items-center gap-1">
+                              <span className="truncate">
+                                BD {dtp.BD} · {ARMOR_NAMES[dtp.armor || 'cuero']}
+                                {dtp.BO !== 0 ? ` · BO ${dtp.BO}` : ''}
+                              </span>
+                              <span className="text-slate-500 shrink-0">·</span>
+                              <span
+                                className="inline-flex items-center gap-0.5 text-slate-300 shrink-0"
+                                title="Movimiento (casillas por turno)"
+                              >
+                                <Footprints className="w-3 h-3 text-slate-400" />
+                                <span>{formatTokenMovementLabel(pj.movementBudget)}</span>
+                              </span>
                             </div>
                             {(dtp.BA !== undefined ||
                               (dtp.BE && dtp.BE !== '-') ||

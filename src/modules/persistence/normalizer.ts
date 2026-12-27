@@ -498,8 +498,16 @@ export function normalizeEntity(entity: Entity): Entity {
     } else {
       const clean = { ...entity };
       delete clean.controlledBy;
-      delete clean.movementBudget;
+      const isLegacyUncontrolledMovement = !entity.dtp && entity.movementState !== undefined;
       delete clean.movementState;
+      if (
+        isLegacyUncontrolledMovement ||
+        typeof clean.movementBudget !== 'number' ||
+        !Number.isFinite(clean.movementBudget) ||
+        clean.movementBudget < 0
+      ) {
+        delete clean.movementBudget;
+      }
       entity = clean;
     }
 
