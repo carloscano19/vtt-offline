@@ -269,7 +269,11 @@ interface GameStoreState {
 
   // Ficha DTP en tokens (solo máster; filtrada en TV y jugadores remotos)
   setTokenDtp: (entityId: string, dtp: TokenDtpStats | undefined) => void;
-  patchTokenDtp: (entityId: string, partial: Partial<TokenDtpStats>) => void;
+  patchTokenDtp: (
+    entityId: string,
+    partial: Partial<TokenDtpStats>,
+    entityOptions?: { updateMovementBudget?: boolean; movementBudget?: number }
+  ) => void;
   adjustTokenPv: (entityId: string, delta: number) => void;
   adjustTokensPvBatch: (
     entityIds: readonly string[],
@@ -2045,15 +2049,29 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     });
   },
 
-  patchTokenDtp: (entityId, partial) => {
+  patchTokenDtp: (entityId, partial, entityOptions) => {
     set((state) => {
       const target = state.game.entities.find((e) => e.id === entityId);
       if (!target || target.type !== 'token') return state;
       const base = target.dtp || createDefaultTokenDtp(target.side || 'enemigo');
+      const shouldUpdateMovement = Boolean(entityOptions?.updateMovementBudget);
+      const nextMovementBudget =
+        shouldUpdateMovement
+          ? typeof entityOptions?.movementBudget === 'number' &&
+            Number.isFinite(entityOptions.movementBudget)
+            ? Math.max(0, Math.min(99, Math.round(entityOptions.movementBudget)))
+            : undefined
+          : target.movementBudget;
+      const touchesBestiaryMovement =
+        shouldUpdateMovement &&
+        Boolean(base.monsterId) &&
+        partial.manualStatsEdited === undefined &&
+        nextMovementBudget !== target.movementBudget;
       const touchesBestiaryStat =
         Boolean(base.monsterId) &&
         partial.manualStatsEdited === undefined &&
         (
+          touchesBestiaryMovement ||
           (partial.pvMax !== undefined && partial.pvMax !== base.pvMax) ||
           (partial.BO !== undefined && partial.BO !== base.BO) ||
           (partial.BD !== undefined && partial.BD !== base.BD) ||
@@ -2071,9 +2089,18 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       const normalized = normalizeTokenDtp(merged);
       if (!normalized) return state;
       const past = [...state.past, createHistorySnapshot(state.game)];
-      const entities = state.game.entities.map((e) =>
-        e.id === entityId ? { ...e, dtp: normalized } : e
-      );
+      const entities = state.game.entities.map((e) => {
+        if (e.id !== entityId) return e;
+        const nextEnt: Entity = { ...e, dtp: normalized };
+        if (shouldUpdateMovement) {
+          if (nextMovementBudget !== undefined) {
+            nextEnt.movementBudget = nextMovementBudget;
+          } else {
+            delete nextEnt.movementBudget;
+          }
+        }
+        return nextEnt;
+      });
       return {
         game: {
           ...state.game,
@@ -2288,7 +2315,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         const monster = byId.get(e.dtp.monsterId);
         if (!monster) return e;
 
-        const overrides = getManualStatOverridesForMonster(monster, e.dtp);
+        const overrides = getManualStatOverridesForMonster(monster, e.dtp, e.movementBudget);
         if (e.dtp.manualStatsEdited && overrides.length > 0) {
           skippedManual.push({
             id: e.id,
@@ -2349,7 +2376,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       const monster = byId.get(e.dtp.monsterId);
       if (!monster) return e;
 
-      const overrides = getManualStatOverridesForMonster(monster, e.dtp);
+      const overrides = getManualStatOverridesForMonster(monster, e.dtp, e.movementBudget);
       if (e.dtp.manualStatsEdited && overrides.length > 0) {
         // Respetar cambios manuales (aunque sí acotamos pvCurrent a [0, pvMax] si estuviera corrupto)
         skippedManual.push({
@@ -2375,7 +2402,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         e.dtp,
         e.dtp.levelRatio ?? 0.4
       );
-      if (!hasTokenDtpChanged(e.dtp, recalculated)) {
+      const nextMovementBudget =
+        movementSquares !== null && movementSquares >= 0 ? movementSquares : e.movementBudget;
+      if (!hasTokenDtpChanged(e.dtp, recalculated) && nextMovementBudget === e.movementBudget) {
         return e;
       }
 

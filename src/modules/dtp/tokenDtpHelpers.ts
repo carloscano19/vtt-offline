@@ -318,7 +318,8 @@ export function stepBestiaryLevelRatio(
  */
 export function getManualStatOverridesForMonster(
   monster: DtpMonster,
-  currentDtp: Pick<TokenDtpStats, 'levelRatio' | 'pvMax' | 'BO' | 'BD' | 'BL' | 'BM' | 'BDM' | 'MM' | 'INI'>
+  currentDtp: Pick<TokenDtpStats, 'levelRatio' | 'pvMax' | 'BO' | 'BD' | 'BL' | 'BM' | 'BDM' | 'MM' | 'INI'>,
+  currentMovementBudget?: number
 ): string[] {
   const expected = interpolateMonsterStats(monster, currentDtp.levelRatio ?? 0.4);
   const expectedPvMax = deriveMonsterPvMax(expected);
@@ -333,6 +334,13 @@ export function getManualStatOverridesForMonster(
   if (currentDtp.BDM !== (expected.BDM ?? 0)) modified.push('BDM');
   if (currentDtp.MM !== (expected.MM ?? 0)) modified.push('MM');
   if (currentDtp.INI !== expectedIni) modified.push('INI');
+  if (
+    expected.movementSquares !== null &&
+    currentMovementBudget !== undefined &&
+    currentMovementBudget !== expected.movementSquares
+  ) {
+    modified.push('Mov.');
+  }
   return modified;
 }
 

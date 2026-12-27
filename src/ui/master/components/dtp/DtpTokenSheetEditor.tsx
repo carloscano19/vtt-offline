@@ -48,6 +48,13 @@ interface DtpTokenSheetEditorProps {
 const ARMOR_KEYS: DtpArmorKey[] = ['sa', 'cuero', 'cueroEnd', 'cmalla', 'coraza', 'pdur'];
 const ATTACK_KEYS: DtpAttackTableKey[] = ['wat1', 'wat2', 'wat3', 'wat4', 'wat5', 'wat6', 'wat7', 'wat8', 'wsd'];
 
+export function parseMovementBudgetInput(val: string): number | undefined {
+  if (val.trim() === '') return undefined;
+  const n = parseInt(val, 10);
+  if (!Number.isFinite(n)) return undefined;
+  return Math.max(0, Math.min(99, n));
+}
+
 export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
   entity,
   onClose,
@@ -105,6 +112,14 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
     setManualOverrideWarning(null);
   }, [entity.id, existing?.levelRatio]);
 
+  useEffect(() => {
+    setMovementBudget(
+      typeof entity.movementBudget === 'number' && Number.isFinite(entity.movementBudget)
+        ? String(entity.movementBudget)
+        : ''
+    );
+  }, [entity.id, entity.movementBudget]);
+
   // No inventar valores cuando el token aún no tiene ficha
   const [pvCurrent, setPvCurrent] = useState(existing ? String(existing.pvCurrent) : '');
   const [pvMax, setPvMax] = useState(existing ? String(existing.pvMax) : '');
@@ -129,6 +144,11 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
   const [INI, setINI] = useState(existing ? String(existing.INI) : '');
   const [BA, setBA] = useState(
     existing && existing.BA !== undefined ? String(existing.BA) : ''
+  );
+  const [movementBudget, setMovementBudget] = useState(
+    typeof entity.movementBudget === 'number' && Number.isFinite(entity.movementBudget)
+      ? String(entity.movementBudget)
+      : ''
   );
   const [BE, setBE] = useState<string>(() => normalizeDtpBeOption(existing?.BE) || '-');
   const [BI, setBI] = useState<string>(() => normalizeDtpBiOption(existing?.BI) || '-');
@@ -167,8 +187,16 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
         MM: parseOptInt(MM) ?? existing.MM,
         INI: parseOptInt(INI) ?? existing.INI
       };
-      const modifiedStored = getManualStatOverridesForMonster(linkedMonster, existing);
-      const modifiedForm = getManualStatOverridesForMonster(linkedMonster, formStats);
+      const modifiedStored = getManualStatOverridesForMonster(
+        linkedMonster,
+        existing,
+        entity.movementBudget
+      );
+      const modifiedForm = getManualStatOverridesForMonster(
+        linkedMonster,
+        formStats,
+        parseMovementBudgetInput(movementBudget)
+      );
       const allModified = Array.from(new Set([...modifiedStored, ...modifiedForm]));
       if (allModified.length > 0) {
         setManualOverrideWarning(allModified);
@@ -176,7 +204,8 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
       }
     }
 
-    const preview = recalculateTokenDtpForMonsterLevel(linkedMonster, existing, selectedLevelRatio).dtp;
+    const previewRes = recalculateTokenDtpForMonsterLevel(linkedMonster, existing, selectedLevelRatio);
+    const preview = previewRes.dtp;
     setTokenBestiaryLevel(entity.id, linkedMonster, selectedLevelRatio);
     setPvCurrent(String(preview.pvCurrent));
     setPvMax(String(preview.pvMax));
@@ -187,6 +216,9 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
     setBDM(String(preview.BDM));
     setMM(String(preview.MM));
     setINI(String(preview.INI));
+    if (previewRes.movementSquares !== null && previewRes.movementSquares >= 0) {
+      setMovementBudget(String(previewRes.movementSquares));
+    }
     setManualOverrideWarning(null);
     addToast(
       `Nivel de ${entity.name || linkedMonster.name}: ${getBestiaryLevelLabel(selectedLevelRatio)} (Ctrl+Z para deshacer)`,
@@ -253,7 +285,10 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
     if (onSaveDtp) {
       onSaveDtp(dtpPatch);
     } else {
-      patchTokenDtp(entity.id, dtpPatch);
+      patchTokenDtp(entity.id, dtpPatch, {
+        updateMovementBudget: true,
+        movementBudget: parseMovementBudgetInput(movementBudget)
+      });
       onClose();
     }
   };
@@ -584,6 +619,28 @@ export const DtpTokenSheetEditor: React.FC<DtpTokenSheetEditorProps> = ({
         <p className="text-[10px] text-amber-300/90">
           Nota: los valores «Efectivo» incluyen modificadores de estados activos; al guardar solo se guarda el valor base.
         </p>
+      )}
+
+      {/* Movimiento (casillas/turno) — solo informativo, no limita ni crea movementState */}
+      {!onSaveDtp && (
+        <div>
+          <label
+            htmlFor={`dtp-movement-${entity.id}`}
+            className="block text-[10px] text-sky-300 font-semibold mb-0.5"
+          >
+            Movimiento (casillas/turno)
+          </label>
+          <input
+            id={`dtp-movement-${entity.id}`}
+            type="number"
+            min={0}
+            max={99}
+            placeholder="—"
+            value={movementBudget}
+            onChange={(e) => setMovementBudget(e.target.value)}
+            className="w-full bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-white font-mono text-center focus:outline-none focus:border-sky-500 placeholder:text-slate-600"
+          />
+        </div>
       )}
 
       {/* Bonificaciones sociales: BE (Elocuente) y BI (Intimidante) */}
