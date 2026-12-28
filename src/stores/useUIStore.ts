@@ -18,6 +18,11 @@ export type ActiveTool = 'select' | 'pan' | 'ruler' | 'wall' | 'door' | 'fogReve
 export type WallDrawMode = 'line' | 'rectangle';
 export type SidebarTab = 'properties' | 'layers' | 'library' | 'effects' | 'music';
 export type DtpToolTab = 'attack' | 'bestiary' | 'crits' | 'maneuvers' | 'fumbles';
+
+export interface DtpCalculatorPrefill {
+  bonusStat: 'BO' | 'BL' | 'BM';
+  extraBonus: number;
+}
 export type MasterRoofViewMode = 'transparent' | 'opaque' | 'hidden';
 
 const DTP_PANEL_STORAGE_KEY = 'vtt_dtp_panel_open_v1';
@@ -129,6 +134,7 @@ interface UIStoreState {
   dtpAttackerId: string | null;
   dtpDefenderId: string | null;
   dtpTargetingAttackerId: string | null;
+  dtpCalculatorPrefill: DtpCalculatorPrefill | null;
   dtpFocusNonce: number;
   dtpBestiaryLinkerTokenId: string | null;
   dtpBestiaryPrompt: DtpBestiaryPrompt | null;
@@ -230,7 +236,13 @@ interface UIStoreState {
   setDtpDefenderId: (id: string | null) => void;
   startDtpAttackTargeting: (attackerId: string) => void;
   cancelDtpAttackTargeting: () => void;
-  selectDtpCombatPair: (attackerId: string, defenderId: string) => void;
+  selectDtpCombatPair: (
+    attackerId: string,
+    defenderId: string,
+    prefill?: DtpCalculatorPrefill | null
+  ) => void;
+  setDtpCalculatorPrefill: (prefill: DtpCalculatorPrefill | null) => void;
+  consumeDtpCalculatorPrefill: () => DtpCalculatorPrefill | null;
   openDtpBestiaryLinker: (tokenId: string) => void;
   closeDtpBestiaryLinker: () => void;
   setDtpBestiaryPrompt: (prompt: DtpBestiaryPrompt | null) => void;
@@ -277,6 +289,7 @@ export const useUIStore = create<UIStoreState>((set) => ({
   dtpAttackerId: null,
   dtpDefenderId: null,
   dtpTargetingAttackerId: null,
+  dtpCalculatorPrefill: null,
   dtpFocusNonce: 0,
   dtpBestiaryLinkerTokenId: null,
   dtpBestiaryPrompt: null,
@@ -523,7 +536,7 @@ export const useUIStore = create<UIStoreState>((set) => ({
       dtpAttackerId: attackerId
     }),
   cancelDtpAttackTargeting: () => set({ dtpTargetingAttackerId: null }),
-  selectDtpCombatPair: (attackerId, defenderId) => {
+  selectDtpCombatPair: (attackerId, defenderId, prefill) => {
     if (typeof window !== 'undefined' && window.localStorage) {
       try {
         window.localStorage.setItem(DTP_PANEL_STORAGE_KEY, '1');
@@ -538,8 +551,19 @@ export const useUIStore = create<UIStoreState>((set) => ({
       dtpPanelOpen: true,
       dtpCalculatorOpen: true,
       dtpToolTab: 'attack',
+      ...(prefill !== undefined ? { dtpCalculatorPrefill: prefill } : {}),
       dtpFocusNonce: state.dtpFocusNonce + 1
     }));
+  },
+  setDtpCalculatorPrefill: (prefill) => set({ dtpCalculatorPrefill: prefill }),
+  consumeDtpCalculatorPrefill: () => {
+    let consumed: DtpCalculatorPrefill | null = null;
+    set((state) => {
+      consumed = state.dtpCalculatorPrefill;
+      if (!consumed) return state;
+      return { dtpCalculatorPrefill: null };
+    });
+    return consumed;
   },
   openDtpBestiaryLinker: (tokenId) => set({ dtpBestiaryLinkerTokenId: tokenId }),
   closeDtpBestiaryLinker: () => set({ dtpBestiaryLinkerTokenId: null }),

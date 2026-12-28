@@ -324,6 +324,8 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   const dtpDefenderId = useUIStore((s) => s.dtpDefenderId);
   const setDtpAttackerId = useUIStore((s) => s.setDtpAttackerId);
   const setDtpDefenderId = useUIStore((s) => s.setDtpDefenderId);
+  const dtpCalculatorPrefill = useUIStore((s) => s.dtpCalculatorPrefill);
+  const consumeDtpCalculatorPrefill = useUIStore((s) => s.consumeDtpCalculatorPrefill);
   const dtpFocusNonce = useUIStore((s) => s.dtpFocusNonce);
   const selectedEntityIds = useUIStore((s) => s.selectedEntityIds);
   const selectEntity = useUIStore((s) => s.selectEntity);
@@ -448,22 +450,37 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     return raw;
   };
 
+  const resolveTableForBonusStat = (
+    stat: BonusStatKey,
+    dtp?: Entity['dtp']
+  ): DtpAttackTableKey => {
+    if (stat === 'BM') return 'wsd';
+    if (stat === 'BL') return 'wat4';
+    const safe = resolveSafeAttackerTable(dtp);
+    if (safe !== 'wsd' && safe !== 'wat4') return safe;
+    return 'wat1';
+  };
+
   // Autocompletar atacante (B1 + tabla habitual) cuando cambia el atacante o se rellena su ficha
   const attackerHasDtp = Boolean(attacker?.dtp);
   useEffect(() => {
     if (!attacker) return;
     const dtp = attacker.dtp;
-    const safeAtk = resolveSafeAttackerTable(dtp);
-    const nextStat: BonusStatKey =
-      safeAtk === 'wsd'
-        ? (dtp?.BM ?? 0) > 0
-          ? 'BM'
-          : (dtp?.BL ?? 0) > 0
-          ? 'BL'
-          : 'BO'
-        : safeAtk === 'wat4'
+    const prefill = consumeDtpCalculatorPrefill();
+    const safeAtk = prefill
+      ? resolveTableForBonusStat(prefill.bonusStat, dtp)
+      : resolveSafeAttackerTable(dtp);
+    const nextStat: BonusStatKey = prefill
+      ? prefill.bonusStat
+      : safeAtk === 'wsd'
+      ? (dtp?.BM ?? 0) > 0
+        ? 'BM'
+        : (dtp?.BL ?? 0) > 0
         ? 'BL'
-        : 'BO';
+        : 'BO'
+      : safeAtk === 'wat4'
+      ? 'BL'
+      : 'BO';
 
     setBonusStat(nextStat);
     setTableKey(safeAtk);
@@ -479,6 +496,10 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     } else {
       setBonus1('0');
     }
+    if (prefill) {
+      const extra = Number.isFinite(prefill.extraBonus) ? Math.round(prefill.extraBonus) : 0;
+      setBonus2(String(extra));
+    }
     if (attacker.side !== 'jugador') {
       setPcInputMode('dice_plus_bo');
     }
@@ -493,6 +514,30 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     setInlineFumbleRoll('');
     setManualPvInput(null);
   }, [attacker?.id, attackerHasDtp]);
+
+  // Consumir prefill de un solo uso cuando el atacante ya estaba seleccionado (mismo atacante, nuevo ataque guiado)
+  useEffect(() => {
+    if (!dtpCalculatorPrefill) return;
+    const prefill = consumeDtpCalculatorPrefill();
+    if (!prefill) return;
+    const dtp = attacker?.dtp;
+    const nextStat = prefill.bonusStat;
+    const nextTable = resolveTableForBonusStat(nextStat, dtp);
+    setBonusStat(nextStat);
+    setTableKey(nextTable);
+    setActiveActionIndex(null);
+    if (dtp && attackerEffective) {
+      const val =
+        nextStat === 'BM'
+          ? attackerEffective.effective.BM
+          : nextStat === 'BL'
+          ? attackerEffective.effective.BL
+          : attackerEffective.effective.BO;
+      setBonus1(String(val));
+    }
+    const extra = Number.isFinite(prefill.extraBonus) ? Math.round(prefill.extraBonus) : 0;
+    setBonus2(String(extra));
+  }, [dtpCalculatorPrefill, dtpFocusNonce]);
 
   // Al cambiar el nivel, stats o estados del mismo atacante,
   // actualizar B1 al momento SIN borrar la tirada en curso para recalcular el resultado al instante.
