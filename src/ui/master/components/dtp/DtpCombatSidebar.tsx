@@ -3,13 +3,16 @@ import {
   AlertTriangle,
   BookOpen,
   Box,
+  Calculator,
   ChevronDown,
   ChevronRight,
   Database,
   Edit3,
+  Flame,
   Footprints,
   HelpCircle,
   Mail,
+  MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
   QrCode,
@@ -20,7 +23,7 @@ import {
   Users
 } from 'lucide-react';
 import { useGameStore } from '../../../../stores/useGameStore';
-import { useUIStore } from '../../../../stores/useUIStore';
+import { useUIStore, type DtpToolTab } from '../../../../stores/useUIStore';
 import {
   buildPlayerCharacterTemplateFromBoardEntity,
   listPlayerCharacters,
@@ -177,6 +180,8 @@ export const DtpCombatSidebar: React.FC = () => {
   const setDtpPanelOpen = useUIStore((s) => s.setDtpPanelOpen);
   const dtpPanelWidth = useUIStore((s) => s.dtpPanelWidth);
   const setDtpPanelWidth = useUIStore((s) => s.setDtpPanelWidth);
+  const setDtpToolTab = useUIStore((s) => s.setDtpToolTab);
+  const setDtpCalculatorModalOpen = useUIStore((s) => s.setDtpCalculatorModalOpen);
   const openDtpBestiaryLinker = useUIStore((s) => s.openDtpBestiaryLinker);
   const dtpAttackerId = useUIStore((s) => s.dtpAttackerId);
   const dtpTargetingAttackerId = useUIStore((s) => s.dtpTargetingAttackerId);
@@ -956,6 +961,35 @@ export const DtpCombatSidebar: React.FC = () => {
         >
           <PanelLeftClose className="w-5 h-5" />
         </button>
+      </div>
+
+      {/* Cabecera fija con accesos rápidos a la calculadora grande */}
+      <div
+        aria-label="Accesos rápidos calculadora DTP"
+        className="sticky top-0 z-10 shrink-0 px-2.5 py-2 bg-slate-950/95 border-b border-slate-800 grid grid-cols-4 gap-1.5"
+      >
+        {(
+          [
+            { tab: 'attack' as DtpToolTab, label: 'Calculadora', icon: Calculator, accent: 'text-sky-300 hover:bg-sky-900/60 hover:border-sky-500/60' },
+            { tab: 'crits' as DtpToolTab, label: 'Críticos', icon: Flame, accent: 'text-rose-300 hover:bg-rose-900/60 hover:border-rose-500/60' },
+            { tab: 'fumbles' as DtpToolTab, label: 'Pifias', icon: AlertTriangle, accent: 'text-amber-300 hover:bg-amber-900/60 hover:border-amber-500/60' },
+            { tab: 'social' as DtpToolTab, label: 'Social', icon: MessageSquare, accent: 'text-purple-300 hover:bg-purple-900/60 hover:border-purple-500/60' }
+          ] as const
+        ).map(({ tab, label, icon: Icon, accent }) => (
+          <button
+            key={tab}
+            type="button"
+            onClick={() => {
+              setDtpToolTab(tab);
+              setDtpCalculatorModalOpen(true);
+            }}
+            className={`px-1.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700/80 text-[11px] font-semibold flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${accent}`}
+            title={`Abrir ${label} en la calculadora grande`}
+          >
+            <Icon className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate max-w-full">{label}</span>
+          </button>
+        ))}
       </div>
 
       {/* Indicador permanente del origen del Bestiario arriba del panel */}

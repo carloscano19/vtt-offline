@@ -17,7 +17,7 @@ import type { ConePresetId, ThrowProjectileType } from '../modules/effects/effec
 export type ActiveTool = 'select' | 'pan' | 'ruler' | 'wall' | 'door' | 'fogReveal' | 'fogHide' | 'light' | 'snowballPath' | 'throwAttack' | 'coneAttack';
 export type WallDrawMode = 'line' | 'rectangle';
 export type SidebarTab = 'properties' | 'layers' | 'library' | 'effects' | 'music';
-export type DtpToolTab = 'attack' | 'bestiary' | 'crits' | 'maneuvers' | 'fumbles';
+export type DtpToolTab = 'attack' | 'bestiary' | 'crits' | 'maneuvers' | 'fumbles' | 'social';
 
 export interface DtpCalculatorPrefill {
   bonusStat: 'BO' | 'BL' | 'BM';
