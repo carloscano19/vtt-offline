@@ -247,6 +247,11 @@ interface UIStoreState {
     defenderId: string,
     prefill?: DtpCalculatorPrefill | null
   ) => void;
+  openDtpCombatPairInModal: (
+    attackerId: string,
+    defenderId: string,
+    prefill?: DtpCalculatorPrefill | null
+  ) => void;
   setDtpCalculatorPrefill: (prefill: DtpCalculatorPrefill | null) => void;
   consumeDtpCalculatorPrefill: () => DtpCalculatorPrefill | null;
   openDtpBestiaryLinker: (tokenId: string) => void;
@@ -571,6 +576,19 @@ export const useUIStore = create<UIStoreState>((set) => ({
       dtpPanelOpen: true,
       dtpCalculatorOpen: true,
       dtpToolTab: 'attack',
+      ...(prefill !== undefined ? { dtpCalculatorPrefill: prefill } : {}),
+      dtpFocusNonce: state.dtpFocusNonce + 1
+    }));
+  },
+  openDtpCombatPairInModal: (attackerId, defenderId, prefill) => {
+    set((state) => ({
+      dtpTargetingAttackerId: null,
+      dtpGuidedAttackPair: null,
+      dtpAttackerId: attackerId,
+      dtpDefenderId: defenderId,
+      dtpToolTab: 'attack',
+      dtpCalculatorModalOpen: true,
+      dtpCalculatorModalTemporarilyHidden: false,
       ...(prefill !== undefined ? { dtpCalculatorPrefill: prefill } : {}),
       dtpFocusNonce: state.dtpFocusNonce + 1
     }));

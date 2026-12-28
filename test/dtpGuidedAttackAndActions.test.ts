@@ -36,6 +36,7 @@ describe('CAMBIO 1 — Precarga (prefill) de un solo uso en la calculadora DTP',
     useUIStore.setState({
       dtpPanelOpen: false,
       dtpCalculatorOpen: false,
+      dtpCalculatorModalOpen: false,
       dtpAttackerId: null,
       dtpDefenderId: null,
       dtpTargetingAttackerId: null,
@@ -44,17 +45,22 @@ describe('CAMBIO 1 — Precarga (prefill) de un solo uso en la calculadora DTP',
     });
   });
 
-  it('selectDtpCombatPair guarda el prefill y consumeDtpCalculatorPrefill lo consume una sola vez', () => {
-    useUIStore.getState().selectDtpCombatPair('att-1', 'def-1', {
+  it('openDtpCombatPairInModal abre la calculadora GRANDE sin abrir el panel izquierdo ni la mini calculadora y guarda prefill de un solo uso', () => {
+    const prevNonce = useUIStore.getState().dtpFocusNonce;
+    useUIStore.getState().openDtpCombatPairInModal('att-1', 'def-1', {
       bonusStat: 'BM',
       extraBonus: 15
     });
 
-    expect(useUIStore.getState().dtpPanelOpen).toBe(true);
-    expect(useUIStore.getState().dtpCalculatorOpen).toBe(true);
-    expect(useUIStore.getState().dtpAttackerId).toBe('att-1');
-    expect(useUIStore.getState().dtpDefenderId).toBe('def-1');
-    expect(useUIStore.getState().dtpCalculatorPrefill).toEqual({
+    const st = useUIStore.getState();
+    expect(st.dtpCalculatorModalOpen).toBe(true);
+    expect(st.dtpPanelOpen).toBe(false);
+    expect(st.dtpCalculatorOpen).toBe(false);
+    expect(st.dtpToolTab).toBe('attack');
+    expect(st.dtpAttackerId).toBe('att-1');
+    expect(st.dtpDefenderId).toBe('def-1');
+    expect(st.dtpFocusNonce).toBe(prevNonce + 1);
+    expect(st.dtpCalculatorPrefill).toEqual({
       bonusStat: 'BM',
       extraBonus: 15
     });

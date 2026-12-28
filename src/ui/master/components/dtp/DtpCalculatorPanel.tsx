@@ -326,7 +326,9 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   const setDtpDefenderId = useUIStore((s) => s.setDtpDefenderId);
   const dtpCalculatorPrefill = useUIStore((s) => s.dtpCalculatorPrefill);
   const consumeDtpCalculatorPrefill = useUIStore((s) => s.consumeDtpCalculatorPrefill);
+  const dtpCalculatorModalOpen = useUIStore((s) => s.dtpCalculatorModalOpen);
   const dtpFocusNonce = useUIStore((s) => s.dtpFocusNonce);
+  const canConsumePrefill = largeMode || !dtpCalculatorModalOpen;
   const selectedEntityIds = useUIStore((s) => s.selectedEntityIds);
   const selectEntity = useUIStore((s) => s.selectEntity);
   const setHoveredDtpEntityId = useUIStore((s) => s.setHoveredDtpEntityId);
@@ -466,7 +468,7 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   useEffect(() => {
     if (!attacker) return;
     const dtp = attacker.dtp;
-    const prefill = consumeDtpCalculatorPrefill();
+    const prefill = canConsumePrefill ? consumeDtpCalculatorPrefill() : null;
     const safeAtk = prefill
       ? resolveTableForBonusStat(prefill.bonusStat, dtp)
       : resolveSafeAttackerTable(dtp);
@@ -517,7 +519,7 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
 
   // Consumir prefill de un solo uso cuando el atacante ya estaba seleccionado (mismo atacante, nuevo ataque guiado)
   useEffect(() => {
-    if (!dtpCalculatorPrefill) return;
+    if (!dtpCalculatorPrefill || !canConsumePrefill) return;
     const prefill = consumeDtpCalculatorPrefill();
     if (!prefill) return;
     const dtp = attacker?.dtp;

@@ -89,7 +89,7 @@ function parseIntOrZero(val: string): number {
 export const DtpGuidedAttackModal: React.FC = () => {
   const pair = useUIStore((s) => s.dtpGuidedAttackPair);
   const closeDtpGuidedAttack = useUIStore((s) => s.closeDtpGuidedAttack);
-  const selectDtpCombatPair = useUIStore((s) => s.selectDtpCombatPair);
+  const openDtpCombatPairInModal = useUIStore((s) => s.openDtpCombatPairInModal);
   const entities = useGameStore((s) => s.game.entities);
 
   const attacker = useMemo(
@@ -101,16 +101,16 @@ export const DtpGuidedAttackModal: React.FC = () => {
     [entities, pair]
   );
 
-  // Si falta cualquiera de los tokens o alguno no tiene ficha DTP, abrir directamente la calculadora como antes
+  // Si falta cualquiera de los tokens o alguno no tiene ficha DTP, abrir directamente la calculadora grande
   useEffect(() => {
     if (!pair) return;
     if (!attacker || !defender || !attacker.dtp || !defender.dtp) {
       closeDtpGuidedAttack();
       if (attacker && defender) {
-        selectDtpCombatPair(attacker.id, defender.id);
+        openDtpCombatPairInModal(attacker.id, defender.id);
       }
     }
-  }, [pair, attacker, defender, closeDtpGuidedAttack, selectDtpCombatPair]);
+  }, [pair, attacker, defender, closeDtpGuidedAttack, openDtpCombatPairInModal]);
 
   const attackerEffective = useMemo(
     () => (attacker ? getEffectiveDtpStats(attacker) : null),
@@ -200,8 +200,7 @@ export const DtpGuidedAttackModal: React.FC = () => {
   const handleGoToCalculator = () => {
     const attId = attacker.id;
     const defId = defender.id;
-    closeDtpGuidedAttack();
-    selectDtpCombatPair(attId, defId, {
+    openDtpCombatPairInModal(attId, defId, {
       bonusStat,
       extraBonus: summary.extraBonusForPrefill
     });
