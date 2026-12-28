@@ -1,3 +1,5 @@
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Entity } from '../src/types/entity';
 import { useUIStore } from '../src/stores/useUIStore';
@@ -6,6 +8,10 @@ import {
   computeGuidedAttackSummary,
   inferGuidedAttackBonusStat
 } from '../src/ui/master/components/dtp/DtpGuidedAttackModal';
+import {
+  DtpMonsterActionsList,
+  hasTokenBestiaryActions
+} from '../src/ui/master/components/dtp/DtpMonsterActionsList';
 
 function makeToken(id: string, name: string, dtp?: Entity['dtp']): Entity {
   return {
@@ -192,5 +198,53 @@ describe('CAMBIO 2 — Pop-up de ataque guiado (DtpGuidedAttackModal)', () => {
     expect(useUIStore.getState().dtpGuidedAttackPair).toBeNull();
     expect(useUIStore.getState().dtpTargetingAttackerId).toBeNull();
     expect(useUIStore.getState().dtpPanelOpen).toBe(false);
+  });
+});
+
+describe('CAMBIO 3 — Icono de habilidades y lista compartida (DtpMonsterActionsList)', () => {
+  it('hasTokenBestiaryActions devuelve true solo si el token tiene acciones/especiales/resistencia en ficha DTP', () => {
+    const withoutDtp = makeToken('t-nodtp', 'Aldeano');
+    expect(hasTokenBestiaryActions(withoutDtp)).toBe(false);
+
+    const emptyDtp = makeToken('t-empty', 'Guardia', {
+      pvCurrent: 30,
+      pvMax: 30,
+      BO: 50,
+      BD: 30,
+      BL: 0,
+      BM: 0,
+      BDM: 10,
+      MM: 0,
+      INI: 5,
+      armor: 'cuero',
+      actions: []
+    });
+    expect(hasTokenBestiaryActions(emptyDtp)).toBe(false);
+
+    const withActions = makeToken('t-acts', 'Yeti', {
+      pvCurrent: 80,
+      pvMax: 80,
+      BO: 85,
+      BD: 45,
+      BL: 0,
+      BM: 0,
+      BDM: 25,
+      MM: 0,
+      INI: 12,
+      armor: 'cueroEnd',
+      actions: ['TÁCTICA Y ATAQUE BÁSICO', 'Zarpazo: +85 Filo']
+    });
+    expect(hasTokenBestiaryActions(withActions)).toBe(true);
+  });
+
+  it('DtpMonsterActionsList renderiza subtítulos de sección con isMonsterActionSectionHeading y las acciones', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(DtpMonsterActionsList, {
+        actions: ['HABILIDADES ESPECIALES', 'Grito helado: congela en cono de 3 casillas']
+      })
+    );
+    expect(html).toContain('data-action-heading="0"');
+    expect(html).toContain('HABILIDADES ESPECIALES');
+    expect(html).toContain('Grito helado: congela en cono de 3 casillas');
   });
 });

@@ -135,6 +135,7 @@ interface UIStoreState {
   dtpDefenderId: string | null;
   dtpTargetingAttackerId: string | null;
   dtpGuidedAttackPair: { attackerId: string; defenderId: string } | null;
+  dtpTokenActionsEntityId: string | null;
   dtpCalculatorPrefill: DtpCalculatorPrefill | null;
   dtpFocusNonce: number;
   dtpBestiaryLinkerTokenId: string | null;
@@ -239,6 +240,8 @@ interface UIStoreState {
   cancelDtpAttackTargeting: () => void;
   openDtpGuidedAttack: (attackerId: string, defenderId: string) => void;
   closeDtpGuidedAttack: () => void;
+  openDtpTokenActionsModal: (entityId: string) => void;
+  closeDtpTokenActionsModal: () => void;
   selectDtpCombatPair: (
     attackerId: string,
     defenderId: string,
@@ -293,6 +296,7 @@ export const useUIStore = create<UIStoreState>((set) => ({
   dtpDefenderId: null,
   dtpTargetingAttackerId: null,
   dtpGuidedAttackPair: null,
+  dtpTokenActionsEntityId: null,
   dtpCalculatorPrefill: null,
   dtpFocusNonce: 0,
   dtpBestiaryLinkerTokenId: null,
@@ -550,6 +554,8 @@ export const useUIStore = create<UIStoreState>((set) => ({
       dtpGuidedAttackPair: null,
       dtpTargetingAttackerId: null
     }),
+  openDtpTokenActionsModal: (entityId) => set({ dtpTokenActionsEntityId: entityId }),
+  closeDtpTokenActionsModal: () => set({ dtpTokenActionsEntityId: null }),
   selectDtpCombatPair: (attackerId, defenderId, prefill) => {
     if (typeof window !== 'undefined' && window.localStorage) {
       try {

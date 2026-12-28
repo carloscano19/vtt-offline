@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { Eye, EyeOff, Lock, Unlock, Copy, Trash2, Sparkles, FlipHorizontal, FlipVertical, RotateCcw, Play, Pause, Volume2, VolumeX, ArrowUpToLine, ArrowDownToLine, ZoomIn, Skull, Swords } from 'lucide-react';
+import { Eye, EyeOff, Lock, Unlock, Copy, Trash2, Sparkles, FlipHorizontal, FlipVertical, RotateCcw, Play, Pause, Volume2, VolumeX, ArrowUpToLine, ArrowDownToLine, ZoomIn, Skull, Swords, Info } from 'lucide-react';
 import { useGameStore } from '../../../stores/useGameStore';
 import { useUIStore } from '../../../stores/useUIStore';
 import { worldToScreen, localToWorld } from '../../../pixi/utils/coordinates';
 import { crossTrapManager } from '../../../modules/traps/crossTrapManager';
 import { DeathCinematicPopover } from './DeathCinematicPopover';
+import { hasTokenBestiaryActions } from './dtp/DtpMonsterActionsList';
 
 import type { PixiRenderer } from '../../../pixi/PixiRenderer';
 
@@ -37,6 +38,7 @@ export const FastActionBar: React.FC<FastActionBarProps> = ({
   const openTokenSpotlight = useGameStore((s) => s.openTokenSpotlight);
   const setEditingTokenStatusesId = useUIStore((s) => s.setEditingTokenStatusesId);
   const startDtpAttackTargeting = useUIStore((s) => s.startDtpAttackTargeting);
+  const openDtpTokenActionsModal = useUIStore((s) => s.openDtpTokenActionsModal);
   const addToast = useUIStore((s) => s.addToast);
   const [showDeathMenu, setShowDeathMenu] = useState(false);
 
@@ -421,7 +423,7 @@ export const FastActionBar: React.FC<FastActionBarProps> = ({
       {isToken && (
         <>
           <div className="w-[1px] h-4 bg-slate-700/80 mx-0.5" />
-          {/* Botón Atacar (abre selección de objetivo -> Calculadora D100) */}
+          {/* Botón Atacar (abre selección de objetivo -> Pop-up de ataque guiado) */}
           <button
             type="button"
             onClick={(e) => {
@@ -430,10 +432,26 @@ export const FastActionBar: React.FC<FastActionBarProps> = ({
               addToast(`Ataque de ${entity.name}: haz clic en el objetivo (Esc para cancelar)`, 'info', 3000);
             }}
             className="p-1.5 rounded-md text-emerald-300 hover:text-white hover:bg-emerald-700/70 transition-colors"
-            title="Atacar con este token (clic en el objetivo para abrir Calculadora D100)"
+            title="Atacar con este token (clic en el objetivo)"
           >
             <Swords className="w-4 h-4" />
           </button>
+
+          {/* Botón Habilidades / Acciones de bestiario (solo tokens con acciones DTP) */}
+          {hasTokenBestiaryActions(entity) && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                openDtpTokenActionsModal(entity.id);
+              }}
+              className="p-1.5 rounded-md text-amber-300 hover:text-white hover:bg-amber-700/70 transition-colors"
+              title="Ver habilidades y acciones de bestiario"
+              aria-label="Ver habilidades y acciones"
+            >
+              <Info className="w-4 h-4" />
+            </button>
+          )}
 
           <button
             type="button"

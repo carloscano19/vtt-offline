@@ -44,6 +44,7 @@ import {
   privateMessagingManager
 } from '../../../../modules/online/privateMessagingManager';
 import { DtpTokenSheetEditor } from './DtpTokenSheetEditor';
+import { DtpMonsterActionsList } from './DtpMonsterActionsList';
 import { DtpCalculatorPanel } from './DtpCalculatorPanel';
 import { BulkTokenPvBar } from './BulkTokenPvBar';
 import { DeathCinematicPopover } from '../DeathCinematicPopover';
@@ -895,23 +896,17 @@ export const DtpCombatSidebar: React.FC = () => {
 
         {/* Popover inline de acciones especiales (📖) */}
         {openActionsId === combatant.id && (
-          <div className="mt-2.5 p-2.5 rounded-lg bg-amber-950/30 border border-amber-700/40 text-xs space-y-1 text-slate-200">
+          <div className="mt-2.5 p-2.5 rounded-lg bg-amber-950/30 border border-amber-700/40 text-xs space-y-1.5 text-slate-200">
             {dtp?.resistanceLabel && (
               <div className="text-amber-300 font-semibold">
                 Resistencia: {dtp.resistanceLabel}
               </div>
             )}
-            {dtp?.actions && dtp.actions.length > 0 ? (
-              dtp.actions.map((act, idx) => (
-                <p key={idx} className="leading-snug">
-                  • {act}
-                </p>
-              ))
-            ) : (
-              <p className="text-slate-400 italic">
-                Sin acciones registradas. Usa «Vincular al bestiario» para cargarlas.
-              </p>
-            )}
+            <DtpMonsterActionsList
+              actions={dtp?.actions}
+              specials={dtp?.specials}
+              emptyMessage="Sin acciones registradas. Usa «Vincular al bestiario» para cargarlas."
+            />
           </div>
         )}
 
