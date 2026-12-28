@@ -134,6 +134,7 @@ interface UIStoreState {
   dtpAttackerId: string | null;
   dtpDefenderId: string | null;
   dtpTargetingAttackerId: string | null;
+  dtpGuidedAttackPair: { attackerId: string; defenderId: string } | null;
   dtpCalculatorPrefill: DtpCalculatorPrefill | null;
   dtpFocusNonce: number;
   dtpBestiaryLinkerTokenId: string | null;
@@ -236,6 +237,8 @@ interface UIStoreState {
   setDtpDefenderId: (id: string | null) => void;
   startDtpAttackTargeting: (attackerId: string) => void;
   cancelDtpAttackTargeting: () => void;
+  openDtpGuidedAttack: (attackerId: string, defenderId: string) => void;
+  closeDtpGuidedAttack: () => void;
   selectDtpCombatPair: (
     attackerId: string,
     defenderId: string,
@@ -289,6 +292,7 @@ export const useUIStore = create<UIStoreState>((set) => ({
   dtpAttackerId: null,
   dtpDefenderId: null,
   dtpTargetingAttackerId: null,
+  dtpGuidedAttackPair: null,
   dtpCalculatorPrefill: null,
   dtpFocusNonce: 0,
   dtpBestiaryLinkerTokenId: null,
@@ -536,6 +540,16 @@ export const useUIStore = create<UIStoreState>((set) => ({
       dtpAttackerId: attackerId
     }),
   cancelDtpAttackTargeting: () => set({ dtpTargetingAttackerId: null }),
+  openDtpGuidedAttack: (attackerId, defenderId) =>
+    set({
+      dtpTargetingAttackerId: null,
+      dtpGuidedAttackPair: { attackerId, defenderId }
+    }),
+  closeDtpGuidedAttack: () =>
+    set({
+      dtpGuidedAttackPair: null,
+      dtpTargetingAttackerId: null
+    }),
   selectDtpCombatPair: (attackerId, defenderId, prefill) => {
     if (typeof window !== 'undefined' && window.localStorage) {
       try {

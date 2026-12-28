@@ -186,7 +186,7 @@ export const DtpCombatSidebar: React.FC = () => {
   const dtpAttackerId = useUIStore((s) => s.dtpAttackerId);
   const dtpTargetingAttackerId = useUIStore((s) => s.dtpTargetingAttackerId);
   const startDtpAttackTargeting = useUIStore((s) => s.startDtpAttackTargeting);
-  const selectDtpCombatPair = useUIStore((s) => s.selectDtpCombatPair);
+  const openDtpGuidedAttack = useUIStore((s) => s.openDtpGuidedAttack);
   const cancelDtpAttackTargeting = useUIStore((s) => s.cancelDtpAttackTargeting);
   const selectEntity = useUIStore((s) => s.selectEntity);
   const selectedEntityIds = useUIStore((s) => s.selectedEntityIds);
@@ -603,7 +603,7 @@ export const DtpCombatSidebar: React.FC = () => {
         {canBeTargetedNow && (
           <button
             type="button"
-            onClick={() => selectDtpCombatPair(dtpTargetingAttackerId!, combatant.id)}
+            onClick={() => openDtpGuidedAttack(dtpTargetingAttackerId!, combatant.id)}
             className="w-full mb-2.5 py-2.5 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-sm shadow-lg ring-2 ring-rose-300/70 transition-colors cursor-pointer flex items-center justify-center gap-1.5"
           >
             <span>🎯 Atacar a este</span>
@@ -1135,7 +1135,7 @@ export const DtpCombatSidebar: React.FC = () => {
                       {canBeTargetedNow && (
                         <button
                           type="button"
-                          onClick={() => selectDtpCombatPair(dtpTargetingAttackerId!, pj.id)}
+                          onClick={() => openDtpGuidedAttack(dtpTargetingAttackerId!, pj.id)}
                           className="w-full mb-2.5 py-2.5 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-sm shadow-lg ring-2 ring-rose-300/70 transition-colors cursor-pointer flex items-center justify-center gap-1.5"
                         >
                           <span>🎯 Atacar a este</span>
@@ -1668,7 +1668,7 @@ export const DtpCombatSidebar: React.FC = () => {
                       {dtpTargetingAttackerId && dtpTargetingAttackerId !== tok.id && (
                         <button
                           type="button"
-                          onClick={() => selectDtpCombatPair(dtpTargetingAttackerId, tok.id)}
+                          onClick={() => openDtpGuidedAttack(dtpTargetingAttackerId, tok.id)}
                           className="w-full py-2.5 px-3 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-sm shadow-lg ring-2 ring-rose-300/70 transition-colors cursor-pointer flex items-center justify-center gap-1.5"
                         >
                           <span>🎯 Atacar a este</span>

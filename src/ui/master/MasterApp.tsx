@@ -6,6 +6,7 @@ import { Sidebar } from './components/Sidebar';
 import { DtpCombatSidebar } from './components/dtp/DtpCombatSidebar';
 import { DtpBestiaryLinkerModal } from './components/dtp/DtpBestiaryLinkerModal';
 import { DtpCalculatorModal } from './components/dtp/DtpCalculatorModal';
+import { DtpGuidedAttackModal } from './components/dtp/DtpGuidedAttackModal';
 import { DtpBestiaryPromptBanner } from './components/dtp/DtpBestiaryPromptBanner';
 import { PrivateMessagesModal } from './components/PrivateMessagesModal';
 import { PlayerLinkQrModal } from './components/PlayerLinkQrModal';
@@ -365,6 +366,7 @@ export const MasterApp: React.FC = () => {
       <TokenSpotlightModal isMaster={true} />
       <DtpBestiaryLinkerModal />
       <DtpCalculatorModal />
+      <DtpGuidedAttackModal />
       <DtpBestiaryPromptBanner />
       <PrivateMessagesModal />
       <PlayerLinkQrModal />

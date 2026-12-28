@@ -45,6 +45,10 @@ export function useKeyboardShortcuts() {
           uiState.cancelAttackAnimTargeting();
           return;
         }
+        if (uiState.dtpGuidedAttackPair) {
+          uiState.closeDtpGuidedAttack();
+          return;
+        }
         if (uiState.dtpTargetingAttackerId) {
           uiState.cancelDtpAttackTargeting();
           return;

@@ -116,7 +116,7 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
   const showPlayerFrame = useUIStore((s) => s.showPlayerFrame);
   const masterRoofViewMode = useUIStore((s) => s.masterRoofViewMode);
   const dtpTargetingAttackerId = useUIStore((s) => s.dtpTargetingAttackerId);
-  const selectDtpCombatPair = useUIStore((s) => s.selectDtpCombatPair);
+  const openDtpGuidedAttack = useUIStore((s) => s.openDtpGuidedAttack);
   const cancelDtpAttackTargeting = useUIStore((s) => s.cancelDtpAttackTargeting);
   const startDtpAttackTargeting = useUIStore((s) => s.startDtpAttackTargeting);
   const setEditingTokenStatusesId = useUIStore((s) => s.setEditingTokenStatusesId);
@@ -1284,10 +1284,10 @@ export const PixiCanvas: React.FC<PixiCanvasProps> = ({ isMaster }) => {
         return;
       }
 
-      // 5b. Modo selección de objetivo para ataque DTP (clic en atacante -> ⚔️ Atacar -> clic en objetivo)
+      // 5b. Modo selección de objetivo para ataque DTP (clic en atacante -> ⚔️ Atacar -> clic en objetivo -> pop-up guiado)
       if (dtpTargetingAttackerId && !isPlayerPreviewMode) {
         if (hitEntity && hitEntity.type === 'token') {
-          selectDtpCombatPair(dtpTargetingAttackerId, hitEntity.id);
+          openDtpGuidedAttack(dtpTargetingAttackerId, hitEntity.id);
         } else {
           cancelDtpAttackTargeting();
         }

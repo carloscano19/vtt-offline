@@ -1,5 +1,29 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import type { Entity } from '../src/types/entity';
 import { useUIStore } from '../src/stores/useUIStore';
+import {
+  computeGuidedAttackDefense,
+  computeGuidedAttackSummary,
+  inferGuidedAttackBonusStat
+} from '../src/ui/master/components/dtp/DtpGuidedAttackModal';
+
+function makeToken(id: string, name: string, dtp?: Entity['dtp']): Entity {
+  return {
+    id,
+    type: 'token',
+    name,
+    side: 'enemigo',
+    x: 100,
+    y: 100,
+    rotation: 0,
+    scaleX: 1,
+    scaleY: 1,
+    zIndex: 10,
+    visibleToPlayers: true,
+    locked: false,
+    dtp
+  };
+}
 
 describe('CAMBIO 1 — Precarga (prefill) de un solo uso en la calculadora DTP', () => {
   beforeEach(() => {
@@ -9,6 +33,7 @@ describe('CAMBIO 1 — Precarga (prefill) de un solo uso en la calculadora DTP',
       dtpAttackerId: null,
       dtpDefenderId: null,
       dtpTargetingAttackerId: null,
+      dtpGuidedAttackPair: null,
       dtpCalculatorPrefill: null
     });
   });
@@ -45,5 +70,127 @@ describe('CAMBIO 1 — Precarga (prefill) de un solo uso en la calculadora DTP',
     expect(useUIStore.getState().dtpPanelOpen).toBe(true);
     expect(useUIStore.getState().dtpCalculatorPrefill).toBeNull();
     expect(useUIStore.getState().consumeDtpCalculatorPrefill()).toBeNull();
+  });
+});
+
+describe('CAMBIO 2 — Pop-up de ataque guiado (DtpGuidedAttackModal)', () => {
+  beforeEach(() => {
+    useUIStore.setState({
+      dtpPanelOpen: false,
+      dtpCalculatorOpen: false,
+      dtpAttackerId: null,
+      dtpDefenderId: null,
+      dtpTargetingAttackerId: null,
+      dtpGuidedAttackPair: null,
+      dtpCalculatorPrefill: null
+    });
+  });
+
+  it('elige el tipo por defecto correctamente (BO, BL cuando BO=0 o proyectiles, BM para magia)', () => {
+    expect(
+      inferGuidedAttackBonusStat({
+        pvCurrent: 30,
+        pvMax: 30,
+        BO: 65,
+        BD: 30,
+        BL: 20,
+        BM: 0,
+        BDM: 10,
+        MM: 0,
+        INI: 10,
+        armor: 'cuero',
+        defaultAttackType: 'wat1'
+      })
+    ).toBe('BO');
+
+    expect(
+      inferGuidedAttackBonusStat({
+        pvCurrent: 30,
+        pvMax: 30,
+        BO: 0,
+        BD: 30,
+        BL: 55,
+        BM: 0,
+        BDM: 10,
+        MM: 0,
+        INI: 10,
+        armor: 'cuero'
+      })
+    ).toBe('BL');
+
+    expect(
+      inferGuidedAttackBonusStat({
+        pvCurrent: 30,
+        pvMax: 30,
+        BO: 10,
+        BD: 25,
+        BL: 0,
+        BM: 70,
+        BDM: 40,
+        MM: 0,
+        INI: 10,
+        armor: 'sa',
+        defaultAttackType: 'wsd'
+      })
+    ).toBe('BM');
+  });
+
+  it('BM usa BDM efectiva del objetivo y BO/BL usan BD efectiva', () => {
+    const defender = makeToken('def', 'Mago enemigo', {
+      pvCurrent: 25,
+      pvMax: 25,
+      BO: 20,
+      BD: 45,
+      BL: 10,
+      BM: 60,
+      BDM: 75,
+      MM: 0,
+      INI: 5,
+      armor: 'sa'
+    });
+
+    expect(computeGuidedAttackDefense(defender, 'BO')).toEqual({ label: 'BD', value: 45 });
+    expect(computeGuidedAttackDefense(defender, 'BL')).toEqual({ label: 'BD', value: 45 });
+    expect(computeGuidedAttackDefense(defender, 'BM')).toEqual({ label: 'BDM', value: 75 });
+  });
+
+  it('el total suma base más los 3 bonus y extraBonusForPrefill incluye el ajuste de base editada', () => {
+    const res1 = computeGuidedAttackSummary({
+      baseValue: 65,
+      originalBaseValue: 65,
+      bonuses: [10, 5, -3]
+    });
+    expect(res1.bonusSum).toBe(12);
+    expect(res1.total).toBe(77);
+    expect(res1.extraBonusForPrefill).toBe(12);
+
+    // Si el máster edita la base temporalmente de 65 a 75 (+10) + bonus 5 -> extraBonus = 15
+    const res2 = computeGuidedAttackSummary({
+      baseValue: 75,
+      originalBaseValue: 65,
+      bonuses: [5, 0, 0]
+    });
+    expect(res2.total).toBe(80);
+    expect(res2.extraBonusForPrefill).toBe(15);
+  });
+
+  it('openDtpGuidedAttack no abre el panel izquierdo y closeDtpGuidedAttack (Cancelar/Esc) cancela sin abrirlo', () => {
+    useUIStore.getState().startDtpAttackTargeting('att-1');
+    expect(useUIStore.getState().dtpTargetingAttackerId).toBe('att-1');
+
+    useUIStore.getState().openDtpGuidedAttack('att-1', 'def-1');
+    expect(useUIStore.getState().dtpGuidedAttackPair).toEqual({
+      attackerId: 'att-1',
+      defenderId: 'def-1'
+    });
+    expect(useUIStore.getState().dtpTargetingAttackerId).toBeNull();
+    expect(useUIStore.getState().dtpPanelOpen).toBe(false);
+    expect(useUIStore.getState().dtpCalculatorOpen).toBe(false);
+
+    // Cancelar / Esc cierra el pop-up y sigue sin abrir el panel izquierdo
+    useUIStore.getState().closeDtpGuidedAttack();
+    expect(useUIStore.getState().dtpGuidedAttackPair).toBeNull();
+    expect(useUIStore.getState().dtpTargetingAttackerId).toBeNull();
+    expect(useUIStore.getState().dtpPanelOpen).toBe(false);
   });
 });
