@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   BookOpen,
   Box,
-  Calculator,
   ChevronDown,
   ChevronRight,
   Database,
@@ -11,7 +10,6 @@ import {
   Footprints,
   HelpCircle,
   Mail,
-  Maximize2,
   PanelLeftClose,
   PanelLeftOpen,
   QrCode,
@@ -45,7 +43,6 @@ import {
 } from '../../../../modules/online/privateMessagingManager';
 import { DtpTokenSheetEditor } from './DtpTokenSheetEditor';
 import { DtpMonsterActionsList } from './DtpMonsterActionsList';
-import { DtpCalculatorPanel } from './DtpCalculatorPanel';
 import { BulkTokenPvBar } from './BulkTokenPvBar';
 import { DeathCinematicPopover } from '../DeathCinematicPopover';
 import type { Entity } from '../../../../types/entity';
@@ -180,9 +177,6 @@ export const DtpCombatSidebar: React.FC = () => {
   const setDtpPanelOpen = useUIStore((s) => s.setDtpPanelOpen);
   const dtpPanelWidth = useUIStore((s) => s.dtpPanelWidth);
   const setDtpPanelWidth = useUIStore((s) => s.setDtpPanelWidth);
-  const dtpCalculatorOpen = useUIStore((s) => s.dtpCalculatorOpen);
-  const setDtpCalculatorOpen = useUIStore((s) => s.setDtpCalculatorOpen);
-  const setDtpCalculatorModalOpen = useUIStore((s) => s.setDtpCalculatorModalOpen);
   const openDtpBestiaryLinker = useUIStore((s) => s.openDtpBestiaryLinker);
   const dtpAttackerId = useUIStore((s) => s.dtpAttackerId);
   const dtpTargetingAttackerId = useUIStore((s) => s.dtpTargetingAttackerId);
@@ -1718,38 +1712,6 @@ export const DtpCombatSidebar: React.FC = () => {
             )}
           </section>
         )}
-
-        {/* ── DESPLEGABLE CALCULADORA D100 Y BOTÓN "ABRIR EN GRANDE" ───── */}
-        <section className="pt-2.5 border-t border-slate-800 space-y-2.5">
-          <div className="flex flex-col gap-2">
-            <button
-              type="button"
-              onClick={() => setDtpCalculatorOpen(!dtpCalculatorOpen)}
-              className="w-full flex items-center justify-between px-3 py-2.5 rounded-lg bg-slate-950/80 hover:bg-slate-800/80 border border-slate-700/80 text-sm font-bold text-amber-300 transition-colors cursor-pointer"
-            >
-              <span className="flex items-center gap-2">
-                <Calculator className="w-4 h-4 text-amber-400" />
-                <span>Calculadora D100 · Bestiario · Tablas</span>
-              </span>
-              {dtpCalculatorOpen ? (
-                <ChevronDown className="w-4 h-4 text-slate-400" />
-              ) : (
-                <ChevronRight className="w-4 h-4 text-slate-400" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setDtpCalculatorModalOpen(true)}
-              className="w-full py-2.5 px-3 rounded-lg bg-sky-700/90 hover:bg-sky-600 border border-sky-500/60 text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors shadow cursor-pointer"
-            >
-              <Maximize2 className="w-4 h-4" />
-              <span>Abrir calculadora en grande</span>
-            </button>
-          </div>
-
-          {dtpCalculatorOpen && <DtpCalculatorPanel />}
-        </section>
 
         {/* ── DESPLEGABLE PLEGADO OBJETOS (N) AL FINAL DE LA COLUMNA ───── */}
         {objects.length > 0 && (

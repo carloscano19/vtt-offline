@@ -580,11 +580,11 @@ describe('Bloque 8.3 — Panel lateral DTP, flujo de ataque y aislamiento Máste
     expect(sidebarSrc).toContain('Bestiario: Supabase (');
     expect(sidebarSrc).toContain('no se pudo leer Supabase');
 
-    // Tamaño del panel, tirador de redimensionado, letra 15-16 px y botón calculadora en grande
+    // Tamaño del panel, tirador de redimensionado, letra 15-16 px y sin mini calculadora embebida
     expect(sidebarSrc).toContain('cursor-col-resize');
     expect(sidebarSrc).toContain('text-[16px]');
     expect(sidebarSrc).toContain('text-[15px]');
-    expect(sidebarSrc).toContain('Abrir calculadora en grande');
+    expect(sidebarSrc).not.toContain('<DtpCalculatorPanel');
 
     // Buscador de criaturas prefiltrado con deslizador de nivel
     expect(linkerSrc).toContain('setQuery(initialQuery)');
