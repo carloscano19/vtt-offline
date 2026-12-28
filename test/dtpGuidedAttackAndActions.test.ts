@@ -49,7 +49,8 @@ describe('CAMBIO 1 — Precarga (prefill) de un solo uso en la calculadora DTP',
     const prevNonce = useUIStore.getState().dtpFocusNonce;
     useUIStore.getState().openDtpCombatPairInModal('att-1', 'def-1', {
       bonusStat: 'BM',
-      extraBonus: 15
+      extraBonus: 15,
+      extraDefense: 25
     });
 
     const st = useUIStore.getState();
@@ -62,12 +63,13 @@ describe('CAMBIO 1 — Precarga (prefill) de un solo uso en la calculadora DTP',
     expect(st.dtpFocusNonce).toBe(prevNonce + 1);
     expect(st.dtpCalculatorPrefill).toEqual({
       bonusStat: 'BM',
-      extraBonus: 15
+      extraBonus: 15,
+      extraDefense: 25
     });
 
     // Primera consumición devuelve el prefill y lo borra del store
     const first = useUIStore.getState().consumeDtpCalculatorPrefill();
-    expect(first).toEqual({ bonusStat: 'BM', extraBonus: 15 });
+    expect(first).toEqual({ bonusStat: 'BM', extraBonus: 15, extraDefense: 25 });
     expect(useUIStore.getState().dtpCalculatorPrefill).toBeNull();
 
     // Segunda consumición devuelve null (un solo uso)
@@ -166,24 +168,34 @@ describe('CAMBIO 2 — Pop-up de ataque guiado (DtpGuidedAttackModal)', () => {
     expect(computeGuidedAttackDefense(defender, 'BM')).toEqual({ label: 'BDM', value: 75 });
   });
 
-  it('el total suma base más los 3 bonus y extraBonusForPrefill incluye el ajuste de base editada', () => {
+  it('el total suma base más los 3 bonus de ataque, y la defensa suma BD/BDM base más los 3 bonus de defensa para P2', () => {
     const res1 = computeGuidedAttackSummary({
       baseValue: 65,
       originalBaseValue: 65,
-      bonuses: [10, 5, -3]
+      bonuses: [10, 5, -3],
+      defenseBase: 45,
+      defenseBonuses: [5, 15, 0]
     });
     expect(res1.bonusSum).toBe(12);
     expect(res1.total).toBe(77);
     expect(res1.extraBonusForPrefill).toBe(12);
+    expect(res1.defenseBonusSum).toBe(20);
+    expect(res1.defenseTotal).toBe(65);
+    expect(res1.extraDefenseForPrefill).toBe(20);
 
     // Si el máster edita la base temporalmente de 65 a 75 (+10) + bonus 5 -> extraBonus = 15
     const res2 = computeGuidedAttackSummary({
       baseValue: 75,
       originalBaseValue: 65,
-      bonuses: [5, 0, 0]
+      bonuses: [5, 0, 0],
+      defenseBase: 30,
+      defenseBonuses: [0, 10, -5]
     });
     expect(res2.total).toBe(80);
     expect(res2.extraBonusForPrefill).toBe(15);
+    expect(res2.defenseBonusSum).toBe(5);
+    expect(res2.defenseTotal).toBe(35);
+    expect(res2.extraDefenseForPrefill).toBe(5);
   });
 
   it('openDtpGuidedAttack no abre el panel izquierdo y closeDtpGuidedAttack (Cancelar/Esc) cancela sin abrirlo', () => {

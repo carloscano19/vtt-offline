@@ -501,6 +501,11 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     if (prefill) {
       const extra = Number.isFinite(prefill.extraBonus) ? Math.round(prefill.extraBonus) : 0;
       setBonus2(String(extra));
+      const extraDef =
+        typeof prefill.extraDefense === 'number' && Number.isFinite(prefill.extraDefense)
+          ? Math.round(prefill.extraDefense)
+          : 0;
+      setPenalty2(String(extraDef));
     }
     if (attacker.side !== 'jugador') {
       setPcInputMode('dice_plus_bo');
@@ -539,6 +544,11 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     }
     const extra = Number.isFinite(prefill.extraBonus) ? Math.round(prefill.extraBonus) : 0;
     setBonus2(String(extra));
+    const extraDef =
+      typeof prefill.extraDefense === 'number' && Number.isFinite(prefill.extraDefense)
+        ? Math.round(prefill.extraDefense)
+        : 0;
+    setPenalty2(String(extraDef));
   }, [dtpCalculatorPrefill, dtpFocusNonce]);
 
   // Al cambiar el nivel, stats o estados del mismo atacante,

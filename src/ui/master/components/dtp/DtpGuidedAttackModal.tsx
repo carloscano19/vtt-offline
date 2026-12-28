@@ -54,14 +54,23 @@ export function computeGuidedAttackDefense(
 }
 
 /**
- * Calcula la suma de bonus, el total mostrado y el extraBonus a precargar en B2 de la calculadora
- * (suma de los 3 bonus + diferencia si el máster editó la base en este pop-up).
+ * Calcula la suma de bonus de ataque y defensa, los totales mostrados y los valores
+ * a precargar en B2 (`extraBonusForPrefill`) y P2 (`extraDefenseForPrefill`) de la calculadora.
  */
 export function computeGuidedAttackSummary(params: {
   baseValue: number;
   originalBaseValue: number;
   bonuses: readonly number[];
-}): { bonusSum: number; total: number; extraBonusForPrefill: number } {
+  defenseBase?: number;
+  defenseBonuses?: readonly number[];
+}): {
+  bonusSum: number;
+  total: number;
+  extraBonusForPrefill: number;
+  defenseBonusSum: number;
+  defenseTotal: number;
+  extraDefenseForPrefill: number;
+} {
   const safeBase = Number.isFinite(params.baseValue) ? params.baseValue : 0;
   const safeOriginal = Number.isFinite(params.originalBaseValue) ? params.originalBaseValue : 0;
   const bonusSum = params.bonuses.reduce(
@@ -70,7 +79,26 @@ export function computeGuidedAttackSummary(params: {
   );
   const total = safeBase + bonusSum;
   const extraBonusForPrefill = bonusSum + (safeBase - safeOriginal);
-  return { bonusSum, total, extraBonusForPrefill };
+
+  const safeDefBase =
+    typeof params.defenseBase === 'number' && Number.isFinite(params.defenseBase)
+      ? params.defenseBase
+      : 0;
+  const defenseBonusSum = (params.defenseBonuses ?? []).reduce(
+    (acc, n) => acc + (Number.isFinite(n) ? n : 0),
+    0
+  );
+  const defenseTotal = safeDefBase + defenseBonusSum;
+  const extraDefenseForPrefill = defenseBonusSum;
+
+  return {
+    bonusSum,
+    total,
+    extraBonusForPrefill,
+    defenseBonusSum,
+    defenseTotal,
+    extraDefenseForPrefill
+  };
 }
 
 function getTokenInitials(name: string): string {
@@ -125,6 +153,12 @@ export const DtpGuidedAttackModal: React.FC = () => {
     'Bonus 2',
     'Bonus 3'
   ]);
+  const [defenseBonuses, setDefenseBonuses] = useState<[string, string, string]>(['', '', '']);
+  const [defenseBonusLabels, setDefenseBonusLabels] = useState<[string, string, string]>([
+    'Grebas',
+    'Escudo',
+    'Defensa 3'
+  ]);
 
   const getOriginalBaseForStat = (stat: GuidedAttackBonusStat): number => {
     if (!attacker?.dtp) return 0;
@@ -162,6 +196,8 @@ export const DtpGuidedAttackModal: React.FC = () => {
     setBaseInput(String(orig));
     setBonuses(['', '', '']);
     setBonusLabels(['Espada', 'Bonus 2', 'Bonus 3']);
+    setDefenseBonuses(['', '', '']);
+    setDefenseBonusLabels(['Grebas', 'Escudo', 'Defensa 3']);
   }, [pair?.attackerId, pair?.defenderId]);
 
   // Esc para cerrar / cancelar sin abrir el panel izquierdo
@@ -185,12 +221,15 @@ export const DtpGuidedAttackModal: React.FC = () => {
   const originalBase = getOriginalBaseForStat(bonusStat);
   const currentBase = parseIntOrZero(baseInput);
   const numericBonuses = bonuses.map(parseIntOrZero);
+  const numericDefenseBonuses = defenseBonuses.map(parseIntOrZero);
+  const defense = computeGuidedAttackDefense(defender, bonusStat);
   const summary = computeGuidedAttackSummary({
     baseValue: currentBase,
     originalBaseValue: originalBase,
-    bonuses: numericBonuses
+    bonuses: numericBonuses,
+    defenseBase: defense.value,
+    defenseBonuses: numericDefenseBonuses
   });
-  const defense = computeGuidedAttackDefense(defender, bonusStat);
 
   const handleSelectStat = (nextStat: GuidedAttackBonusStat) => {
     setBonusStat(nextStat);
@@ -202,7 +241,8 @@ export const DtpGuidedAttackModal: React.FC = () => {
     const defId = defender.id;
     openDtpCombatPairInModal(attId, defId, {
       bonusStat,
-      extraBonus: summary.extraBonusForPrefill
+      extraBonus: summary.extraBonusForPrefill,
+      extraDefense: summary.extraDefenseForPrefill
     });
   };
 
@@ -350,11 +390,47 @@ export const DtpGuidedAttackModal: React.FC = () => {
             </div>
           </div>
 
+          {/* e2) Bonus de defensa (opcional): 3 cuadros numéricos + etiqueta editable */}
+          <div>
+            <div className="text-xs font-semibold text-rose-300/90 mb-1.5">
+              Bonus de defensa (opcional)
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {[0, 1, 2].map((idx) => (
+                <div key={idx} className="space-y-1">
+                  <input
+                    type="number"
+                    placeholder="0"
+                    aria-label={defenseBonusLabels[idx] || `Defensa ${idx + 1}`}
+                    value={defenseBonuses[idx]}
+                    onChange={(e) => {
+                      const next: [string, string, string] = [...defenseBonuses];
+                      next[idx] = e.target.value;
+                      setDefenseBonuses(next);
+                    }}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-1.5 py-1.5 text-sm font-mono text-white text-center focus:outline-none focus:border-rose-500 placeholder:text-slate-600"
+                  />
+                  <input
+                    type="text"
+                    value={defenseBonusLabels[idx]}
+                    aria-label={`Etiqueta defensa ${idx + 1}`}
+                    onChange={(e) => {
+                      const next: [string, string, string] = [...defenseBonusLabels];
+                      next[idx] = e.target.value;
+                      setDefenseBonusLabels(next);
+                    }}
+                    className="w-full bg-transparent border-b border-slate-800 focus:border-slate-600 px-1 py-0.5 text-[10px] text-slate-400 text-center focus:outline-none focus:text-slate-200"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+
           {/* f) Línea de total + BD/BDM del objetivo */}
           <div className="flex items-center justify-between gap-2 bg-slate-950/90 border border-slate-700/80 rounded-lg px-3 py-2">
             <span className="text-xs text-slate-300">
               Total · {defense.label} del objetivo{' '}
-              <strong className="font-mono text-rose-300">{defense.value}</strong>
+              <strong className="font-mono text-rose-300">{summary.defenseTotal}</strong>
             </span>
             <span className="text-base font-mono font-bold text-emerald-300">
               {summary.total >= 0 ? `+${summary.total}` : summary.total}

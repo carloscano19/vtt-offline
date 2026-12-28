@@ -22,6 +22,7 @@ export type DtpToolTab = 'attack' | 'bestiary' | 'crits' | 'maneuvers' | 'fumble
 export interface DtpCalculatorPrefill {
   bonusStat: 'BO' | 'BL' | 'BM';
   extraBonus: number;
+  extraDefense?: number;
 }
 export type MasterRoofViewMode = 'transparent' | 'opaque' | 'hidden';
 
