@@ -12,6 +12,7 @@ import {
   DtpMonsterActionsList,
   hasTokenBestiaryActions
 } from '../src/ui/master/components/dtp/DtpMonsterActionsList';
+import { SOCIAL_CLASH_TABLES } from '../src/modules/dtp/dtpTables';
 
 function makeToken(id: string, name: string, dtp?: Entity['dtp']): Entity {
   return {
@@ -264,5 +265,39 @@ describe('CAMBIO 3 — Icono de habilidades y lista compartida (DtpMonsterAction
     expect(html).toContain('data-action-heading="0"');
     expect(html).toContain('HABILIDADES ESPECIALES');
     expect(html).toContain('Grito helado: congela en cono de 3 casillas');
+  });
+});
+
+describe('CAMBIO 5 — Tablas sociales WBE y WBI (SOCIAL_CLASH_TABLES)', () => {
+  it('WBE y WBI tienen 9 filas × 8 columnas, celdas de referencia exactas y los mismos valores por posición', () => {
+    const { wbe, wbi } = SOCIAL_CLASH_TABLES;
+
+    expect(wbe.columns).toHaveLength(8);
+    expect(wbe.rows).toHaveLength(9);
+    expect(wbi.columns).toHaveLength(8);
+    expect(wbi.rows).toHaveLength(9);
+
+    for (let r = 0; r < 9; r++) {
+      expect(wbe.rows[r].values).toHaveLength(8);
+      expect(wbi.rows[r].values).toHaveLength(8);
+      // Ambas matrices comparten exactamente los mismos valores por posición
+      expect(wbi.rows[r].values).toEqual(wbe.rows[r].values);
+    }
+
+    // Celdas de comprobación en WBE:
+    const idxNormalRow = wbe.rows.findIndex((r) => r.label.startsWith('Normal'));
+    const idxListoCol = wbe.columns.indexOf('Listo');
+    expect(wbe.rows[idxNormalRow].values[idxListoCol]).toBe('80');
+
+    const idxExcelsoRow = wbe.rows.findIndex((r) => r.label.startsWith('Excelso'));
+    const idxInutilCol = wbe.columns.indexOf('Inútil');
+    expect(wbe.rows[idxExcelsoRow].values[idxInutilCol]).toBe('Siempre');
+
+    const idxListoRow = wbe.rows.findIndex((r) => r.label.startsWith('Listo'));
+    const idxCumlaudeCol = wbe.columns.indexOf('Cumlaude');
+    expect(wbe.rows[idxListoRow].values[idxCumlaudeCol]).toBe('230');
+
+    const idxMensoRow = wbe.rows.findIndex((r) => r.label.startsWith('Menso'));
+    expect(wbe.rows[idxMensoRow].values[idxCumlaudeCol]).toBe('No puede');
   });
 });

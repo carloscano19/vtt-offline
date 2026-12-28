@@ -1047,6 +1047,89 @@ export const PIFIA_TABLES: Record<DtpPifiaTableKey, DtpPifiaTable> = {
 };
 
 // ────────────────────────────────────────────────────────────────────────────
+// TABLAS SOCIALES DE ENFRENTAMIENTO: ELOCUENCIA (WBE) E INTIMIDACIÓN (WBI)
+// ────────────────────────────────────────────────────────────────────────────
+export type DtpSocialClashTableKey = 'wbe' | 'wbi';
+
+export interface DtpSocialClashRow {
+  label: string;
+  values: readonly string[];
+}
+
+export interface DtpSocialClashTable {
+  key: DtpSocialClashTableKey;
+  title: string;
+  cornerHeader: string;
+  columns: readonly string[];
+  rows: readonly DtpSocialClashRow[];
+  note: string;
+}
+
+const SOCIAL_CLASH_MATRIX_VALUES: readonly (readonly string[])[] = [
+  ['70', '85', '95', '110', 'No puede*', 'No puede*', 'No puede*', 'No puede'],
+  ['60', '75', '85', '95', '110', 'No puede*', 'No puede*', 'No puede*'],
+  ['50', '65', '75', '90', '100', '115', 'No puede*', 'No puede*'],
+  ['40', '55', '65', '80', '95', '105', '125', 'No puede*'],
+  ['35', '45', '55', '70', '85', '95', '110', '230'],
+  ['30', '40', '50', '60', '75', '90', '100', '210'],
+  ['20', '30', '40', '50', '70', '85', '90', '190'],
+  ['Siempre', '20', '30', '40', '60', '70', '80', '170'],
+  ['Siempre', 'Siempre', '20', '30', '40', '50', '60', '-']
+];
+
+const WBE_ROW_LABELS: readonly string[] = [
+  'Menso (no PJs)',
+  'Inútil (CAR 30 o <)',
+  'Tonto (CAR 31-44)',
+  'Normal (CAR 45-60)',
+  'Listo (CAR 61-84)',
+  'Muy listo (CAR 85-104)',
+  'Brillante (CAR 105-134)',
+  'Excelso (CAR 135+)',
+  'Cumlaude (No PJs)'
+];
+
+const WBI_ROW_LABELS: readonly string[] = [
+  'Lucerito (no PJs)',
+  'Gallina (COA 30 o <)',
+  'Asustadizo (COA 31-44)',
+  'Normal (COA 45-60)',
+  'Intimidante (COA 61-84)',
+  'Muy intimid. (COA 85-104)',
+  'Terrible (COA 105-134)',
+  'Terrorífico (COA 135+)',
+  'Demoníaco (No PJs)'
+];
+
+export const SOCIAL_FAIL_MODIFIERS_NOTE =
+  'Modificadores: +20 si es contra lucerito, gallina, asustadizo, menso, inútil o tonto. -10 si es contra terrible, terrorífico, demoníaco, brillante, excelso o cumlaude.';
+
+export const SOCIAL_CLASH_TABLES: Record<DtpSocialClashTableKey, DtpSocialClashTable> = {
+  wbe: {
+    key: 'wbe',
+    title: 'WBE · Tabla Elocuente',
+    cornerHeader: 'BE del PJ ↓ / Rival →',
+    columns: ['Inútil', 'Tonto', 'Normal', 'Listo', 'Muy listo', 'Brillante', 'Excelso', 'Cumlaude'],
+    rows: WBE_ROW_LABELS.map((label, i) => ({
+      label,
+      values: SOCIAL_CLASH_MATRIX_VALUES[i]
+    })),
+    note: 'El PJ tendrá una BE dada por su tirada en d100 de CAR. La BE no es un +X numérico, sino un nivel de aptitud permanente. Para tener éxito hay que alcanzar el número indicado en la tabla. La tabla podrá ser orgánica en todo momento. En casos extremos el PJ podrá subir un nivel de BE permanentemente. *«No se puede» no implica que el PJ no intente tirar, pero sufrirá las consecuencias.'
+  },
+  wbi: {
+    key: 'wbi',
+    title: 'WBI · Tabla Intimidante',
+    cornerHeader: 'BI del PJ ↓ / Rival →',
+    columns: ['Gallina', 'Asustad.', 'Normal', 'Intimidante', 'Muy intim.', 'Terrible', 'Terrorífico', 'Demoníac.'],
+    rows: WBI_ROW_LABELS.map((label, i) => ({
+      label,
+      values: SOCIAL_CLASH_MATRIX_VALUES[i]
+    })),
+    note: 'El PJ tendrá una BI dada por su tirada en d100 de COA. La BI no es un +X numérico, sino un nivel de aptitud permanente. Para tener éxito hay que alcanzar el número indicado en la tabla. La tabla podrá ser orgánica en todo momento. En casos extremos el PJ podrá subir un nivel de BI permanentemente. *«No se puede» no implica que el PJ no intente tirar, pero sufrirá las consecuencias.'
+  }
+};
+
+// ────────────────────────────────────────────────────────────────────────────
 // FALLOS SOCIALES: ELOCUENCIA (WBE2) E INTIMIDACIÓN (WBI2)
 // ────────────────────────────────────────────────────────────────────────────
 export const SOCIAL_FAIL_TABLES: Record<DtpSocialFailTableKey, DtpSocialFailTable> = {

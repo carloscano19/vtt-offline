@@ -37,6 +37,8 @@ import {
   MANEUVER_TABLE,
   OPEN_THRESHOLD,
   PIFIA_TABLES,
+  SOCIAL_CLASH_TABLES,
+  SOCIAL_FAIL_MODIFIERS_NOTE,
   SOCIAL_FAIL_TABLES,
   TABLE_META,
   WSD1_OPTIONS,
@@ -1148,6 +1150,7 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   const [fumbleRollStr, setFumbleRollStr] = useState('');
   const [directFumbleOverrideIdx, setDirectFumbleOverrideIdx] = useState<number | null>(null);
   const [socialTableKey, setSocialTableKey] = useState<DtpSocialFailTableKey>('elocuencia');
+  const [socialViewSubTab, setSocialViewSubTab] = useState<'wbe' | 'wbi' | 'wbe2' | 'wbi2'>('wbe');
   const [socialRollStr, setSocialRollStr] = useState('');
   const [directSocialOverrideIdx, setDirectSocialOverrideIdx] = useState<number | null>(null);
 
@@ -1199,7 +1202,8 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     { id: 'bestiary', label: '🐉 Bestiario' },
     { id: 'crits', label: '📜 Críticos' },
     { id: 'maneuvers', label: '🏃 MM' },
-    { id: 'fumbles', label: '💥 Pifias' }
+    { id: 'fumbles', label: '💥 Pifias' },
+    { id: 'social', label: '🗣️ Social' }
   ];
 
   const defenderPv = defender?.dtp?.pvCurrent ?? null;
@@ -1207,7 +1211,7 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   return (
     <div className={largeMode ? 'space-y-4 text-sm' : 'space-y-3 text-xs'}>
       {/* Cabecera de subpestañas */}
-      <div className={`grid grid-cols-5 gap-1.5 bg-slate-950/80 p-1.5 rounded-lg border border-slate-800`}>
+      <div className="grid grid-cols-6 gap-1.5 bg-slate-950/80 p-1.5 rounded-lg border border-slate-800">
         {TABS.map((t) => (
           <button
             key={t.id}
@@ -3081,6 +3085,144 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
               />
             </div>
           )}
+        </div>
+      )}
+
+      {/* ════════════════════════════════════════════════════════════════════
+          SUBPESTAÑA 6: SOCIAL (WBE / WBI / WBE2 / WBI2 — SOLO LECTURA)
+         ════════════════════════════════════════════════════════════════════ */}
+      {dtpToolTab === 'social' && (
+        <div className="space-y-3" data-testid="dtp-social-tab">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+            {(
+              [
+                { id: 'wbe', label: 'WBE · Tabla Elocuente' },
+                { id: 'wbi', label: 'WBI · Tabla Intimidante' },
+                { id: 'wbe2', label: 'WBE2 · Fallos de Elocuencia' },
+                { id: 'wbi2', label: 'WBI2 · Fallos de Intimidación' }
+              ] as const
+            ).map((btn) => (
+              <button
+                key={btn.id}
+                type="button"
+                onClick={() => setSocialViewSubTab(btn.id)}
+                className={`px-2 py-2 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                  socialViewSubTab === btn.id
+                    ? 'bg-purple-600 border-purple-400 text-white shadow'
+                    : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                {btn.label}
+              </button>
+            ))}
+          </div>
+
+          {(socialViewSubTab === 'wbe' || socialViewSubTab === 'wbi') && (() => {
+            const table = SOCIAL_CLASH_TABLES[socialViewSubTab];
+            return (
+              <div className="space-y-2.5">
+                <div className="overflow-x-auto rounded-lg border border-slate-700/80 bg-slate-950/70">
+                  <table className="w-full min-w-[640px] border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-900/95 border-b border-slate-700/80">
+                        <th className="px-2.5 py-2 text-left font-bold text-slate-200 whitespace-nowrap border-r border-slate-800">
+                          {table.cornerHeader}
+                        </th>
+                        {table.columns.map((col) => (
+                          <th
+                            key={col}
+                            className="px-2 py-2 text-center font-bold text-slate-200 whitespace-nowrap border-r border-slate-800/70 last:border-r-0"
+                          >
+                            {col}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {table.rows.map((row) => (
+                        <tr
+                          key={row.label}
+                          className="border-b border-slate-800/70 last:border-b-0 hover:bg-slate-900/60"
+                        >
+                          <th className="px-2.5 py-1.5 text-left font-semibold text-slate-200 whitespace-nowrap bg-slate-900/60 border-r border-slate-800">
+                            {row.label}
+                          </th>
+                          {row.values.map((cell, ci) => {
+                            const isAlways = cell === 'Siempre';
+                            const isCannot = cell.startsWith('No puede');
+                            const isDash = cell === '-';
+                            const cellClass = isAlways
+                              ? 'text-emerald-400 font-semibold'
+                              : isCannot
+                              ? 'text-rose-400 text-[10px] font-medium'
+                              : isDash
+                              ? 'text-slate-500'
+                              : 'text-amber-300 font-mono font-bold';
+                            return (
+                              <td
+                                key={ci}
+                                className={`px-2 py-1.5 text-center whitespace-nowrap border-r border-slate-800/60 last:border-r-0 ${cellClass}`}
+                              >
+                                {cell}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="p-3 rounded-lg bg-slate-950/70 border border-slate-800 text-xs text-slate-300 leading-relaxed">
+                  {table.note}
+                </div>
+              </div>
+            );
+          })()}
+
+          {(socialViewSubTab === 'wbe2' || socialViewSubTab === 'wbi2') && (() => {
+            const failTable =
+              socialViewSubTab === 'wbe2'
+                ? SOCIAL_FAIL_TABLES.elocuencia
+                : SOCIAL_FAIL_TABLES.intimidacion;
+            return (
+              <div className="space-y-2.5">
+                <div className="p-2.5 rounded-lg bg-amber-950/35 border border-amber-700/50 text-xs text-amber-200 leading-relaxed">
+                  {SOCIAL_FAIL_MODIFIERS_NOTE}
+                </div>
+
+                <div className="overflow-x-auto rounded-lg border border-slate-700/80 bg-slate-950/70">
+                  <table className="w-full border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-900/95 border-b border-slate-700/80">
+                        <th className="px-3 py-2 text-center font-bold text-slate-200 whitespace-nowrap w-28 border-r border-slate-800">
+                          Tirada d100
+                        </th>
+                        <th className="px-3 py-2 text-left font-bold text-slate-200">
+                          Efecto
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {failTable.rows.map((row, idx) => (
+                        <tr
+                          key={idx}
+                          className="border-b border-slate-800/70 last:border-b-0 hover:bg-slate-900/60"
+                        >
+                          <td className="px-3 py-2 text-center font-mono font-bold text-amber-300 whitespace-nowrap border-r border-slate-800/70">
+                            {formatDtpRange(row[0], row[1])}
+                          </td>
+                          <td className="px-3 py-2 text-slate-200 leading-snug">
+                            {row[2]}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
     </div>
