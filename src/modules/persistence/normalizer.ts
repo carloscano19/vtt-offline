@@ -13,6 +13,7 @@ import { parseColor, colorToHex } from '../../utils/color';
 import { fitMapInViewport, isPlayerCameraOutOfBounds } from '../camera/cameraUtils';
 import { normalizePlayerFrame } from '../camera/playerFrameUtils';
 import { normalizeWeatherConfig } from '../weather/weatherConfig';
+import { DEATH_CINEMATICS } from '../combat/deathCinematics';
 import {
   clampSpotlightPan,
   clampSpotlightZoom,
@@ -20,13 +21,9 @@ import {
   SPOTLIGHT_ZOOM_MIN
 } from '../settings/spotlightOrientation';
 
-const VALID_DEATH_TYPES = new Set<DeathCinematicType>([
-  'blood_explosion',
-  'bone_explosion',
-  'turn_to_dust',
-  'incinerate',
-  'spectral_fade'
-]);
+const VALID_DEATH_TYPES = new Set<DeathCinematicType>(
+  DEATH_CINEMATICS.map((item) => item.type)
+);
 
 /**
  * Elimina los campos temporales/efímeros del estado antes de guardarlo en Dexie,

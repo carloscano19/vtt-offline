@@ -68,7 +68,7 @@ import { db } from '../src/db/dexie';
 import { useGameStore } from '../src/stores/useGameStore';
 import { Entity } from '../src/types/entity';
 import { DeathCinematicType } from '../src/types/game';
-import { DEATH_CINEMATICS, cancelAllPendingDeathFinalizers } from '../src/modules/combat/deathCinematics';
+import { DEATH_CINEMATICS, DEATH_CINEMATIC_MAP, cancelAllPendingDeathFinalizers } from '../src/modules/combat/deathCinematics';
 import {
   ACCENT_COLORS,
   DeathCinematicsLayer,
@@ -93,6 +93,7 @@ import { computeViewportWorldFilterArea } from '../src/pixi/PixiRenderer';
 import { TokensLayer } from '../src/pixi/layers/TokensLayer';
 import { filterStateForPlayers } from '../src/modules/sync/syncChannel';
 import { filterStateForRemote } from '../src/modules/online/onlineRoomManager';
+import { normalizeGameState } from '../src/modules/persistence/normalizer';
 import { saveAutoSaveToDb, saveGameToDb } from '../src/modules/persistence/saveManager';
 import { saveGameToCloudSaved } from '../src/modules/persistence/cloudSavedGames';
 import { cloudGameSync } from '../src/modules/persistence/cloudGameSync';
@@ -906,5 +907,68 @@ describe('Bloque 7 — Cinemáticas de muerte y rastro en el suelo', () => {
     expect(swLayer.areHeavyFiltersEnabled()).toBe(false);
     expect(swLayer.getActiveShockwaves()).toEqual([]);
     swLayer.clearAll();
+  });
+
+  it('TV (?window=players): todos los 9 tipos de DEATH_CINEMATIC_MAP sobreviven a normalizeGameState y renderizan sprites visibles (alpha > 0) en isMaster=false e isMaster=true', () => {
+    const allTypes = Object.keys(DEATH_CINEMATIC_MAP) as DeathCinematicType[];
+    expect(allTypes).toHaveLength(9);
+
+    for (const type of allTypes) {
+      const meta = DEATH_CINEMATIC_MAP[type];
+      const now = Date.now();
+      const rawEvent = {
+        id: `tv_death_${type}`,
+        entityId: `tok_${type}`,
+        x: 320,
+        y: 240,
+        radius: 38,
+        type,
+        startedAt: now,
+        durationMs: meta.durationMs,
+        visibleToPlayers: true,
+        leaveDecal: true,
+        cameraShake: true
+      };
+
+      // Simular la recepción en la ventana de la tele: filterStateForPlayers + PlayersApp setGame -> normalizeGameState
+      const filteredForTv = filterStateForPlayers({
+        ...useGameStore.getState().game,
+        deathAnimations: [rawEvent]
+      });
+      const normalized = normalizeGameState(filteredForTv);
+      expect(
+        normalized.deathAnimations?.map((ev) => ev.type),
+        `normalizeGameState no debe descartar el tipo "${type}"`
+      ).toContain(type);
+
+      // Comprobar en DeathCinematicsLayer con isMaster=false (TV) y con isMaster=true (máster)
+      for (const isMaster of [false, true]) {
+        const layer = new DeathCinematicsLayer(isMaster);
+        expect(() => layer.sync(normalized.deathAnimations ?? [], false)).not.toThrow();
+        expect(layer.getActiveCount(), `instancia activa para ${type} (isMaster=${isMaster})`).toBe(1);
+
+        // Avanzar ~0.55 s para entrar de lleno en la fase de impacto
+        for (let i = 0; i < 11; i++) {
+          expect(() => layer.tick(0.05, null)).not.toThrow();
+        }
+        expect(layer.getActiveCount()).toBe(1);
+        expect(layer.getTotalParticleCount()).toBeGreaterThan(0);
+
+        // Verificar que hay sprites visibles (visible === true && alpha > 0) en baseLayer o glowLayer
+        const root = layer.children[0] as any;
+        const baseLayer = root.children[1] as any;
+        const glowLayer = root.children[2] as any;
+        const allSprites = [...(baseLayer?.children ?? []), ...(glowLayer?.children ?? [])].filter(
+          (c: any) => c && typeof c.alpha === 'number' && 'texture' in c
+        );
+        const visibleSprites = allSprites.filter((sp: any) => sp.visible && sp.alpha > 0);
+        expect(
+          visibleSprites.length,
+          `debe haber sprites visibles con alpha > 0 para ${type} (isMaster=${isMaster})`
+        ).toBeGreaterThan(0);
+
+        layer.clearAll();
+      }
+    }
   });
 });
