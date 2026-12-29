@@ -8,6 +8,12 @@ import { useUIStore } from '../../../../stores/useUIStore';
 
 export type GuidedAttackBonusStat = 'BO' | 'BL' | 'BM';
 
+export const DEFAULT_GUIDED_BONUS_LABELS: readonly [string, string, string] = [
+  'Bonus 1',
+  'Bonus 2',
+  'Bonus 3'
+];
+
 /**
  * Sugiere el tipo de ataque por defecto (BO / BL / BM) para el atacante,
  * usando la misma heurística que DtpCalculatorPanel y cayendo a BL si BO es 0.
@@ -155,15 +161,11 @@ export const DtpGuidedAttackModal: React.FC = () => {
   const [defenseBaseInput, setDefenseBaseInput] = useState<string>('0');
   const [bonuses, setBonuses] = useState<[string, string, string]>(['', '', '']);
   const [bonusLabels, setBonusLabels] = useState<[string, string, string]>([
-    'Espada',
-    'Bonus 2',
-    'Bonus 3'
+    ...DEFAULT_GUIDED_BONUS_LABELS
   ]);
   const [defenseBonuses, setDefenseBonuses] = useState<[string, string, string]>(['', '', '']);
   const [defenseBonusLabels, setDefenseBonusLabels] = useState<[string, string, string]>([
-    'Grebas',
-    'Escudo',
-    'Defensa 3'
+    ...DEFAULT_GUIDED_BONUS_LABELS
   ]);
 
   const getOriginalBaseForStat = (stat: GuidedAttackBonusStat): number => {
@@ -203,9 +205,9 @@ export const DtpGuidedAttackModal: React.FC = () => {
     setBaseInput(String(orig));
     setDefenseBaseInput(String(origDef));
     setBonuses(['', '', '']);
-    setBonusLabels(['Espada', 'Bonus 2', 'Bonus 3']);
+    setBonusLabels([...DEFAULT_GUIDED_BONUS_LABELS]);
     setDefenseBonuses(['', '', '']);
-    setDefenseBonusLabels(['Grebas', 'Escudo', 'Defensa 3']);
+    setDefenseBonusLabels([...DEFAULT_GUIDED_BONUS_LABELS]);
   }, [pair?.attackerId, pair?.defenderId]);
 
   // Esc para cerrar / cancelar sin abrir el panel izquierdo

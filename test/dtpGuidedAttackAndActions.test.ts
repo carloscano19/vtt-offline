@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { Entity } from '../src/types/entity';
 import { useUIStore } from '../src/stores/useUIStore';
 import {
+  DEFAULT_GUIDED_BONUS_LABELS,
   computeGuidedAttackDefense,
   computeGuidedAttackSummary,
   inferGuidedAttackBonusStat
@@ -218,6 +219,10 @@ describe('CAMBIO 2 — Pop-up de ataque guiado (DtpGuidedAttackModal)', () => {
     expect(useUIStore.getState().dtpGuidedAttackPair).toBeNull();
     expect(useUIStore.getState().dtpTargetingAttackerId).toBeNull();
     expect(useUIStore.getState().dtpPanelOpen).toBe(false);
+  });
+
+  it('las etiquetas por defecto de los bonus son neutras (Bonus 1, Bonus 2, Bonus 3)', () => {
+    expect(DEFAULT_GUIDED_BONUS_LABELS).toEqual(['Bonus 1', 'Bonus 2', 'Bonus 3']);
   });
 });
 
