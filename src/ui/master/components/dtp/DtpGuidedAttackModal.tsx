@@ -62,6 +62,7 @@ export function computeGuidedAttackSummary(params: {
   originalBaseValue: number;
   bonuses: readonly number[];
   defenseBase?: number;
+  originalDefenseBase?: number;
   defenseBonuses?: readonly number[];
 }): {
   bonusSum: number;
@@ -84,12 +85,16 @@ export function computeGuidedAttackSummary(params: {
     typeof params.defenseBase === 'number' && Number.isFinite(params.defenseBase)
       ? params.defenseBase
       : 0;
+  const safeOrigDefBase =
+    typeof params.originalDefenseBase === 'number' && Number.isFinite(params.originalDefenseBase)
+      ? params.originalDefenseBase
+      : safeDefBase;
   const defenseBonusSum = (params.defenseBonuses ?? []).reduce(
     (acc, n) => acc + (Number.isFinite(n) ? n : 0),
     0
   );
   const defenseTotal = safeDefBase + defenseBonusSum;
-  const extraDefenseForPrefill = defenseBonusSum;
+  const extraDefenseForPrefill = defenseBonusSum + (safeDefBase - safeOrigDefBase);
 
   return {
     bonusSum,
@@ -147,6 +152,7 @@ export const DtpGuidedAttackModal: React.FC = () => {
 
   const [bonusStat, setBonusStat] = useState<GuidedAttackBonusStat>('BO');
   const [baseInput, setBaseInput] = useState<string>('0');
+  const [defenseBaseInput, setDefenseBaseInput] = useState<string>('0');
   const [bonuses, setBonuses] = useState<[string, string, string]>(['', '', '']);
   const [bonusLabels, setBonusLabels] = useState<[string, string, string]>([
     'Espada',
@@ -192,8 +198,10 @@ export const DtpGuidedAttackModal: React.FC = () => {
       : defaultStat === 'BL'
       ? attacker.dtp.BL
       : attacker.dtp.BO;
+    const origDef = computeGuidedAttackDefense(defender, defaultStat).value;
     setBonusStat(defaultStat);
     setBaseInput(String(orig));
+    setDefenseBaseInput(String(origDef));
     setBonuses(['', '', '']);
     setBonusLabels(['Espada', 'Bonus 2', 'Bonus 3']);
     setDefenseBonuses(['', '', '']);
@@ -220,6 +228,7 @@ export const DtpGuidedAttackModal: React.FC = () => {
 
   const originalBase = getOriginalBaseForStat(bonusStat);
   const currentBase = parseIntOrZero(baseInput);
+  const currentDefenseBase = parseIntOrZero(defenseBaseInput);
   const numericBonuses = bonuses.map(parseIntOrZero);
   const numericDefenseBonuses = defenseBonuses.map(parseIntOrZero);
   const defense = computeGuidedAttackDefense(defender, bonusStat);
@@ -227,13 +236,15 @@ export const DtpGuidedAttackModal: React.FC = () => {
     baseValue: currentBase,
     originalBaseValue: originalBase,
     bonuses: numericBonuses,
-    defenseBase: defense.value,
+    defenseBase: currentDefenseBase,
+    originalDefenseBase: defense.value,
     defenseBonuses: numericDefenseBonuses
   });
 
   const handleSelectStat = (nextStat: GuidedAttackBonusStat) => {
     setBonusStat(nextStat);
     setBaseInput(String(getOriginalBaseForStat(nextStat)));
+    setDefenseBaseInput(String(computeGuidedAttackDefense(defender, nextStat).value));
   };
 
   const handleGoToCalculator = () => {
@@ -424,6 +435,28 @@ export const DtpGuidedAttackModal: React.FC = () => {
                 </div>
               ))}
             </div>
+          </div>
+
+          {/* e3) Campo BD base / BDM base editable del objetivo */}
+          <div>
+            <div className="flex items-baseline justify-between gap-2 mb-1">
+              <label
+                htmlFor="guided-attack-defense-base"
+                className="text-xs font-semibold text-rose-200"
+              >
+                {defense.label} base
+              </label>
+              <span className="text-[10px] text-slate-400 truncate">
+                (de la ficha de {defender.name})
+              </span>
+            </div>
+            <input
+              id="guided-attack-defense-base"
+              type="number"
+              value={defenseBaseInput}
+              onChange={(e) => setDefenseBaseInput(e.target.value)}
+              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-sm font-mono font-bold text-white text-center focus:outline-none focus:border-rose-500"
+            />
           </div>
 
           {/* f) Línea de total + BD/BDM del objetivo */}

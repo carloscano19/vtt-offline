@@ -184,19 +184,20 @@ describe('CAMBIO 2 — Pop-up de ataque guiado (DtpGuidedAttackModal)', () => {
     expect(res1.defenseTotal).toBe(65);
     expect(res1.extraDefenseForPrefill).toBe(20);
 
-    // Si el máster edita la base temporalmente de 65 a 75 (+10) + bonus 5 -> extraBonus = 15
+    // Si el máster edita la base de ataque (65 -> 75, +10) y la BD base (30 -> 40, +10) + bonus defensa 5 -> extraDefense = 15
     const res2 = computeGuidedAttackSummary({
       baseValue: 75,
       originalBaseValue: 65,
       bonuses: [5, 0, 0],
-      defenseBase: 30,
+      defenseBase: 40,
+      originalDefenseBase: 30,
       defenseBonuses: [0, 10, -5]
     });
     expect(res2.total).toBe(80);
     expect(res2.extraBonusForPrefill).toBe(15);
     expect(res2.defenseBonusSum).toBe(5);
-    expect(res2.defenseTotal).toBe(35);
-    expect(res2.extraDefenseForPrefill).toBe(5);
+    expect(res2.defenseTotal).toBe(45);
+    expect(res2.extraDefenseForPrefill).toBe(15);
   });
 
   it('openDtpGuidedAttack no abre el panel izquierdo y closeDtpGuidedAttack (Cancelar/Esc) cancela sin abrirlo', () => {
