@@ -309,6 +309,45 @@ export function isMonsterActionSectionHeading(
   return trimmed === trimmed.toLocaleUpperCase('es');
 }
 
+export type SocialRivalModifier = 0 | 20 | -10;
+
+export function resolveSocialFailWithRivalModifier(
+  tableKey: DtpSocialFailTableKey,
+  rawRoll: number,
+  rivalMod: SocialRivalModifier
+): {
+  rawRoll: number;
+  rivalMod: SocialRivalModifier;
+  adjustedRoll: number;
+  rowIndex: number;
+  rangeLabel: string;
+  text: string;
+  summaryLine: string;
+} {
+  const safeRoll = Math.max(1, Math.min(100, Math.trunc(rawRoll)));
+  const adjustedRoll = Math.max(1, Math.min(100, safeRoll + rivalMod));
+  const table = SOCIAL_FAIL_TABLES[tableKey] || SOCIAL_FAIL_TABLES.elocuencia;
+  const rowIndex = findRangeRowIndex(table.rows, adjustedRoll);
+  const resolved = resolveSocialFail(tableKey, adjustedRoll);
+  const row = table.rows[rowIndex] || table.rows[table.rows.length - 1];
+  const rangeLabel = formatDtpRange(row[0], row[1]);
+  const modExpr =
+    rivalMod > 0
+      ? ` + ${rivalMod} = ${adjustedRoll}`
+      : rivalMod < 0
+      ? ` − ${Math.abs(rivalMod)} = ${adjustedRoll}`
+      : '';
+  return {
+    rawRoll: safeRoll,
+    rivalMod,
+    adjustedRoll,
+    rowIndex,
+    rangeLabel,
+    text: resolved.text,
+    summaryLine: `Tirada ${safeRoll}${modExpr} → ${rangeLabel}`
+  };
+}
+
 export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMode = false }) => {
   const entities = useGameStore((s) => s.game.entities);
   const gridSize = useGameStore((s) => s.game.grid.size || 70);
@@ -1151,6 +1190,8 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
   const [directFumbleOverrideIdx, setDirectFumbleOverrideIdx] = useState<number | null>(null);
   const [socialTableKey, setSocialTableKey] = useState<DtpSocialFailTableKey>('elocuencia');
   const [socialViewSubTab, setSocialViewSubTab] = useState<'wbe' | 'wbi' | 'wbe2' | 'wbi2'>('wbe');
+  const [socialViewRollStr, setSocialViewRollStr] = useState('');
+  const [socialViewRivalMod, setSocialViewRivalMod] = useState<SocialRivalModifier>(0);
   const [socialRollStr, setSocialRollStr] = useState('');
   const [directSocialOverrideIdx, setDirectSocialOverrideIdx] = useState<number | null>(null);
 
@@ -3181,15 +3222,76 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
           })()}
 
           {(socialViewSubTab === 'wbe2' || socialViewSubTab === 'wbi2') && (() => {
-            const failTable =
-              socialViewSubTab === 'wbe2'
-                ? SOCIAL_FAIL_TABLES.elocuencia
-                : SOCIAL_FAIL_TABLES.intimidacion;
+            const failKey: DtpSocialFailTableKey =
+              socialViewSubTab === 'wbe2' ? 'elocuencia' : 'intimidacion';
+            const failTable = SOCIAL_FAIL_TABLES[failKey];
+            const parsedRoll = parseOptInt(socialViewRollStr);
+            const socialHighlight =
+              parsedRoll !== null && parsedRoll >= 1
+                ? resolveSocialFailWithRivalModifier(failKey, parsedRoll, socialViewRivalMod)
+                : null;
             return (
               <div className="space-y-2.5">
                 <div className="p-2.5 rounded-lg bg-amber-950/35 border border-amber-700/50 text-xs text-amber-200 leading-relaxed">
                   {SOCIAL_FAIL_MODIFIERS_NOTE}
                 </div>
+
+                {/* Tirada d100 + selector de rival */}
+                <div className="grid grid-cols-1 sm:grid-cols-[140px_1fr] gap-2 items-end">
+                  <div>
+                    <label
+                      htmlFor="social-fail-roll-input"
+                      className="block text-[11px] font-semibold text-sky-300 mb-1"
+                    >
+                      Tirada d100
+                    </label>
+                    <input
+                      id="social-fail-roll-input"
+                      type="number"
+                      min={1}
+                      max={100}
+                      placeholder="1–100"
+                      value={socialViewRollStr}
+                      onChange={(e) => setSocialViewRollStr(e.target.value)}
+                      className="w-full bg-slate-900 border border-sky-500/60 rounded-lg px-2.5 py-1.5 text-sm font-mono font-bold text-center text-white focus:outline-none focus:border-sky-400 placeholder:text-slate-600"
+                    />
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-semibold text-slate-300 mb-1">Rival</div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { mod: 0 as SocialRivalModifier, label: 'Normal (0)' },
+                          { mod: 20 as SocialRivalModifier, label: 'Rival débil (+20)' },
+                          { mod: -10 as SocialRivalModifier, label: 'Rival fuerte (-10)' }
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.mod}
+                          type="button"
+                          aria-pressed={socialViewRivalMod === opt.mod}
+                          onClick={() => setSocialViewRivalMod(opt.mod)}
+                          className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+                            socialViewRivalMod === opt.mod
+                              ? 'bg-sky-600 border-sky-400 text-white shadow'
+                              : 'bg-slate-900 border-slate-700 text-slate-300 hover:bg-slate-800 hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {socialHighlight && (
+                  <div
+                    data-testid="social-fail-summary"
+                    className="px-3 py-2 rounded-lg bg-sky-950/60 border border-sky-500/60 text-xs font-mono font-semibold text-sky-200 flex items-center justify-between gap-2"
+                  >
+                    <span>{socialHighlight.summaryLine}</span>
+                  </div>
+                )}
 
                 <div className="overflow-x-auto rounded-lg border border-slate-700/80 bg-slate-950/70">
                   <table className="w-full border-collapse text-xs">
@@ -3204,19 +3306,35 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
                       </tr>
                     </thead>
                     <tbody>
-                      {failTable.rows.map((row, idx) => (
-                        <tr
-                          key={idx}
-                          className="border-b border-slate-800/70 last:border-b-0 hover:bg-slate-900/60"
-                        >
-                          <td className="px-3 py-2 text-center font-mono font-bold text-amber-300 whitespace-nowrap border-r border-slate-800/70">
-                            {formatDtpRange(row[0], row[1])}
-                          </td>
-                          <td className="px-3 py-2 text-slate-200 leading-snug">
-                            {row[2]}
-                          </td>
-                        </tr>
-                      ))}
+                      {failTable.rows.map((row, idx) => {
+                        const isHighlighted = socialHighlight?.rowIndex === idx;
+                        return (
+                          <tr
+                            key={idx}
+                            data-social-row-highlighted={isHighlighted ? 'true' : 'false'}
+                            className={`border-b border-slate-800/70 last:border-b-0 transition-colors ${
+                              isHighlighted
+                                ? 'bg-sky-600/35 ring-1 ring-inset ring-sky-400 text-white font-semibold'
+                                : 'hover:bg-slate-900/60'
+                            }`}
+                          >
+                            <td
+                              className={`px-3 py-2 text-center font-mono font-bold whitespace-nowrap border-r border-slate-800/70 ${
+                                isHighlighted ? 'text-sky-200' : 'text-amber-300'
+                              }`}
+                            >
+                              {formatDtpRange(row[0], row[1])}
+                            </td>
+                            <td
+                              className={`px-3 py-2 leading-snug ${
+                                isHighlighted ? 'text-white' : 'text-slate-200'
+                              }`}
+                            >
+                              {row[2]}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

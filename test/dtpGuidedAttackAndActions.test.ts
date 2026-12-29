@@ -14,6 +14,7 @@ import {
   hasTokenBestiaryActions
 } from '../src/ui/master/components/dtp/DtpMonsterActionsList';
 import { SOCIAL_CLASH_TABLES } from '../src/modules/dtp/dtpTables';
+import { resolveSocialFailWithRivalModifier } from '../src/ui/master/components/dtp/DtpCalculatorPanel';
 
 function makeToken(id: string, name: string, dtp?: Entity['dtp']): Entity {
   return {
@@ -305,5 +306,32 @@ describe('CAMBIO 5 — Tablas sociales WBE y WBI (SOCIAL_CLASH_TABLES)', () => {
 
     const idxMensoRow = wbe.rows.findIndex((r) => r.label.startsWith('Menso'));
     expect(wbe.rows[idxMensoRow].values[idxCumlaudeCol]).toBe('No puede');
+  });
+
+  it('WBE2/WBI2: tirada d100 + modificador de rival resalta la fila correcta y formatea el resumen', () => {
+    // Tirada 45 con Normal (0) -> 40–59
+    const rNormal = resolveSocialFailWithRivalModifier('elocuencia', 45, 0);
+    expect(rNormal.adjustedRoll).toBe(45);
+    expect(rNormal.rangeLabel).toBe('40–59');
+    expect(rNormal.rowIndex).toBe(1);
+
+    // Tirada 45 con rival débil (+20) -> 65 -> 61–79
+    const rWeak = resolveSocialFailWithRivalModifier('elocuencia', 45, 20);
+    expect(rWeak.adjustedRoll).toBe(65);
+    expect(rWeak.rangeLabel).toBe('61–79');
+    expect(rWeak.rowIndex).toBe(3);
+    expect(rWeak.summaryLine).toBe('Tirada 45 + 20 = 65 → 61–79');
+
+    // Tirada 45 con rival fuerte (-10) -> 35 -> 10–39
+    const rStrong = resolveSocialFailWithRivalModifier('intimidacion', 45, -10);
+    expect(rStrong.adjustedRoll).toBe(35);
+    expect(rStrong.rangeLabel).toBe('10–39');
+    expect(rStrong.rowIndex).toBe(0);
+
+    // Tirada 100 con rival débil (+20) -> acotado a 100 -> última fila (100)
+    const rCap = resolveSocialFailWithRivalModifier('intimidacion', 100, 20);
+    expect(rCap.adjustedRoll).toBe(100);
+    expect(rCap.rangeLabel).toBe('100');
+    expect(rCap.rowIndex).toBe(6);
   });
 });
