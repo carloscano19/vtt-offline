@@ -887,7 +887,8 @@ describe('Bloque 8.3 — Panel lateral DTP, flujo de ataque y aislamiento Máste
     expect(tableSrc).toContain('Volver a la calculada');
     expect(calcSrc).toContain('<DtpInteractiveTable');
     expect(calcSrc).toContain('WM-1 · Tabla completa de Maniobras');
-    expect(calcSrc).toContain('SOCIAL_FAIL_TABLES[socialTableKey].rows');
+    expect(calcSrc).toContain('PIFIA_TABLES[fumbleTableKey].rows');
+    expect(calcSrc).not.toContain('Social (WBE2/WBI2)');
   });
 
   it('17. Desplegables Atacante/Objetivo: optgroups ordenados, nombres limpiados con asset y cleanTokenName, numeración de sin nombre, solo tokens y resaltado al pasar ratón', () => {

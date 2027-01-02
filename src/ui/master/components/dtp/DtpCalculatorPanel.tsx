@@ -1182,18 +1182,14 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     setManeuverOverrideIdx(null);
   }, [maneuverDiff, maneuverRoll, maneuverMm, maneuverExtra]);
 
-  // ── Estado de Subpestaña Pifias / Social ─────────────────────────────────
-  const [fumbleMode, setFumbleMode] = useState<'pifia' | 'social'>('pifia');
+  // ── Estado de Subpestaña Pifias y Social ─────────────────────────────────
   const [fumbleTableKey, setFumbleTableKey] = useState<DtpPifiaTableKey>('empunada');
   const [fumbleMod, setFumbleMod] = useState(0);
   const [fumbleRollStr, setFumbleRollStr] = useState('');
   const [directFumbleOverrideIdx, setDirectFumbleOverrideIdx] = useState<number | null>(null);
-  const [socialTableKey, setSocialTableKey] = useState<DtpSocialFailTableKey>('elocuencia');
   const [socialViewSubTab, setSocialViewSubTab] = useState<'wbe' | 'wbi' | 'wbe2' | 'wbi2'>('wbe');
   const [socialViewRollStr, setSocialViewRollStr] = useState('');
   const [socialViewRivalMod, setSocialViewRivalMod] = useState<SocialRivalModifier>(0);
-  const [socialRollStr, setSocialRollStr] = useState('');
-  const [directSocialOverrideIdx, setDirectSocialOverrideIdx] = useState<number | null>(null);
 
   const directFumbleResult = useMemo(() => {
     const r = parseOptInt(fumbleRollStr);
@@ -1221,22 +1217,6 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
     () => sortStatusNamesEs(extractStatusesFromEffectText(directFumbleEffectiveText)),
     [directFumbleEffectiveText]
   );
-
-  const directSocialResult = useMemo(() => {
-    const r = parseOptInt(socialRollStr);
-    if (r === null) return null;
-    return resolveSocialFail(socialTableKey, r);
-  }, [socialTableKey, socialRollStr]);
-
-  const directSocialCalcIdx = useMemo(() => {
-    if (!directSocialResult) return null;
-    const idx = findRangeRowIndex(SOCIAL_FAIL_TABLES[socialTableKey].rows, directSocialResult.rawRoll);
-    return idx >= 0 ? idx : null;
-  }, [directSocialResult, socialTableKey]);
-
-  useEffect(() => {
-    setDirectSocialOverrideIdx(null);
-  }, [socialTableKey, socialRollStr]);
 
   const TABS: Array<{ id: DtpToolTab; label: string }> = [
     { id: 'attack', label: '⚔️ Ataque' },
@@ -2963,167 +2943,98 @@ export const DtpCalculatorPanel: React.FC<DtpCalculatorPanelProps> = ({ largeMod
       })()}
 
       {/* ════════════════════════════════════════════════════════════════════
-          SUBPESTAÑA 5: PIFIAS (WFP-1..4) Y SOCIAL (WBE2 / WBI2)
+          SUBPESTAÑA 5: PIFIAS (WFP-1..4)
          ════════════════════════════════════════════════════════════════════ */}
       {dtpToolTab === 'fumbles' && (
         <div className="space-y-2">
-          <div className="grid grid-cols-2 gap-1 bg-slate-950/80 p-1 rounded border border-slate-800">
-            <button
-              type="button"
-              onClick={() => setFumbleMode('pifia')}
-              className={`py-1 rounded text-[10px] font-semibold cursor-pointer ${
-                fumbleMode === 'pifia' ? 'bg-rose-600 text-white' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              💥 Pifias (WFP-1..4)
-            </button>
-            <button
-              type="button"
-              onClick={() => setFumbleMode('social')}
-              className={`py-1 rounded text-[10px] font-semibold cursor-pointer ${
-                fumbleMode === 'social' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
-              }`}
-            >
-              🗣️ Social (WBE2/WBI2)
-            </button>
+          <select
+            value={fumbleTableKey}
+            onChange={(e) => {
+              setFumbleTableKey(e.target.value as DtpPifiaTableKey);
+              setFumbleMod(0);
+            }}
+            className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-white"
+          >
+            {(Object.keys(PIFIA_TABLES) as DtpPifiaTableKey[]).map((k) => (
+              <option key={k} value={k}>
+                {PIFIA_TABLES[k].name}
+              </option>
+            ))}
+          </select>
+
+          <div className="flex flex-wrap gap-1">
+            {PIFIA_TABLES[fumbleTableKey].modifiers.map((m) => (
+              <button
+                key={m.name}
+                type="button"
+                onClick={() => setFumbleMod(m.mod)}
+                className={`px-1.5 py-0.5 rounded text-[9px] cursor-pointer ${
+                  fumbleMod === m.mod
+                    ? 'bg-rose-600 text-white font-bold'
+                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                }`}
+              >
+                {m.name} ({m.mod >= 0 ? `+${m.mod}` : m.mod})
+              </button>
+            ))}
           </div>
 
-          {fumbleMode === 'pifia' ? (
-            <div className="space-y-2">
-              <select
-                value={fumbleTableKey}
-                onChange={(e) => {
-                  setFumbleTableKey(e.target.value as DtpPifiaTableKey);
-                  setFumbleMod(0);
-                }}
-                className="w-full bg-slate-900 border border-slate-700 rounded px-2 py-1 text-xs text-white"
-              >
-                {(Object.keys(PIFIA_TABLES) as DtpPifiaTableKey[]).map((k) => (
-                  <option key={k} value={k}>
-                    {PIFIA_TABLES[k].name}
-                  </option>
-                ))}
-              </select>
+          <input
+            type="number"
+            min={1}
+            max={100}
+            placeholder="d100 físico de pifia"
+            value={fumbleRollStr}
+            onChange={(e) => setFumbleRollStr(e.target.value)}
+            className="w-full bg-slate-900 border border-rose-500/60 rounded px-2 py-1 text-xs font-mono text-center text-white"
+          />
 
-              <div className="flex flex-wrap gap-1">
-                {PIFIA_TABLES[fumbleTableKey].modifiers.map((m) => (
-                  <button
-                    key={m.name}
-                    type="button"
-                    onClick={() => setFumbleMod(m.mod)}
-                    className={`px-1.5 py-0.5 rounded text-[9px] cursor-pointer ${
-                      fumbleMod === m.mod
-                        ? 'bg-rose-600 text-white font-bold'
-                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                    }`}
-                  >
-                    {m.name} ({m.mod >= 0 ? `+${m.mod}` : m.mod})
-                  </button>
-                ))}
-              </div>
-
-              <input
-                type="number"
-                min={1}
-                max={100}
-                placeholder="d100 físico de pifia"
-                value={fumbleRollStr}
-                onChange={(e) => setFumbleRollStr(e.target.value)}
-                className="w-full bg-slate-900 border border-rose-500/60 rounded px-2 py-1 text-xs font-mono text-center text-white"
-              />
-
-              {directFumbleResult && (
-                <div className="flex justify-between text-[10px] font-mono text-rose-300 px-1">
-                  <span>
-                    {directFumbleResult.rawRoll} ({directFumbleResult.modifier >= 0 ? `+${directFumbleResult.modifier}` : directFumbleResult.modifier}) ={' '}
-                    <strong>{directFumbleResult.finalRoll}</strong>
-                  </span>
-                  <span>[{directFumbleResult.range}]</span>
-                </div>
-              )}
-
-              <DtpInteractiveTable
-                title={PIFIA_TABLES[fumbleTableKey].name}
-                rows={PIFIA_TABLES[fumbleTableKey].rows.map((row, idx) => ({
-                  key: idx,
-                  rangeLabel: formatDtpRange(row[0], row[1]),
-                  text: row[2]
-                }))}
-                calculatedIndex={directFumbleCalcIdx}
-                overrideIndex={directFumbleOverrideIdx}
-                onSelectOverride={setDirectFumbleOverrideIdx}
-                accent="rose"
-                maxHeightClass={largeMode ? 'max-h-[420px]' : 'max-h-72'}
-                emptyHint="Teclea un d100 o elige una fila"
-              />
-
-              {selectedToken && directFumbleStatuses.length > 0 && (
-                <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-2 space-y-1">
-                  <div className="text-[10px] text-slate-300 font-semibold">
-                    Aplicar estados de la fila activa a {resolveTokenDisplayName(selectedToken.name)}:
-                  </div>
-                  <div className="flex flex-wrap gap-1">
-                    {directFumbleStatuses.map((st) => (
-                      <button
-                        key={st}
-                        type="button"
-                        onClick={() => handleQuickAddStatus(st, selectedToken)}
-                        className={`px-2 py-1 rounded border text-[10px] font-bold cursor-pointer ${
-                          directFumbleOverrideIdx !== null
-                            ? 'bg-fuchsia-900/75 hover:bg-fuchsia-700 border-fuchsia-400 text-fuchsia-100'
-                            : 'bg-rose-900/80 hover:bg-rose-700 border-rose-400 text-rose-100'
-                        }`}
-                      >
-                        + {st}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
+          {directFumbleResult && (
+            <div className="flex justify-between text-[10px] font-mono text-rose-300 px-1">
+              <span>
+                {directFumbleResult.rawRoll} ({directFumbleResult.modifier >= 0 ? `+${directFumbleResult.modifier}` : directFumbleResult.modifier}) ={' '}
+                <strong>{directFumbleResult.finalRoll}</strong>
+              </span>
+              <span>[{directFumbleResult.range}]</span>
             </div>
-          ) : (
-            <div className="space-y-2">
-              <div className="grid grid-cols-2 gap-1">
-                {(Object.keys(SOCIAL_FAIL_TABLES) as DtpSocialFailTableKey[]).map((k) => (
+          )}
+
+          <DtpInteractiveTable
+            title={PIFIA_TABLES[fumbleTableKey].name}
+            rows={PIFIA_TABLES[fumbleTableKey].rows.map((row, idx) => ({
+              key: idx,
+              rangeLabel: formatDtpRange(row[0], row[1]),
+              text: row[2]
+            }))}
+            calculatedIndex={directFumbleCalcIdx}
+            overrideIndex={directFumbleOverrideIdx}
+            onSelectOverride={setDirectFumbleOverrideIdx}
+            accent="rose"
+            maxHeightClass={largeMode ? 'max-h-[420px]' : 'max-h-72'}
+            emptyHint="Teclea un d100 o elige una fila"
+          />
+
+          {selectedToken && directFumbleStatuses.length > 0 && (
+            <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-2 space-y-1">
+              <div className="text-[10px] text-slate-300 font-semibold">
+                Aplicar estados de la fila activa a {resolveTokenDisplayName(selectedToken.name)}:
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {directFumbleStatuses.map((st) => (
                   <button
-                    key={k}
+                    key={st}
                     type="button"
-                    onClick={() => setSocialTableKey(k)}
-                    className={`py-1 rounded text-[10px] font-semibold capitalize cursor-pointer ${
-                      socialTableKey === k
-                        ? 'bg-sky-600 text-white'
-                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    onClick={() => handleQuickAddStatus(st, selectedToken)}
+                    className={`px-2 py-1 rounded border text-[10px] font-bold cursor-pointer ${
+                      directFumbleOverrideIdx !== null
+                        ? 'bg-fuchsia-900/75 hover:bg-fuchsia-700 border-fuchsia-400 text-fuchsia-100'
+                        : 'bg-rose-900/80 hover:bg-rose-700 border-rose-400 text-rose-100'
                     }`}
                   >
-                    {k === 'elocuencia' ? 'Elocuencia (WBE2)' : 'Intimidación (WBI2)'}
+                    + {st}
                   </button>
                 ))}
               </div>
-
-              <input
-                type="number"
-                min={1}
-                max={100}
-                placeholder="d100 físico (fallo social)"
-                value={socialRollStr}
-                onChange={(e) => setSocialRollStr(e.target.value)}
-                className="w-full bg-slate-900 border border-sky-500/60 rounded px-2 py-1 text-xs font-mono text-center text-white"
-              />
-
-              <DtpInteractiveTable
-                title={SOCIAL_FAIL_TABLES[socialTableKey].name}
-                rows={SOCIAL_FAIL_TABLES[socialTableKey].rows.map((row, idx) => ({
-                  key: idx,
-                  rangeLabel: formatDtpRange(row[0], row[1]),
-                  text: row[2]
-                }))}
-                calculatedIndex={directSocialCalcIdx}
-                overrideIndex={directSocialOverrideIdx}
-                onSelectOverride={setDirectSocialOverrideIdx}
-                accent="sky"
-                maxHeightClass={largeMode ? 'max-h-[420px]' : 'max-h-72'}
-                emptyHint="Teclea un d100 o elige una fila"
-              />
             </div>
           )}
         </div>
